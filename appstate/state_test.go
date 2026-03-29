@@ -609,6 +609,39 @@ func TestDuplicateSelectedEntryCreatesCopyAndSelectsIt(t *testing.T) {
 	}
 }
 
+func TestMoveSelectedEntryMovesEntryToNewPathAndMarksDirty(t *testing.T) {
+	t.Parallel()
+
+	sess := &mutableStubSession{model: vault.Model{
+		Entries: []vault.Entry{
+			{ID: "vault-console", Title: "Vault Console", Path: []string{"Root", "Internet"}},
+		},
+	}}
+	state := State{
+		Session:         sess,
+		CurrentPath:     []string{"Root", "Internet"},
+		SelectedEntryID: "vault-console",
+	}
+
+	if err := state.MoveSelectedEntry([]string{"Root", "Infrastructure"}); err != nil {
+		t.Fatalf("MoveSelectedEntry() error = %v", err)
+	}
+
+	oldPath := sess.model.EntriesInPath([]string{"Root", "Internet"})
+	if len(oldPath) != 0 {
+		t.Fatalf("EntriesInPath(Root/Internet) = %#v, want empty after move", oldPath)
+	}
+
+	newPath := sess.model.EntriesInPath([]string{"Root", "Infrastructure"})
+	if len(newPath) != 1 || newPath[0].ID != "vault-console" {
+		t.Fatalf("EntriesInPath(Root/Infrastructure) = %#v, want moved vault-console entry", newPath)
+	}
+
+	if !state.Dirty {
+		t.Fatal("Dirty = false, want true after move")
+	}
+}
+
 func TestRestoreSelectedEntryVersionReplacesCurrentVersion(t *testing.T) {
 	t.Parallel()
 
