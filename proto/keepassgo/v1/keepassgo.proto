@@ -67,7 +67,10 @@ message LockVaultRequest {}
 
 message LockVaultResponse {}
 
-message UnlockVaultRequest {}
+message UnlockVaultRequest {
+  string password = 1;
+  bytes key_file_data = 2;
+}
 
 message UnlockVaultResponse {}
 
