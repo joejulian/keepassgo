@@ -1355,7 +1355,7 @@ func (u *ui) listPanel(gtx layout.Context) layout.Dimensions {
 				if u.isVaultLocked() {
 					return layout.Dimensions{}
 				}
-				return u.sectionBar(gtx)
+				return u.navigationHeader(gtx)
 			}),
 			layout.Rigid(layout.Spacer{Height: spacing}.Layout),
 			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
@@ -1417,6 +1417,20 @@ func (u *ui) listPanel(gtx layout.Context) layout.Dimensions {
 			}),
 		)
 	})
+}
+
+func (u *ui) navigationHeader(gtx layout.Context) layout.Dimensions {
+	return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
+		layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
+			return u.sectionBar(gtx)
+		}),
+		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+			if u.state.Section != appstate.SectionEntries {
+				return layout.Dimensions{}
+			}
+			return u.groupControlsDisclosure(gtx)
+		}),
+	)
 }
 
 func (u *ui) sectionBar(gtx layout.Context) layout.Dimensions {
@@ -1905,8 +1919,8 @@ func (u *ui) pathBar(gtx layout.Context) layout.Dimensions {
 				}
 				btn := material.Button(u.theme, &u.breadcrumbs[index], label)
 				btn.Background, btn.Color = buttonFocusColors(u.isFocused(breadcrumbFocusID(index)))
-				btn.TextSize = unit.Sp(12)
-				btn.Inset = layout.Inset{Top: 6, Bottom: 6, Left: 10, Right: 10}
+				btn.TextSize = unit.Sp(11)
+				btn.Inset = layout.Inset{Top: 5, Bottom: 5, Left: 9, Right: 9}
 				return btn.Layout(gtx)
 			}))
 			if i < len(crumbs)-1 {
@@ -1930,7 +1944,14 @@ func (u *ui) groupBar(gtx layout.Context) layout.Dimensions {
 		return layout.Dimensions{}
 	}
 	return layout.Flex{Axis: layout.Vertical}.Layout(gtx, func() []layout.FlexChild {
-		children := make([]layout.FlexChild, 0, len(groups)*2)
+		children := []layout.FlexChild{
+			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+				lbl := material.Label(u.theme, unit.Sp(12), "Groups")
+				lbl.Color = mutedColor
+				return lbl.Layout(gtx)
+			}),
+			layout.Rigid(layout.Spacer{Height: unit.Dp(6)}.Layout),
+		}
 		for i, group := range groups {
 			idx := i
 			name := group
@@ -1940,11 +1961,7 @@ func (u *ui) groupBar(gtx layout.Context) layout.Dimensions {
 					u.currentPath = append([]string(nil), u.state.CurrentPath...)
 					u.filter()
 				}
-				btn := material.Button(u.theme, &u.groupClicks[idx], name)
-				btn.Background = color.NRGBA{R: 241, G: 236, B: 227, A: 255}
-				btn.Color = accentColor
-				btn.TextSize = unit.Sp(12)
-				return btn.Layout(gtx)
+				return tonedButton(gtx, u.theme, &u.groupClicks[idx], name)
 			}))
 			if i < len(groups)-1 {
 				children = append(children, layout.Rigid(layout.Spacer{Height: unit.Dp(6)}.Layout))
