@@ -45,6 +45,10 @@ func (u *ui) handleKeyPress(name key.Name, modifiers key.Modifiers) bool {
 	if u.handleShortcutKey(name, modifiers) {
 		return true
 	}
+	if u.isVaultLocked() && name == key.NameReturn {
+		u.runAction("unlock vault", u.unlockAction)
+		return true
+	}
 	if u.shouldShowLifecycleSetup() && name == key.NameReturn {
 		if u.lifecycleMode == "remote" {
 			u.runAction("open remote vault", u.openRemoteAction)
@@ -95,6 +99,9 @@ func (u *ui) moveKeyboardFocus(delta int) {
 }
 
 func (u *ui) focusOrder() []focusID {
+	if u.isVaultLocked() {
+		return []focusID{detailFocusID(detailFieldPassword)}
+	}
 	order := []focusID{focusSearch}
 	if u.state.Section != appstate.SectionRecycleBin {
 		order = append(order, breadcrumbFocusID(0))
