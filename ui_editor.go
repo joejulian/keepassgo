@@ -107,6 +107,7 @@ func (u *ui) saveEntryAction() error {
 	if err := u.state.UpsertEntry(entry); err != nil {
 		return err
 	}
+	u.editingEntry = false
 	u.filter()
 	return nil
 }
@@ -160,6 +161,7 @@ func (u *ui) saveTemplateAction() error {
 	if err := u.state.UpsertTemplate(entry); err != nil {
 		return err
 	}
+	u.editingEntry = false
 	u.filter()
 	return nil
 }

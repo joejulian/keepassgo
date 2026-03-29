@@ -48,6 +48,11 @@ type SaveableSession interface {
 	Save() error
 }
 
+type SynchronizableSession interface {
+	CurrentSession
+	Synchronize() error
+}
+
 type CreateableSession interface {
 	CurrentSession
 	Create(vault.Model, vault.MasterKey) error
@@ -503,6 +508,20 @@ func (s *State) Save() error {
 	}
 
 	if err := session.Save(); err != nil {
+		return err
+	}
+
+	s.Dirty = false
+	return nil
+}
+
+func (s *State) Synchronize() error {
+	session, ok := s.Session.(SynchronizableSession)
+	if !ok {
+		return fmt.Errorf("session is not synchronizable")
+	}
+
+	if err := session.Synchronize(); err != nil {
 		return err
 	}
 
