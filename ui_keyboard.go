@@ -45,6 +45,14 @@ func (u *ui) handleKeyPress(name key.Name, modifiers key.Modifiers) bool {
 	if u.handleShortcutKey(name, modifiers) {
 		return true
 	}
+	if u.shouldShowLifecycleSetup() && name == key.NameReturn {
+		if u.lifecycleMode == "remote" {
+			u.runAction("open remote vault", u.openRemoteAction)
+		} else {
+			u.runAction("open vault", u.openVaultAction)
+		}
+		return true
+	}
 
 	switch name {
 	case key.NameTab:
