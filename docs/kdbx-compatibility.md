@@ -5,6 +5,8 @@ KeePassGO supports the following KDBX security workflows today:
 - open and save password-only vaults
 - open and save key-file-only vaults
 - open and save composite password-plus-key-file vaults
+- select the active master-key mode in the product UI for create, open, and unlock flows
+- change an existing session to a new master-key mode before saving
 - preserve the original opened vault's KDBX format version during save
 - preserve the original opened vault's cipher selection during save
 - preserve the original opened vault's KDF selection during save

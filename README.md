@@ -5,7 +5,8 @@ KeePassGO is a Go-based KeePass-compatible password manager prototype targeting 
 ## Current Capabilities
 
 - KDBX load and save
-- password, key-file, and composite master-key support in the storage layer
+- password-only, key-file-only, and composite master-key flows through the desktop product UI
+- master-key changes for existing vault sessions
 - WebDAV-backed open and save support in the session layer
 - password generation profiles
 - gRPC integration surface for trusted automation
