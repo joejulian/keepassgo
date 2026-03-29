@@ -24,13 +24,19 @@ func (u *ui) processShortcuts(gtx layout.Context) {
 	event.Op(gtx.Ops, u)
 	for {
 		ev, ok := gtx.Event(
-			key.Filter{Focus: u, Name: "F", Required: key.ModShortcut},
-			key.Filter{Focus: u, Name: "S", Required: key.ModShortcut},
-			key.Filter{Focus: u, Name: "L", Required: key.ModShortcut},
-			key.Filter{Focus: u, Name: "N", Required: key.ModShortcut},
-			key.Filter{Focus: u, Name: "U", Required: key.ModShortcut},
-			key.Filter{Focus: u, Name: "P", Required: key.ModShortcut},
-			key.Filter{Focus: u, Name: "O", Required: key.ModShortcut},
+			key.Filter{Name: "F", Required: key.ModShortcut},
+			key.Filter{Name: "S", Required: key.ModShortcut},
+			key.Filter{Name: "L", Required: key.ModShortcut},
+			key.Filter{Name: "N", Required: key.ModShortcut},
+			key.Filter{Name: "U", Required: key.ModShortcut},
+			key.Filter{Name: "P", Required: key.ModShortcut},
+			key.Filter{Name: "O", Required: key.ModShortcut},
+			key.Filter{Name: key.NameTab, Optional: key.ModShift},
+			key.Filter{Name: key.NameLeftArrow},
+			key.Filter{Name: key.NameRightArrow},
+			key.Filter{Name: key.NameUpArrow},
+			key.Filter{Name: key.NameDownArrow},
+			key.Filter{Name: key.NameReturn},
 		)
 		if !ok {
 			break
@@ -41,28 +47,14 @@ func (u *ui) processShortcuts(gtx layout.Context) {
 			continue
 		}
 
-		switch ke.Name {
-		case "F":
-			_ = u.performShortcut(shortcutSearch)
-		case "S":
-			_ = u.performShortcut(shortcutSave)
-		case "L":
-			_ = u.performShortcut(shortcutLock)
-		case "N":
-			_ = u.performShortcut(shortcutNewEntry)
-		case "U":
-			_ = u.performShortcut(shortcutCopyUser)
-		case "P":
-			_ = u.performShortcut(shortcutCopyPassword)
-		case "O":
-			_ = u.performShortcut(shortcutCopyURL)
-		}
+		u.handleKeyPress(ke.Name, ke.Modifiers)
 	}
 }
 
 func (u *ui) performShortcut(name string) error {
 	switch name {
 	case shortcutSearch:
+		u.keyboardFocus = focusSearch
 		return nil
 	case shortcutSave:
 		return u.saveAction()
@@ -72,6 +64,7 @@ func (u *ui) performShortcut(name string) error {
 		u.state.SelectedEntryID = ""
 		u.loadSelectedEntryIntoEditor()
 		u.entryPath.SetText(strings.Join(u.currentPath, " / "))
+		u.keyboardFocus = detailFocusID(detailFieldTitle)
 		return nil
 	case shortcutCopyUser:
 		return u.copySelectedFieldAction(clipboard.TargetUsername)
