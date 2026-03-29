@@ -232,6 +232,11 @@ func newUIWithState(mode string, sess appstate.CurrentSession) *ui {
 }
 
 func (u *ui) filter() {
+	if len(u.state.CurrentPath) == 0 && len(u.currentPath) > 0 {
+		u.state.CurrentPath = append([]string(nil), u.currentPath...)
+	} else {
+		u.currentPath = append([]string(nil), u.state.CurrentPath...)
+	}
 	u.state.SearchQuery = u.search.Text()
 	visible, err := u.state.VisibleEntries()
 	if err != nil {
@@ -282,18 +287,21 @@ func (u *ui) selectedAttachmentNames() []string {
 func (u *ui) showEntriesSection() {
 	u.state.Section = appstate.SectionEntries
 	u.state.NavigateToPath(nil)
+	u.currentPath = nil
 	u.filter()
 }
 
 func (u *ui) showTemplatesSection() {
 	u.state.Section = appstate.SectionTemplates
 	u.state.NavigateToPath(nil)
+	u.currentPath = nil
 	u.filter()
 }
 
 func (u *ui) showRecycleBinSection() {
 	u.state.Section = appstate.SectionRecycleBin
 	u.state.NavigateToPath(nil)
+	u.currentPath = nil
 	u.filter()
 }
 
