@@ -1,6 +1,6 @@
 # KeePassGO
 
-KeePassGO is a Go-based KeePass-compatible password manager prototype targeting desktop first, with future Android support.
+KeePassGO is a Go-based KeePass-compatible password manager targeting desktop first, with future Android support.
 
 ## Current Capabilities
 
