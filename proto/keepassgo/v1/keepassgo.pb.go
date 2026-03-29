@@ -479,6 +479,8 @@ func (*LockVaultResponse) Descriptor() ([]byte, []int) {
 
 type UnlockVaultRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
+	Password      string                 `protobuf:"bytes,1,opt,name=password,proto3" json:"password,omitempty"`
+	KeyFileData   []byte                 `protobuf:"bytes,2,opt,name=key_file_data,json=keyFileData,proto3" json:"key_file_data,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -511,6 +513,20 @@ func (x *UnlockVaultRequest) ProtoReflect() protoreflect.Message {
 // Deprecated: Use UnlockVaultRequest.ProtoReflect.Descriptor instead.
 func (*UnlockVaultRequest) Descriptor() ([]byte, []int) {
 	return file_proto_keepassgo_v1_keepassgo_proto_rawDescGZIP(), []int{10}
+}
+
+func (x *UnlockVaultRequest) GetPassword() string {
+	if x != nil {
+		return x.Password
+	}
+	return ""
+}
+
+func (x *UnlockVaultRequest) GetKeyFileData() []byte {
+	if x != nil {
+		return x.KeyFileData
+	}
+	return nil
 }
 
 type UnlockVaultResponse struct {
@@ -2364,8 +2380,10 @@ const file_proto_keepassgo_v1_keepassgo_proto_rawDesc = "" +
 	"\x10SaveVaultRequest\"\x13\n" +
 	"\x11SaveVaultResponse\"\x12\n" +
 	"\x10LockVaultRequest\"\x13\n" +
-	"\x11LockVaultResponse\"\x14\n" +
-	"\x12UnlockVaultRequest\"\x15\n" +
+	"\x11LockVaultResponse\"T\n" +
+	"\x12UnlockVaultRequest\x12\x1a\n" +
+	"\bpassword\x18\x01 \x01(\tR\bpassword\x12\"\n" +
+	"\rkey_file_data\x18\x02 \x01(\fR\vkeyFileData\"\x15\n" +
 	"\x13UnlockVaultResponse\">\n" +
 	"\x12ListEntriesRequest\x12\x12\n" +
 	"\x04path\x18\x01 \x03(\tR\x04path\x12\x14\n" +
