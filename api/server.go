@@ -605,9 +605,9 @@ func (s *Server) GeneratePassword(_ context.Context, req *keepassgov1.GeneratePa
 		return nil, status.Error(codes.FailedPrecondition, "vault is locked")
 	}
 
-	profile, ok := s.profiles[req.GetProfile()]
-	if !ok {
-		return nil, status.Errorf(codes.InvalidArgument, "unknown password profile %q", req.GetProfile())
+	profile, err := passwords.LookupProfile(req.GetProfile(), s.profiles)
+	if err != nil {
+		return nil, status.Error(codes.InvalidArgument, err.Error())
 	}
 
 	password, err := passwords.Generate(profile)

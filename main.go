@@ -22,6 +22,7 @@ import (
 	"gioui.org/widget/material"
 	"git.julianfamily.org/keepassgo/appstate"
 	"git.julianfamily.org/keepassgo/clipboard"
+	"git.julianfamily.org/keepassgo/passwords"
 	"git.julianfamily.org/keepassgo/session"
 	"git.julianfamily.org/keepassgo/vault"
 	"git.julianfamily.org/keepassgo/webdav"
@@ -313,6 +314,10 @@ func (u *ui) childGroups() []string {
 		return nil
 	}
 	return groups
+}
+
+func (u *ui) passwordProfileOptionsText() string {
+	return "Available profiles: " + strings.Join(passwords.DefaultProfileNames(), ", ")
 }
 
 func (u *ui) filteredTitles() []string {

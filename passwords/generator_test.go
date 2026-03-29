@@ -1,6 +1,8 @@
 package passwords
 
 import (
+	"errors"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -9,17 +11,17 @@ func TestGenerateRespectsProfileRequirements(t *testing.T) {
 	t.Parallel()
 
 	profile := Profile{
-		Name:            "strong",
-		Length:          24,
-		Lowercase:       true,
-		Uppercase:       true,
-		Digits:          true,
-		Symbols:         true,
-		MinLowercase:    2,
-		MinUppercase:    2,
-		MinDigits:       2,
-		MinSymbols:      2,
-		ExcludeSimilar:  true,
+		Name:           "strong",
+		Length:         24,
+		Lowercase:      true,
+		Uppercase:      true,
+		Digits:         true,
+		Symbols:        true,
+		MinLowercase:   2,
+		MinUppercase:   2,
+		MinDigits:      2,
+		MinSymbols:     2,
+		ExcludeSimilar: true,
 	}
 
 	password, err := Generate(profile)
@@ -83,6 +85,33 @@ func TestProfileSetReturnsNamedProfiles(t *testing.T) {
 
 	if profile.Length < 20 || !profile.Symbols {
 		t.Fatalf("strong profile = %#v, want a strong reusable profile", profile)
+	}
+}
+
+func TestDefaultProfileNamesReturnsSortedNames(t *testing.T) {
+	t.Parallel()
+
+	got := DefaultProfileNames()
+	want := []string{"memorable", "strong"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("DefaultProfileNames() = %v, want %v", got, want)
+	}
+}
+
+func TestLookupDefaultProfileResolvesKnownProfilesAndRejectsUnknownNames(t *testing.T) {
+	t.Parallel()
+
+	profile, err := LookupDefaultProfile(" strong ")
+	if err != nil {
+		t.Fatalf("LookupDefaultProfile(\" strong \") error = %v", err)
+	}
+	if profile.Name != "strong" {
+		t.Fatalf("LookupDefaultProfile(\" strong \").Name = %q, want %q", profile.Name, "strong")
+	}
+
+	_, err = LookupDefaultProfile("invalid")
+	if !errors.Is(err, ErrUnknownProfile) {
+		t.Fatalf("LookupDefaultProfile(\"invalid\") error = %v, want ErrUnknownProfile", err)
 	}
 }
 
