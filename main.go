@@ -310,6 +310,9 @@ func (u *ui) filter() {
 func defaultStatePaths(stateDir string) statePaths {
 	baseDir := strings.TrimSpace(stateDir)
 	if baseDir == "" {
+		baseDir = strings.TrimSpace(os.Getenv("KEEPASSGO_STATE_DIR"))
+	}
+	if baseDir == "" {
 		configDir, err := os.UserConfigDir()
 		if err != nil || strings.TrimSpace(configDir) == "" {
 			configDir = os.TempDir()
