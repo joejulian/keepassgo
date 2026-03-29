@@ -787,6 +787,27 @@ func TestUIGroupManagementAndPathNavigationAreControllerDriven(t *testing.T) {
 	}
 }
 
+func TestUIGroupControlsCanBeCollapsed(t *testing.T) {
+	t.Parallel()
+
+	u := newUIWithModel("desktop", vault.Model{})
+	u.showEntriesSection()
+
+	if u.groupControlsHidden {
+		t.Fatal("groupControlsHidden = true, want false by default")
+	}
+
+	u.groupControlsHidden = true
+	if !u.groupControlsHidden {
+		t.Fatal("groupControlsHidden = false, want true after collapsing")
+	}
+
+	u.groupControlsHidden = false
+	if u.groupControlsHidden {
+		t.Fatal("groupControlsHidden = true, want false after expanding")
+	}
+}
+
 func TestUISavingEntryWithDifferentPathMovesItBetweenGroups(t *testing.T) {
 	t.Parallel()
 
