@@ -535,23 +535,6 @@ func marshalEntry(db *gokeepasslib.Database, entry Entry) gokeepasslib.Entry {
 	return item
 }
 
-func marshalDeletedObjects(entries []Entry) []gokeepasslib.DeletedObjectData {
-	if len(entries) == 0 {
-		return nil
-	}
-
-	deletionTime := w.Now()
-	out := make([]gokeepasslib.DeletedObjectData, 0, len(entries))
-	for _, entry := range entries {
-		out = append(out, gokeepasslib.DeletedObjectData{
-			UUID:         uuidForEntryID(entry.ID),
-			DeletionTime: &deletionTime,
-		})
-	}
-
-	return out
-}
-
 func uuidForEntryID(id string) gokeepasslib.UUID {
 	if id != "" {
 		var uuid gokeepasslib.UUID
