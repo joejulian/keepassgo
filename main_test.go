@@ -950,6 +950,7 @@ func TestUIEditingEntryPathMovesEntryBetweenGroups(t *testing.T) {
 	if got := u.filteredTitles(); !slices.Equal(got, []string{"Vault Console"}) {
 		t.Fatalf("filteredTitles() in new path = %v, want [Vault Console]", got)
 	}
+	u.state.SelectedEntryID = "vault-console"
 
 	u.state.SelectedEntryID = "vault-console"
 	item, ok := u.selectedEntry()
