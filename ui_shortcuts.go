@@ -63,7 +63,7 @@ func (u *ui) performShortcut(name string) error {
 	case shortcutNewEntry:
 		u.state.SelectedEntryID = ""
 		u.loadSelectedEntryIntoEditor()
-		u.entryPath.SetText(strings.Join(u.currentPath, " / "))
+		u.entryPath.SetText(strings.Join(u.state.CurrentPath, " / "))
 		u.keyboardFocus = detailFocusID(detailFieldTitle)
 		return nil
 	case shortcutCopyUser:
