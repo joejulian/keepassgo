@@ -18,6 +18,8 @@ import (
 	"gioui.org/unit"
 	"gioui.org/widget"
 
+	"git.julianfamily.org/keepassgo/apiapproval"
+	"git.julianfamily.org/keepassgo/apitokens"
 	"git.julianfamily.org/keepassgo/clipboard"
 	"git.julianfamily.org/keepassgo/passwords"
 	"git.julianfamily.org/keepassgo/session"
@@ -1937,6 +1939,43 @@ func TestUIShowsLifecycleSetupOnlyBeforeVaultIsOpened(t *testing.T) {
 	}
 }
 
+func TestUIPendingApprovalUsesFirstPendingRequest(t *testing.T) {
+	t.Parallel()
+
+	u := newUIWithModel("desktop", vault.Model{})
+	u.state.Approvals = &mainStubApprovalManager{
+		pending: []apiapproval.Request{
+			{ID: "approval-1", TokenName: "CLI", Operation: apitokens.OperationListEntries},
+			{ID: "approval-2", TokenName: "Browser", Operation: apitokens.OperationReadEntry},
+		},
+	}
+
+	request, ok := u.pendingApproval()
+	if !ok {
+		t.Fatal("pendingApproval() ok = false, want true")
+	}
+	if request.ID != "approval-1" {
+		t.Fatalf("pendingApproval().ID = %q, want approval-1", request.ID)
+	}
+}
+
+func TestUIResolvePendingApprovalDelegatesToApprovalManager(t *testing.T) {
+	t.Parallel()
+
+	manager := &mainStubApprovalManager{
+		pending: []apiapproval.Request{{ID: "approval-1"}},
+	}
+	u := newUIWithModel("desktop", vault.Model{})
+	u.state.Approvals = manager
+
+	if err := u.resolvePendingApproval(apiapproval.OutcomeDenyPermanent); err != nil {
+		t.Fatalf("resolvePendingApproval() error = %v", err)
+	}
+	if manager.lastID != "approval-1" || manager.lastOutcome != apiapproval.OutcomeDenyPermanent {
+		t.Fatalf("resolvePendingApproval() delegated (%q, %q), want (approval-1, deny-permanent)", manager.lastID, manager.lastOutcome)
+	}
+}
+
 func TestUIRequiresExplicitEditModeForEntryEditor(t *testing.T) {
 	t.Parallel()
 
@@ -2990,4 +3029,20 @@ func writeKDBXMainTestFile(t *testing.T, path string, model vault.Model, key vau
 	if err := os.WriteFile(path, encoded.Bytes(), 0o600); err != nil {
 		t.Fatalf("WriteFile(%s) error = %v", path, err)
 	}
+}
+
+type mainStubApprovalManager struct {
+	pending     []apiapproval.Request
+	lastID      string
+	lastOutcome apiapproval.Outcome
+}
+
+func (m mainStubApprovalManager) Pending() []apiapproval.Request {
+	return append([]apiapproval.Request(nil), m.pending...)
+}
+
+func (m *mainStubApprovalManager) Resolve(id string, outcome apiapproval.Outcome) (apiapproval.Request, *apitokens.PolicyRule, error) {
+	m.lastID = id
+	m.lastOutcome = outcome
+	return apiapproval.Request{ID: id}, nil, nil
 }
