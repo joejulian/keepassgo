@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"time"
@@ -411,6 +412,17 @@ func resolveFlagOrEnv(flagValue, envName, fallback string) string {
 		return value
 	}
 	return fallback
+}
+
+func defaultModeForRuntime(goos string) string {
+	if strings.EqualFold(strings.TrimSpace(goos), "android") {
+		return "phone"
+	}
+	return "desktop"
+}
+
+func shouldUsePreviewWindowSize(mode, goos string) bool {
+	return !strings.EqualFold(strings.TrimSpace(goos), "android")
 }
 
 func (u *ui) selectedAttachmentItems() []attachmentItem {
@@ -2903,7 +2915,7 @@ func main() {
 	stateDir := flag.String("state-dir", "", "directory for KeePassGO state such as recent-vault history and default save targets")
 	flag.Parse()
 
-	resolvedMode := resolveFlagOrEnv(*mode, "KEEPASSGO_MODE", "desktop")
+	resolvedMode := resolveFlagOrEnv(*mode, "KEEPASSGO_MODE", defaultModeForRuntime(runtime.GOOS))
 	resolvedStateDir := resolveFlagOrEnv(*stateDir, "KEEPASSGO_STATE_DIR", "")
 
 	width := unit.Dp(1180)
@@ -2916,14 +2928,17 @@ func main() {
 
 	go func() {
 		w := new(app.Window)
-		w.Option(
-			app.Title(productName),
-			app.Size(width, height),
-		)
+		options := []app.Option{app.Title(productName)}
+		if shouldUsePreviewWindowSize(resolvedMode, runtime.GOOS) {
+			options = append(options, app.Size(width, height))
+		}
+		w.Option(options...)
 		if err := run(w, strings.ToLower(resolvedMode), defaultStatePaths(resolvedStateDir)); err != nil {
 			panic(err)
 		}
-		os.Exit(0)
+		if !strings.EqualFold(runtime.GOOS, "android") {
+			os.Exit(0)
+		}
 	}()
 	app.Main()
 }
