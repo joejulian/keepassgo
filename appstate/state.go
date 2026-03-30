@@ -96,7 +96,7 @@ func (s *State) SetSearchQuery(query string) {
 
 func (s *State) BeginNewEntry() {
 	s.SelectedEntryID = ""
-	s.StatusMessage = "new entry form ready"
+	s.StatusMessage = ""
 	s.ErrorMessage = ""
 }
 

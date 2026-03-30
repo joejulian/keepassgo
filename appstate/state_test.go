@@ -922,7 +922,7 @@ func TestSetSearchQueryUpdatesControllerSearchState(t *testing.T) {
 	}
 }
 
-func TestBeginNewEntryClearsSelectionAndSetsStatus(t *testing.T) {
+func TestBeginNewEntryClearsSelectionAndStatus(t *testing.T) {
 	t.Parallel()
 
 	state := State{
@@ -935,8 +935,8 @@ func TestBeginNewEntryClearsSelectionAndSetsStatus(t *testing.T) {
 	if state.SelectedEntryID != "" {
 		t.Fatalf("SelectedEntryID = %q, want empty", state.SelectedEntryID)
 	}
-	if state.StatusMessage != "new entry form ready" {
-		t.Fatalf("StatusMessage = %q, want new entry form ready", state.StatusMessage)
+	if state.StatusMessage != "" {
+		t.Fatalf("StatusMessage = %q, want empty", state.StatusMessage)
 	}
 	if state.ErrorMessage != "" {
 		t.Fatalf("ErrorMessage = %q, want empty", state.ErrorMessage)
