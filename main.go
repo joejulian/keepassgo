@@ -386,18 +386,25 @@ func (u *ui) selectedAttachmentNames() []string {
 }
 
 func (u *ui) showEntriesSection() {
+	u.resetPasswordPeek()
 	u.state.ShowSection(appstate.SectionEntries)
 	u.filter()
 }
 
 func (u *ui) showTemplatesSection() {
+	u.resetPasswordPeek()
 	u.state.ShowSection(appstate.SectionTemplates)
 	u.filter()
 }
 
 func (u *ui) showRecycleBinSection() {
+	u.resetPasswordPeek()
 	u.state.ShowSection(appstate.SectionRecycleBin)
 	u.filter()
+}
+
+func (u *ui) resetPasswordPeek() {
+	u.showPassword = false
 }
 
 func (u *ui) childGroups() []string {
@@ -506,6 +513,7 @@ func (u *ui) createVaultAction() error {
 		u.vaultPath.SetText(u.saveAsTargetPath())
 		u.noteRecentVault(u.saveAsTargetPath())
 	}
+	u.resetPasswordPeek()
 	u.currentPath = append([]string(nil), u.state.CurrentPath...)
 	u.editingEntry = false
 	u.filter()
@@ -526,6 +534,7 @@ func (u *ui) openVaultAction() error {
 		return err
 	}
 	u.noteRecentVault(path)
+	u.resetPasswordPeek()
 	u.currentPath = append([]string(nil), u.state.CurrentPath...)
 	u.restoreRecentVaultGroup(path)
 	u.editingEntry = false
@@ -573,6 +582,7 @@ func (u *ui) openRemoteAction() error {
 		u.remotePassword.Text(),
 		u.rememberRemoteAuth.Value,
 	)
+	u.resetPasswordPeek()
 	u.enterHiddenVaultRoot()
 	u.editingEntry = false
 	u.filter()
@@ -585,7 +595,7 @@ func (u *ui) lockAction() error {
 		return err
 	}
 	u.currentPath = append([]string(nil), u.state.CurrentPath...)
-	u.showPassword = false
+	u.resetPasswordPeek()
 	u.editingEntry = false
 	u.filter()
 	return nil
@@ -600,6 +610,7 @@ func (u *ui) unlockAction() error {
 	if err := u.state.Unlock(key); err != nil {
 		return err
 	}
+	u.resetPasswordPeek()
 	u.currentPath = append([]string(nil), u.state.CurrentPath...)
 	u.editingEntry = false
 	u.filter()
