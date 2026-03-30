@@ -80,9 +80,9 @@ func (u *ui) loadSelectedAPITokenIntoEditor() {
 		u.apiPolicyOperation.SetText(string(apitokens.OperationListEntries))
 		u.apiPolicyPath.SetText(strings.Join(u.displayPath(), " / "))
 		u.apiPolicyEntryID.SetText("")
-	u.apiPolicyAllow.Value = true
-	u.apiPolicyGroupScope = true
-	u.apiPolicyGroupScopeW.Value = true
+		u.apiPolicyAllow.Value = true
+		u.apiPolicyGroupScope = true
+		u.apiPolicyGroupScopeW.Value = true
 		u.apiPolicyRemoves = nil
 		return
 	}
@@ -444,6 +444,9 @@ func (u *ui) apiAuditListPanel(gtx layout.Context) layout.Dimensions {
 
 func (u *ui) apiTokenDetailPanel(gtx layout.Context) layout.Dimensions {
 	token, ok := u.selectedAPIToken()
+	if ok && len(u.apiPolicyRemoves) < len(token.Policies) {
+		u.apiPolicyRemoves = make([]widget.Clickable, len(token.Policies))
+	}
 	rows := []layout.Widget{
 		func(gtx layout.Context) layout.Dimensions {
 			lbl := material.Label(u.theme, unit.Sp(20), "API Token")
@@ -505,15 +508,25 @@ func (u *ui) apiTokenDetailPanel(gtx layout.Context) layout.Dimensions {
 		layout.Spacer{Height: unit.Dp(10)}.Layout,
 		func(gtx layout.Context) layout.Dimensions {
 			return layout.Flex{Spacing: layout.SpaceStart}.Layout(gtx,
-				layout.Rigid(func(gtx layout.Context) layout.Dimensions { return tonedButton(gtx, u.theme, &u.saveAPIToken, "Save Token") }),
+				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+					return tonedButton(gtx, u.theme, &u.saveAPIToken, "Save Token")
+				}),
 				layout.Rigid(layout.Spacer{Width: unit.Dp(6)}.Layout),
-				layout.Rigid(func(gtx layout.Context) layout.Dimensions { return tonedButton(gtx, u.theme, &u.rotateAPIToken, "Rotate") }),
+				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+					return tonedButton(gtx, u.theme, &u.rotateAPIToken, "Rotate")
+				}),
 				layout.Rigid(layout.Spacer{Width: unit.Dp(6)}.Layout),
-				layout.Rigid(func(gtx layout.Context) layout.Dimensions { return tonedButton(gtx, u.theme, &u.disableAPIToken, "Disable") }),
+				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+					return tonedButton(gtx, u.theme, &u.disableAPIToken, "Disable")
+				}),
 				layout.Rigid(layout.Spacer{Width: unit.Dp(6)}.Layout),
-				layout.Rigid(func(gtx layout.Context) layout.Dimensions { return tonedButton(gtx, u.theme, &u.revokeAPIToken, "Revoke") }),
+				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+					return tonedButton(gtx, u.theme, &u.revokeAPIToken, "Revoke")
+				}),
 				layout.Rigid(layout.Spacer{Width: unit.Dp(6)}.Layout),
-				layout.Rigid(func(gtx layout.Context) layout.Dimensions { return tonedButton(gtx, u.theme, &u.deleteAPIToken, "Delete") }),
+				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+					return tonedButton(gtx, u.theme, &u.deleteAPIToken, "Delete")
+				}),
 			)
 		},
 		layout.Spacer{Height: unit.Dp(14)}.Layout,
