@@ -59,6 +59,8 @@ const (
 	OperationCopyUsername Operation = "copy_username"
 	OperationCopyURL      Operation = "copy_url"
 	OperationMutateEntry  Operation = "mutate_entry"
+	OperationMutateGroup  Operation = "mutate_group"
+	OperationManageVault  Operation = "manage_vault"
 )
 
 type Resource struct {
