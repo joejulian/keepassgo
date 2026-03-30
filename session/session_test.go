@@ -790,3 +790,218 @@ func TestSynchronizeRemotePreservesOverwrittenRemoteVariantInHistory(t *testing.
 		t.Fatalf("History[0] = %#v, want displaced remote version first", got[0].History[0])
 	}
 }
+
+func TestSynchronizeFromLocalMergesOtherVaultIntoCurrentSource(t *testing.T) {
+	t.Parallel()
+
+	key := vault.MasterKey{Password: "correct horse battery staple"}
+	currentPath := filepath.Join(t.TempDir(), "current.kdbx")
+	otherPath := filepath.Join(t.TempDir(), "other.kdbx")
+
+	currentModel := vault.Model{
+		Entries: []vault.Entry{
+			{
+				ID:       "entry-current",
+				Title:    "Vault Console",
+				Username: "dannyocean",
+				Password: "token-current",
+				URL:      "https://vault.crew.example.invalid",
+				Path:     []string{"Root", "Internet"},
+			},
+		},
+	}
+	otherModel := vault.Model{
+		Entries: []vault.Entry{
+			{
+				ID:       "entry-other",
+				Title:    "Bellagio",
+				Username: "rustyryan",
+				Password: "token-other",
+				URL:      "https://bellagio.example.invalid",
+				Path:     []string{"Root", "Internet"},
+			},
+		},
+	}
+
+	writeKDBXTestFile(t, currentPath, currentModel, key)
+	writeKDBXTestFile(t, otherPath, otherModel, key)
+
+	var sess Manager
+	if err := sess.Open(currentPath, key); err != nil {
+		t.Fatalf("Open(current) error = %v", err)
+	}
+
+	if err := sess.SynchronizeFromLocal(otherPath); err != nil {
+		t.Fatalf("SynchronizeFromLocal() error = %v", err)
+	}
+
+	var reopened Manager
+	if err := reopened.Open(currentPath, key); err != nil {
+		t.Fatalf("reopen Open(current) error = %v", err)
+	}
+	current, err := reopened.Current()
+	if err != nil {
+		t.Fatalf("reopened Current() error = %v", err)
+	}
+
+	got := current.EntriesInPath([]string{"Root", "Internet"})
+	if len(got) != 2 {
+		t.Fatalf("len(EntriesInPath(Root/Internet)) = %d, want 2", len(got))
+	}
+}
+
+func TestSynchronizeToLocalWritesMergedVaultToTarget(t *testing.T) {
+	t.Parallel()
+
+	key := vault.MasterKey{Password: "correct horse battery staple"}
+	currentPath := filepath.Join(t.TempDir(), "current.kdbx")
+	otherPath := filepath.Join(t.TempDir(), "other.kdbx")
+
+	currentModel := vault.Model{
+		Entries: []vault.Entry{
+			{
+				ID:       "entry-current",
+				Title:    "Vault Console",
+				Username: "dannyocean",
+				Password: "token-current",
+				URL:      "https://vault.crew.example.invalid",
+				Path:     []string{"Root", "Internet"},
+			},
+		},
+	}
+	otherModel := vault.Model{
+		Entries: []vault.Entry{
+			{
+				ID:       "entry-other",
+				Title:    "Bellagio",
+				Username: "rustyryan",
+				Password: "token-other",
+				URL:      "https://bellagio.example.invalid",
+				Path:     []string{"Root", "Internet"},
+			},
+		},
+	}
+
+	writeKDBXTestFile(t, currentPath, currentModel, key)
+	writeKDBXTestFile(t, otherPath, otherModel, key)
+
+	var sess Manager
+	if err := sess.Open(currentPath, key); err != nil {
+		t.Fatalf("Open(current) error = %v", err)
+	}
+
+	if err := sess.SynchronizeToLocal(otherPath); err != nil {
+		t.Fatalf("SynchronizeToLocal() error = %v", err)
+	}
+
+	var reopened Manager
+	if err := reopened.Open(otherPath, key); err != nil {
+		t.Fatalf("reopen Open(other) error = %v", err)
+	}
+	current, err := reopened.Current()
+	if err != nil {
+		t.Fatalf("reopened Current() error = %v", err)
+	}
+
+	got := current.EntriesInPath([]string{"Root", "Internet"})
+	if len(got) != 2 {
+		t.Fatalf("len(EntriesInPath(Root/Internet)) = %d, want 2", len(got))
+	}
+}
+
+func TestSynchronizeToRemoteWritesMergedVaultToTarget(t *testing.T) {
+	t.Parallel()
+
+	key := vault.MasterKey{Password: "correct horse battery staple"}
+	currentPath := filepath.Join(t.TempDir(), "current.kdbx")
+	currentModel := vault.Model{
+		Entries: []vault.Entry{
+			{
+				ID:       "entry-current",
+				Title:    "Vault Console",
+				Username: "dannyocean",
+				Password: "token-current",
+				URL:      "https://vault.crew.example.invalid",
+				Path:     []string{"Root", "Internet"},
+			},
+		},
+	}
+	remoteModel := vault.Model{
+		Entries: []vault.Entry{
+			{
+				ID:       "entry-remote",
+				Title:    "Bellagio",
+				Username: "rustyryan",
+				Password: "token-remote",
+				URL:      "https://bellagio.example.invalid",
+				Path:     []string{"Root", "Internet"},
+			},
+		},
+	}
+
+	writeKDBXTestFile(t, currentPath, currentModel, key)
+
+	var remoteBytes bytes.Buffer
+	if err := vault.SaveKDBXWithKey(&remoteBytes, remoteModel, key); err != nil {
+		t.Fatalf("SaveKDBXWithKey(remote) error = %v", err)
+	}
+
+	etag := "\"v1\""
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case http.MethodGet:
+			w.Header().Set("ETag", etag)
+			_, _ = w.Write(remoteBytes.Bytes())
+		case http.MethodPut:
+			payload, err := io.ReadAll(r.Body)
+			if err != nil {
+				t.Fatalf("ReadAll(PUT body) error = %v", err)
+			}
+			remoteBytes.Reset()
+			if _, err := remoteBytes.Write(payload); err != nil {
+				t.Fatalf("Write(remoteBytes) error = %v", err)
+			}
+			etag = "\"v2\""
+			w.Header().Set("ETag", etag)
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			t.Fatalf("unexpected method %s", r.Method)
+		}
+	}))
+	defer server.Close()
+
+	var sess Manager
+	if err := sess.Open(currentPath, key); err != nil {
+		t.Fatalf("Open(current) error = %v", err)
+	}
+
+	if err := sess.SynchronizeToRemote(webdav.Client{BaseURL: server.URL}, "vaults/other.kdbx"); err != nil {
+		t.Fatalf("SynchronizeToRemote() error = %v", err)
+	}
+
+	var reopened Manager
+	if err := reopened.OpenRemote(webdav.Client{BaseURL: server.URL}, "vaults/other.kdbx", key); err != nil {
+		t.Fatalf("OpenRemote(reopened) error = %v", err)
+	}
+	current, err := reopened.Current()
+	if err != nil {
+		t.Fatalf("reopened Current() error = %v", err)
+	}
+
+	got := current.EntriesInPath([]string{"Root", "Internet"})
+	if len(got) != 2 {
+		t.Fatalf("len(EntriesInPath(Root/Internet)) = %d, want 2", len(got))
+	}
+}
+
+func writeKDBXTestFile(t *testing.T, path string, model vault.Model, key vault.MasterKey) {
+	t.Helper()
+
+	var encoded bytes.Buffer
+	if err := vault.SaveKDBXWithKey(&encoded, model, key); err != nil {
+		t.Fatalf("SaveKDBXWithKey(%s) error = %v", path, err)
+	}
+	if err := os.WriteFile(path, encoded.Bytes(), 0o600); err != nil {
+		t.Fatalf("WriteFile(%s) error = %v", path, err)
+	}
+}
