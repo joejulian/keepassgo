@@ -261,7 +261,7 @@ func newUIWithState(mode string, sess appstate.CurrentSession, paths statePaths)
 		remoteBaseURL:        widget.Editor{SingleLine: true, Submit: false},
 		remotePath:           widget.Editor{SingleLine: true, Submit: false},
 		remoteUsername:       widget.Editor{SingleLine: true, Submit: false},
-		remotePassword:       widget.Editor{SingleLine: true, Submit: false},
+		remotePassword:       widget.Editor{SingleLine: true, Submit: false, Mask: '•'},
 		masterPassword:       widget.Editor{SingleLine: true, Submit: false},
 		keyFilePath:          widget.Editor{SingleLine: true, Submit: false},
 		entryID:              widget.Editor{SingleLine: true, Submit: false},
@@ -1333,6 +1333,7 @@ func (u *ui) layout(gtx layout.Context) layout.Dimensions {
 				u.remotePath.SetText(record.Path)
 				u.remoteUsername.SetText(record.Username)
 				u.remotePassword.SetText(record.Password)
+				u.remotePassword.Mask = '•'
 				u.rememberRemoteAuth.Value = strings.TrimSpace(record.Username) != "" || record.Password != ""
 			}
 		}

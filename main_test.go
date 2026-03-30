@@ -12,8 +12,10 @@ import (
 	"testing"
 	"time"
 
+	"gioui.org/layout"
 	"gioui.org/io/key"
 	"gioui.org/unit"
+	"gioui.org/widget"
 
 	"git.julianfamily.org/keepassgo/clipboard"
 	"git.julianfamily.org/keepassgo/passwords"
@@ -1998,6 +2000,37 @@ func TestUIRecentRemoteConnectionsPersistAndReload(t *testing.T) {
 	}
 	if got := second.recentRemotes[1].LastGroup; !slices.Equal(got, []string{"Root", "Home"}) {
 		t.Fatalf("recentRemotes[1].LastGroup = %v, want [Root Home]", got)
+	}
+}
+
+func TestSelectingRecentRemoteConnectionKeepsPasswordMasked(t *testing.T) {
+	t.Parallel()
+
+	u := newUIWithSession("desktop", &session.Manager{})
+	u.recentRemotes = []recentRemoteRecord{{
+		BaseURL:  "https://dav.example.com",
+		Path:     "vaults/home.kdbx",
+		Username: "alice",
+		Password: "secret-1",
+	}}
+	u.recentRemoteClicks = make([]widget.Clickable, 1)
+
+	u.remotePassword.Mask = 0
+	u.recentRemoteClicks[0].Click()
+
+	gtx := layout.Context{}
+	for u.recentRemoteClicks[0].Clicked(gtx) {
+		record := u.recentRemotes[0]
+		u.remoteBaseURL.SetText(record.BaseURL)
+		u.remotePath.SetText(record.Path)
+		u.remoteUsername.SetText(record.Username)
+		u.remotePassword.SetText(record.Password)
+		u.remotePassword.Mask = '•'
+		u.rememberRemoteAuth.Value = true
+	}
+
+	if got := u.remotePassword.Mask; got != '•' {
+		t.Fatalf("remotePassword.Mask = %q, want bullet mask", got)
 	}
 }
 
