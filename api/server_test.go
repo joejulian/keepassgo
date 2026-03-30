@@ -131,7 +131,7 @@ func TestVaultServicePromptsAndResumesWhenApproved(t *testing.T) {
 	if pending.Operation != apitokens.OperationListEntries {
 		t.Fatalf("pending.Operation = %q, want %q", pending.Operation, apitokens.OperationListEntries)
 	}
-	if _, err := service.ResolveApproval(pending.ID, apiapproval.OutcomeAllowOnce); err != nil {
+	if _, _, err := service.ResolveApproval(pending.ID, apiapproval.OutcomeAllowOnce); err != nil {
 		t.Fatalf("ResolveApproval(allow) error = %v", err)
 	}
 
@@ -171,7 +171,7 @@ func TestVaultServicePersistsPermanentDenyApproval(t *testing.T) {
 	}()
 
 	pending := waitForServerPendingApproval(t, service, 1)[0]
-	if _, err := service.ResolveApproval(pending.ID, apiapproval.OutcomeDenyPermanent); err != nil {
+	if _, _, err := service.ResolveApproval(pending.ID, apiapproval.OutcomeDenyPermanent); err != nil {
 		t.Fatalf("ResolveApproval(deny permanent) error = %v", err)
 	}
 
@@ -211,7 +211,7 @@ func TestVaultServiceReturnsCanceledForCanceledApproval(t *testing.T) {
 	}()
 
 	pending := waitForServerPendingApproval(t, service, 1)[0]
-	if _, err := service.ResolveApproval(pending.ID, apiapproval.OutcomeCancel); err != nil {
+	if _, _, err := service.ResolveApproval(pending.ID, apiapproval.OutcomeCancel); err != nil {
 		t.Fatalf("ResolveApproval(cancel) error = %v", err)
 	}
 
@@ -259,7 +259,7 @@ func TestVaultServiceRecordsApprovalAuditEvents(t *testing.T) {
 	}()
 
 	pending := waitForServerPendingApproval(t, service, 1)[0]
-	if _, err := service.ResolveApproval(pending.ID, apiapproval.OutcomeAllowPermanent); err != nil {
+	if _, _, err := service.ResolveApproval(pending.ID, apiapproval.OutcomeAllowPermanent); err != nil {
 		t.Fatalf("ResolveApproval(allow permanent) error = %v", err)
 	}
 	if err := <-errCh; err != nil {
