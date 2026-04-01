@@ -29,6 +29,11 @@ The repo tracks `gogio` as a Go tool, so the build runs through:
 
 ```sh
 go tool gogio -target android ...
+```
+
+The Android build uses the branded icon asset at:
+
+- `assets/keepassgo-icon.png`
 
 Note:
 
@@ -41,4 +46,3 @@ Note:
   rendered correctly with `gioui.org v0.8.0` on the same emulator and SDK/JDK
   pipeline. KeePassGO is pinned to the working Gio line until that regression is
   understood upstream.
-```

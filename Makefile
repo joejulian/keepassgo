@@ -28,4 +28,5 @@ apk:
 		-version $(APK_VERSION) \
 		-minsdk $(ANDROID_MIN_SDK) \
 		-targetsdk $(ANDROID_TARGET_SDK) \
+		-icon assets/keepassgo-icon.png \
 		.

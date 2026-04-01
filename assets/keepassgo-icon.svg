@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256" fill="none">
+  <title>KeePassGO icon</title>
+  <desc>Vault-shaped mark with lock, layered record lines, and navigation accent.</desc>
+  <polygon points="128,18 214,38 214,176 128,218 42,176 42,38" fill="#3F4E63"/>
+  <polygon points="128,34 198,50 198,166 128,200 58,166 58,50" fill="#55657A" opacity="0.16"/>
+  <polygon points="128,178 128,218 42,176 42,160" fill="#6D89A8"/>
+  <rect x="44" y="78" width="62" height="10" rx="2" fill="#FFFFFF" opacity="0.92"/>
+  <rect x="44" y="98" width="52" height="10" rx="2" fill="#FFFFFF" opacity="0.92"/>
+
+  <path d="M100 86C100 70.536 112.536 58 128 58C143.464 58 156 70.536 156 86V106H142V86C142 78.268 135.732 72 128 72C120.268 72 114 78.268 114 86V106H100V86Z" fill="#FFFFFF"/>
+  <rect x="76" y="102" width="104" height="64" rx="10" fill="#FFFFFF"/>
+  <rect x="80" y="106" width="96" height="56" rx="8" fill="#E9EDF0"/>
+  <path d="M128 118C139.046 118 148 126.954 148 138C148 145.669 143.68 152.329 137.338 155.7V173H118.662V155.7C112.32 152.329 108 145.669 108 138C108 126.954 116.954 118 128 118Z" fill="#3F4E63"/>
+  <circle cx="128" cy="138" r="8" fill="#FFFFFF" opacity="0.2"/>
+
+  <path d="M178 130H214V150H166V144L178 130Z" fill="#E79A17"/>
+  <path d="M178 130H214V140H174L166 144V144L178 130Z" fill="#F0B13D" opacity="0.35"/>
+</svg>
