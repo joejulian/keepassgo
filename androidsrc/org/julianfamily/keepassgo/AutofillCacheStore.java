@@ -57,17 +57,21 @@ final class AutofillCacheStore {
         if (filesDir != null) {
             candidates.add(new File(filesDir, "keepassgo/autofill-cache.json"));
             candidates.add(new File(filesDir, ".config/keepassgo/autofill-cache.json"));
+            candidates.add(new File(filesDir, "config/keepassgo/autofill-cache.json"));
         }
         File baseDir = context.getDataDir();
         if (baseDir != null) {
             candidates.add(new File(baseDir, "files/keepassgo/autofill-cache.json"));
             candidates.add(new File(baseDir, "files/.config/keepassgo/autofill-cache.json"));
+            candidates.add(new File(baseDir, "files/config/keepassgo/autofill-cache.json"));
         }
         for (File candidate : candidates) {
             if (candidate.isFile()) {
+                Log.i(TAG, "using autofill cache " + candidate.getAbsolutePath());
                 return candidate;
             }
         }
+        Log.i(TAG, "no autofill cache file in " + candidates);
         return null;
     }
 

@@ -23,14 +23,28 @@ public final class KeePassGOAutofillService extends AutofillService {
     private static final String TAG = "KeePassGOAutofill";
 
     @Override
+    public void onConnected() {
+        super.onConnected();
+        Log.i(TAG, "service connected");
+    }
+
+    @Override
+    public void onDisconnected() {
+        Log.i(TAG, "service disconnected");
+        super.onDisconnected();
+    }
+
+    @Override
     public void onFillRequest(
             FillRequest request,
             CancellationSignal cancellationSignal,
             FillCallback callback
     ) {
         try {
+            Log.i(TAG, "fill request flags=" + request.getFlags());
             List<FillContext> contexts = request.getFillContexts();
             if (contexts.isEmpty()) {
+                Log.i(TAG, "fill request had no contexts");
                 callback.onSuccess(null);
                 return;
             }
@@ -38,16 +52,20 @@ public final class KeePassGOAutofillService extends AutofillService {
             AssistStructure structure = contexts.get(contexts.size() - 1).getStructure();
             ParsedFields fields = new ParsedFields();
             String webDomain = parseWindow(structure, fields);
+            Log.i(TAG, "parsed domain=" + webDomain + " usernameId=" + fields.usernameId + " passwordId=" + fields.passwordId);
             if (fields.passwordId == null) {
+                Log.i(TAG, "no password field found");
                 callback.onSuccess(null);
                 return;
             }
 
             AutofillCacheStore.Entry entry = AutofillCacheStore.findBestMatch(this, webDomain);
             if (entry == null) {
+                Log.i(TAG, "no autofill cache match");
                 callback.onSuccess(null);
                 return;
             }
+            Log.i(TAG, "matched entry title=" + entry.title + " user=" + entry.username + " host=" + entry.host);
 
             RemoteViews presentation = new RemoteViews(getPackageName(), android.R.layout.simple_list_item_1);
             presentation.setTextViewText(
@@ -64,6 +82,7 @@ public final class KeePassGOAutofillService extends AutofillService {
             FillResponse response = new FillResponse.Builder()
                     .addDataset(dataset.build())
                     .build();
+            Log.i(TAG, "returning dataset");
             callback.onSuccess(response);
         } catch (Exception err) {
             Log.e(TAG, "fill request failed", err);
@@ -73,6 +92,7 @@ public final class KeePassGOAutofillService extends AutofillService {
 
     @Override
     public void onSaveRequest(SaveRequest request, SaveCallback callback) {
+        Log.i(TAG, "save request");
         callback.onSuccess();
     }
 
