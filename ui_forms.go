@@ -2,11 +2,14 @@ package main
 
 import (
 	"fmt"
+	"image"
 	"image/color"
 	"path/filepath"
 	"strings"
 
 	"gioui.org/layout"
+	"gioui.org/op/clip"
+	"gioui.org/op/paint"
 	"gioui.org/unit"
 	"gioui.org/widget"
 	"gioui.org/widget/material"
@@ -63,6 +66,48 @@ func (u *ui) lifecycleControls(gtx layout.Context) layout.Dimensions {
 					layout.Rigid(layout.Spacer{Height: unit.Dp(6)}.Layout),
 					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 						return labeledEditorHelp(u.theme, "Remote Password", "Password or app token used to authenticate to the WebDAV server.", &u.remotePassword, true)(gtx)
+					}),
+					layout.Rigid(layout.Spacer{Height: unit.Dp(6)}.Layout),
+					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+						if strings.TrimSpace(u.remoteBaseURL.Text()) == "" || strings.TrimSpace(u.remotePath.Text()) == "" {
+							return layout.Dimensions{}
+						}
+						record := recentRemoteRecord{
+							BaseURL: strings.TrimSpace(u.remoteBaseURL.Text()),
+							Path:    strings.TrimSpace(u.remotePath.Text()),
+						}
+						lastGroup := u.recentRemoteGroup(record.BaseURL, record.Path)
+						return compactCard(gtx, func(gtx layout.Context) layout.Dimensions {
+							return layout.UniformInset(unit.Dp(10)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+								return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+									layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+										lbl := material.Label(u.theme, unit.Sp(12), "SELECTED CONNECTION")
+										lbl.Color = mutedColor
+										return lbl.Layout(gtx)
+									}),
+									layout.Rigid(layout.Spacer{Height: unit.Dp(2)}.Layout),
+									layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+										lbl := material.Label(u.theme, unit.Sp(14), friendlyRecentRemoteLabel(record))
+										lbl.Color = accentColor
+										return lbl.Layout(gtx)
+									}),
+									layout.Rigid(layout.Spacer{Height: unit.Dp(2)}.Layout),
+									layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+										lbl := material.Label(u.theme, unit.Sp(11), record.BaseURL)
+										lbl.Color = mutedColor
+										return lbl.Layout(gtx)
+									}),
+									layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+										if len(lastGroup) == 0 {
+											return layout.Dimensions{}
+										}
+										lbl := material.Label(u.theme, unit.Sp(11), "Last group: "+strings.Join(u.displayEntryPath(lastGroup), " / "))
+										lbl.Color = mutedColor
+										return lbl.Layout(gtx)
+									}),
+								)
+							})
+						})
 					}),
 					layout.Rigid(layout.Spacer{Height: unit.Dp(6)}.Layout),
 					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
@@ -204,8 +249,10 @@ func (u *ui) recentVaultList(gtx layout.Context) layout.Dimensions {
 				if friendly := friendlyRecentVaultLabel(path); friendly != "" {
 					label = friendly
 				}
+				lastGroup := u.recentVaultGroup(path)
+				selected := strings.TrimSpace(u.vaultPath.Text()) == path
 				return layout.Inset{Bottom: unit.Dp(6)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-					return compactCard(gtx, func(gtx layout.Context) layout.Dimensions {
+					return recentSelectionCard(gtx, selected, func(gtx layout.Context) layout.Dimensions {
 						return u.recentVaultClicks[i].Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 							return layout.UniformInset(unit.Dp(10)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 								return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
@@ -217,6 +264,14 @@ func (u *ui) recentVaultList(gtx layout.Context) layout.Dimensions {
 									layout.Rigid(layout.Spacer{Height: unit.Dp(2)}.Layout),
 									layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 										lbl := material.Label(u.theme, unit.Sp(11), path)
+										lbl.Color = mutedColor
+										return lbl.Layout(gtx)
+									}),
+									layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+										if len(lastGroup) == 0 {
+											return layout.Dimensions{}
+										}
+										lbl := material.Label(u.theme, unit.Sp(11), "Last group: "+strings.Join(u.displayEntryPath(lastGroup), " / "))
 										lbl.Color = mutedColor
 										return lbl.Layout(gtx)
 									}),
@@ -255,8 +310,9 @@ func (u *ui) recentRemoteList(gtx layout.Context) layout.Dimensions {
 			return material.List(u.theme, &u.lifecycleList).Layout(gtx, len(u.recentRemotes), func(gtx layout.Context, i int) layout.Dimensions {
 				record := u.recentRemotes[i]
 				label := friendlyRecentRemoteLabel(record)
+				selected := strings.TrimSpace(u.remoteBaseURL.Text()) == record.BaseURL && strings.TrimSpace(u.remotePath.Text()) == record.Path
 				return layout.Inset{Bottom: unit.Dp(6)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-					return compactCard(gtx, func(gtx layout.Context) layout.Dimensions {
+					return recentSelectionCard(gtx, selected, func(gtx layout.Context) layout.Dimensions {
 						return u.recentRemoteClicks[i].Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 							return layout.UniformInset(unit.Dp(10)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 								return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
@@ -271,12 +327,43 @@ func (u *ui) recentRemoteList(gtx layout.Context) layout.Dimensions {
 										lbl.Color = mutedColor
 										return lbl.Layout(gtx)
 									}),
+									layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+										if len(record.LastGroup) == 0 {
+											return layout.Dimensions{}
+										}
+										lbl := material.Label(u.theme, unit.Sp(11), "Last group: "+strings.Join(u.displayEntryPath(record.LastGroup), " / "))
+										lbl.Color = mutedColor
+										return lbl.Layout(gtx)
+									}),
 								)
 							})
 						})
 					})
 				})
 			})
+		}),
+	)
+}
+
+func recentSelectionCard(gtx layout.Context, selected bool, w layout.Widget) layout.Dimensions {
+	if !selected {
+		return compactCard(gtx, w)
+	}
+	return layout.Stack{}.Layout(gtx,
+		layout.Expanded(func(gtx layout.Context) layout.Dimensions {
+			size := gtx.Constraints.Min
+			if size.X == 0 {
+				size.X = gtx.Constraints.Max.X
+			}
+			if size.Y == 0 {
+				size.Y = gtx.Constraints.Max.Y
+			}
+			paint.FillShape(gtx.Ops, selectedColor, clip.Rect{Max: size}.Op())
+			paint.FillShape(gtx.Ops, selectedEdge, clip.Rect{Max: image.Pt(4, size.Y)}.Op())
+			return layout.Dimensions{Size: size}
+		}),
+		layout.Stacked(func(gtx layout.Context) layout.Dimensions {
+			return layout.UniformInset(unit.Dp(10)).Layout(gtx, w)
 		}),
 	)
 }
@@ -492,16 +579,20 @@ func (u *ui) groupControls(gtx layout.Context) layout.Dimensions {
 				return layout.Dimensions{}
 			}
 			if u.deleteGroupPendingConfirmation() {
-				lbl := material.Label(u.theme, unit.Sp(12), fmt.Sprintf("Delete %q? This group is empty, and the deletion cannot be undone.", strings.Join(u.displayPath(), " / ")))
-				lbl.Color = mutedColor
-				return lbl.Layout(gtx)
+				return compactCard(gtx, func(gtx layout.Context) layout.Dimensions {
+					lbl := material.Label(u.theme, unit.Sp(12), fmt.Sprintf("Delete %q? This group is empty, and the deletion cannot be undone.", strings.Join(u.displayPath(), " / ")))
+					lbl.Color = mutedColor
+					return lbl.Layout(gtx)
+				})
 			}
 			if deletable || strings.TrimSpace(deleteReason) == "" {
 				return layout.Dimensions{}
 			}
-			lbl := material.Label(u.theme, unit.Sp(12), deleteReason)
-			lbl.Color = mutedColor
-			return lbl.Layout(gtx)
+			return compactCard(gtx, func(gtx layout.Context) layout.Dimensions {
+				lbl := material.Label(u.theme, unit.Sp(12), deleteReason)
+				lbl.Color = mutedColor
+				return lbl.Layout(gtx)
+			})
 		}),
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 			if !u.deleteGroupPendingConfirmation() {
@@ -527,9 +618,7 @@ func (u *ui) groupControlsSection(gtx layout.Context) layout.Dimensions {
 	if u.groupControlsHidden {
 		return layout.Dimensions{}
 	}
-	return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
-		layout.Rigid(u.groupControls),
-	)
+	return compactCard(gtx, u.groupControls)
 }
 
 func (u *ui) groupControlsDisclosure(gtx layout.Context) layout.Dimensions {

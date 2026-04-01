@@ -651,6 +651,12 @@ func (u *ui) apiTokenDetailPanel(gtx layout.Context) layout.Dimensions {
 		},
 		layout.Spacer{Height: unit.Dp(6)}.Layout,
 		func(gtx layout.Context) layout.Dimensions {
+			lbl := material.Label(u.theme, unit.Sp(11), "Rules are evaluated per operation. Explicit deny rules override allow rules.")
+			lbl.Color = mutedColor
+			return lbl.Layout(gtx)
+		},
+		layout.Spacer{Height: unit.Dp(6)}.Layout,
+		func(gtx layout.Context) layout.Dimensions {
 			return material.CheckBox(u.theme, &u.apiPolicyAllow, "Allow rule (unchecked means deny rule)").Layout(gtx)
 		},
 		layout.Spacer{Height: unit.Dp(6)}.Layout,
@@ -696,6 +702,12 @@ func (u *ui) apiAuditDetailPanel(gtx layout.Context) layout.Dimensions {
 		event := events[u.selectedAuditIndex]
 		rows = append(rows,
 			layout.Spacer{Height: unit.Dp(12)}.Layout,
+			func(gtx layout.Context) layout.Dimensions {
+				lbl := material.Label(u.theme, unit.Sp(12), "Selected event")
+				lbl.Color = mutedColor
+				return lbl.Layout(gtx)
+			},
+			layout.Spacer{Height: unit.Dp(6)}.Layout,
 			func(gtx layout.Context) layout.Dimensions {
 				return compactCard(gtx, func(gtx layout.Context) layout.Dimensions {
 					return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
