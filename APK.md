@@ -36,4 +36,9 @@ Note:
   installed on this machine (`d8` from build-tools 37) do not run on Java 8.
 - In this environment, KeePassGO's APK build requires a newer JDK runtime on
   `PATH`, which is why the repo defaults `JAVA_HOME` to `/usr/lib/jvm/java-25-openjdk`.
+- Android runtime testing on the `KeepassGoAPI35` emulator showed a black-screen
+  regression with `gioui.org v0.9.0` while a stock Gio example and KeePassGO both
+  rendered correctly with `gioui.org v0.8.0` on the same emulator and SDK/JDK
+  pipeline. KeePassGO is pinned to the working Gio line until that regression is
+  understood upstream.
 ```
