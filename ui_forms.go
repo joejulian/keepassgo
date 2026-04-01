@@ -242,12 +242,12 @@ func (u *ui) groupControls(gtx layout.Context) layout.Dimensions {
 	}
 	deletable, deleteReason := u.currentGroupDeletionState()
 	return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
-		layout.Rigid(labeledEditor(u.theme, "Group Name", &u.groupName, false)),
+		layout.Rigid(labeledEditor(u.theme, "Create Group / Subgroup", &u.groupName, false)),
 		layout.Rigid(layout.Spacer{Height: unit.Dp(6)}.Layout),
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 			return layout.Flex{Spacing: layout.SpaceStart}.Layout(gtx,
 				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-					return tonedButton(gtx, u.theme, &u.createGroup, "Create Group")
+					return tonedButton(gtx, u.theme, &u.createGroup, "Create")
 				}),
 				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 					if len(u.displayPath()) == 0 {
@@ -257,6 +257,14 @@ func (u *ui) groupControls(gtx layout.Context) layout.Dimensions {
 						layout.Rigid(layout.Spacer{Width: unit.Dp(6)}.Layout),
 						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 							return tonedButton(gtx, u.theme, &u.renameGroup, "Rename Current Group")
+						}),
+						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+							return layout.Flex{Spacing: layout.SpaceStart}.Layout(gtx,
+								layout.Rigid(layout.Spacer{Width: unit.Dp(6)}.Layout),
+								layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+									return tonedButton(gtx, u.theme, &u.moveGroup, "Move Current Group")
+								}),
+							)
 						}),
 						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 							if !deletable || u.deleteGroupPendingConfirmation() {
@@ -271,6 +279,21 @@ func (u *ui) groupControls(gtx layout.Context) layout.Dimensions {
 						}),
 					)
 				}),
+			)
+		}),
+		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+			if len(u.displayPath()) == 0 {
+				return layout.Dimensions{}
+			}
+			return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+				layout.Rigid(layout.Spacer{Height: unit.Dp(6)}.Layout),
+				layout.Rigid(labeledEditorHelp(
+					u.theme,
+					"Move Current Group To",
+					"Enter the destination parent path. Use / for the root.",
+					&u.groupParentPath,
+					false,
+				)),
 			)
 		}),
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
