@@ -13,9 +13,7 @@ func (u *ui) lifecycleBranding(gtx layout.Context) layout.Dimensions {
 	if u.mode != "phone" {
 		return layout.Dimensions{}
 	}
-	return layout.Center.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-		return u.brandImage(gtx, u.splashSquare, 132, 132)
-	})
+	return layout.Dimensions{}
 }
 
 func (u *ui) brandMark(gtx layout.Context, widthDP, heightDP float32) layout.Dimensions {

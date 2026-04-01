@@ -2371,6 +2371,9 @@ func (u *ui) syncPasswordField(gtx layout.Context) layout.Dimensions {
 
 func (u *ui) header(gtx layout.Context) layout.Dimensions {
 	if u.mode == "phone" {
+		if u.shouldShowLifecycleSetup() || u.isVaultLocked() {
+			return layout.Dimensions{}
+		}
 		return compactCard(gtx, func(gtx layout.Context) layout.Dimensions {
 			return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
 				layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
