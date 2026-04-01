@@ -16,6 +16,12 @@ import (
 func (u *ui) lifecycleControls(gtx layout.Context) layout.Dimensions {
 	return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+			lbl := material.Label(u.theme, unit.Sp(12), "OPEN OR CREATE VAULT")
+			lbl.Color = mutedColor
+			return lbl.Layout(gtx)
+		}),
+		layout.Rigid(layout.Spacer{Height: unit.Dp(6)}.Layout),
+		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 			return layout.Flex{Spacing: layout.SpaceStart}.Layout(gtx,
 				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 					return sectionTabButton(gtx, u.theme, &u.showLocalLifecycle, "Local Vault", u.lifecycleMode == "local")
@@ -69,6 +75,12 @@ func (u *ui) lifecycleControls(gtx layout.Context) layout.Dimensions {
 				)
 			}
 			return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+					lbl := material.Label(u.theme, unit.Sp(12), "VAULT FILE")
+					lbl.Color = mutedColor
+					return lbl.Layout(gtx)
+				}),
+				layout.Rigid(layout.Spacer{Height: unit.Dp(4)}.Layout),
 				layout.Rigid(selectorEditorHelp(u.theme, "Vault Path", "Choose the existing .kdbx file to open.", &u.vaultPath, &u.pickVaultPath, "Choose File", false)),
 				layout.Rigid(layout.Spacer{Height: unit.Dp(6)}.Layout),
 				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
@@ -179,41 +191,41 @@ func (u *ui) recentVaultList(gtx layout.Context) layout.Dimensions {
 		}),
 		layout.Rigid(layout.Spacer{Height: unit.Dp(6)}.Layout),
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-			return layout.Flex{Axis: layout.Vertical}.Layout(gtx, func() []layout.FlexChild {
-				children := make([]layout.FlexChild, 0, len(u.recentVaults)*2)
-				for i, path := range u.recentVaults {
-					index := i
-					label := path
-					if friendly := friendlyRecentVaultLabel(path); friendly != "" {
-						label = friendly
-					}
-					children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-						return compactCard(gtx, func(gtx layout.Context) layout.Dimensions {
-							return u.recentVaultClicks[index].Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-								return layout.UniformInset(unit.Dp(10)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-									return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
-										layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-											lbl := material.Label(u.theme, unit.Sp(14), label)
-											lbl.Color = accentColor
-											return lbl.Layout(gtx)
-										}),
-										layout.Rigid(layout.Spacer{Height: unit.Dp(2)}.Layout),
-										layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-											lbl := material.Label(u.theme, unit.Sp(11), path)
-											lbl.Color = mutedColor
-											return lbl.Layout(gtx)
-										}),
-									)
-								})
+			maxY := gtx.Dp(unit.Dp(180))
+			if gtx.Constraints.Max.Y > maxY {
+				gtx.Constraints.Max.Y = maxY
+			}
+			if gtx.Constraints.Min.Y > gtx.Constraints.Max.Y {
+				gtx.Constraints.Min.Y = gtx.Constraints.Max.Y
+			}
+			return material.List(u.theme, &u.lifecycleList).Layout(gtx, len(u.recentVaults), func(gtx layout.Context, i int) layout.Dimensions {
+				path := u.recentVaults[i]
+				label := path
+				if friendly := friendlyRecentVaultLabel(path); friendly != "" {
+					label = friendly
+				}
+				return layout.Inset{Bottom: unit.Dp(6)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+					return compactCard(gtx, func(gtx layout.Context) layout.Dimensions {
+						return u.recentVaultClicks[i].Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+							return layout.UniformInset(unit.Dp(10)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+								return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+									layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+										lbl := material.Label(u.theme, unit.Sp(14), label)
+										lbl.Color = accentColor
+										return lbl.Layout(gtx)
+									}),
+									layout.Rigid(layout.Spacer{Height: unit.Dp(2)}.Layout),
+									layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+										lbl := material.Label(u.theme, unit.Sp(11), path)
+										lbl.Color = mutedColor
+										return lbl.Layout(gtx)
+									}),
+								)
 							})
 						})
-					}))
-					if i < len(u.recentVaults)-1 {
-						children = append(children, layout.Rigid(layout.Spacer{Height: unit.Dp(6)}.Layout))
-					}
-				}
-				return children
-			}()...)
+					})
+				})
+			})
 		}),
 	)
 }
@@ -233,38 +245,38 @@ func (u *ui) recentRemoteList(gtx layout.Context) layout.Dimensions {
 		}),
 		layout.Rigid(layout.Spacer{Height: unit.Dp(6)}.Layout),
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-			return layout.Flex{Axis: layout.Vertical}.Layout(gtx, func() []layout.FlexChild {
-				children := make([]layout.FlexChild, 0, len(u.recentRemotes)*2)
-				for i, record := range u.recentRemotes {
-					index := i
-					label := friendlyRecentRemoteLabel(record)
-					children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-						return compactCard(gtx, func(gtx layout.Context) layout.Dimensions {
-							return u.recentRemoteClicks[index].Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-								return layout.UniformInset(unit.Dp(10)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-									return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
-										layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-											lbl := material.Label(u.theme, unit.Sp(14), label)
-											lbl.Color = accentColor
-											return lbl.Layout(gtx)
-										}),
-										layout.Rigid(layout.Spacer{Height: unit.Dp(2)}.Layout),
-										layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-											lbl := material.Label(u.theme, unit.Sp(11), strings.TrimSpace(record.BaseURL))
-											lbl.Color = mutedColor
-											return lbl.Layout(gtx)
-										}),
-									)
-								})
+			maxY := gtx.Dp(unit.Dp(180))
+			if gtx.Constraints.Max.Y > maxY {
+				gtx.Constraints.Max.Y = maxY
+			}
+			if gtx.Constraints.Min.Y > gtx.Constraints.Max.Y {
+				gtx.Constraints.Min.Y = gtx.Constraints.Max.Y
+			}
+			return material.List(u.theme, &u.lifecycleList).Layout(gtx, len(u.recentRemotes), func(gtx layout.Context, i int) layout.Dimensions {
+				record := u.recentRemotes[i]
+				label := friendlyRecentRemoteLabel(record)
+				return layout.Inset{Bottom: unit.Dp(6)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+					return compactCard(gtx, func(gtx layout.Context) layout.Dimensions {
+						return u.recentRemoteClicks[i].Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+							return layout.UniformInset(unit.Dp(10)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+								return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+									layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+										lbl := material.Label(u.theme, unit.Sp(14), label)
+										lbl.Color = accentColor
+										return lbl.Layout(gtx)
+									}),
+									layout.Rigid(layout.Spacer{Height: unit.Dp(2)}.Layout),
+									layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+										lbl := material.Label(u.theme, unit.Sp(11), strings.TrimSpace(record.BaseURL))
+										lbl.Color = mutedColor
+										return lbl.Layout(gtx)
+									}),
+								)
 							})
 						})
-					}))
-					if i < len(u.recentRemotes)-1 {
-						children = append(children, layout.Rigid(layout.Spacer{Height: unit.Dp(6)}.Layout))
-					}
-				}
-				return children
-			}()...)
+					})
+				})
+			})
 		}),
 	)
 }
@@ -707,7 +719,50 @@ func selectorEditorHelp(th *material.Theme, label, help string, editor *widget.E
 }
 
 func (u *ui) unlockPanel(gtx layout.Context) layout.Dimensions {
+	targetLabel := "Locked vault"
+	targetValue := "Unlock the active vault to continue."
+	if u.state.Session != nil {
+		if strings.TrimSpace(u.remoteBaseURL.Text()) != "" || strings.TrimSpace(u.remotePath.Text()) != "" {
+			baseURL := strings.TrimSpace(u.remoteBaseURL.Text())
+			path := strings.TrimSpace(u.remotePath.Text())
+			targetLabel = "Remote vault"
+			targetValue = friendlyRecentRemoteLabel(recentRemoteRecord{BaseURL: baseURL, Path: path})
+			if strings.TrimSpace(targetValue) == "" {
+				targetValue = "Remote WebDAV vault"
+			}
+		} else {
+			path := strings.TrimSpace(u.vaultPath.Text())
+			targetLabel = "Local vault"
+			targetValue = friendlyRecentVaultLabel(path)
+			if strings.TrimSpace(path) != "" {
+				targetValue = targetValue + "\n" + path
+			}
+			if strings.TrimSpace(targetValue) == "" {
+				targetValue = "Local vault file"
+			}
+		}
+	}
 	return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+			return compactCard(gtx, func(gtx layout.Context) layout.Dimensions {
+				return layout.UniformInset(unit.Dp(10)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+					return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+							lbl := material.Label(u.theme, unit.Sp(12), strings.ToUpper(targetLabel))
+							lbl.Color = mutedColor
+							return lbl.Layout(gtx)
+						}),
+						layout.Rigid(layout.Spacer{Height: unit.Dp(2)}.Layout),
+						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+							lbl := material.Body1(u.theme, targetValue)
+							lbl.Color = accentColor
+							return lbl.Layout(gtx)
+						}),
+					)
+				})
+			})
+		}),
+		layout.Rigid(layout.Spacer{Height: unit.Dp(8)}.Layout),
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 			return u.masterPasswordField(gtx, "Used alone or together with a key file to unlock the vault.")
 		}),
