@@ -3519,6 +3519,50 @@ func TestUIStartupPreselectsNewestTargetAcrossLocalAndRemote(t *testing.T) {
 	}
 }
 
+func TestUIStartupDoesNotRequestMasterPasswordFocusWithoutSelectedTarget(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	u := newUIWithSession("phone", &session.Manager{}, statePaths{
+		DefaultSaveAsPath: filepath.Join(dir, "vault.kdbx"),
+		RecentVaultsPath:  filepath.Join(dir, "recent-vaults.json"),
+		RecentRemotesPath: filepath.Join(dir, "recent-remotes.json"),
+		SettingsPath:      filepath.Join(dir, "settings.json"),
+		UIPreferencesPath: filepath.Join(dir, "ui-prefs.json"),
+		AutofillCachePath: filepath.Join(dir, "autofill-cache.json"),
+	})
+
+	if u.requestMasterPassFocus {
+		t.Fatal("requestMasterPassFocus = true without a selected startup target, want false")
+	}
+}
+
+func TestUIStartupRequestsMasterPasswordFocusForSelectedRecentVault(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	paths := statePaths{
+		DefaultSaveAsPath: filepath.Join(dir, "vault.kdbx"),
+		RecentVaultsPath:  filepath.Join(dir, "recent-vaults.json"),
+		RecentRemotesPath: filepath.Join(dir, "recent-remotes.json"),
+		SettingsPath:      filepath.Join(dir, "settings.json"),
+		UIPreferencesPath: filepath.Join(dir, "ui-prefs.json"),
+		AutofillCachePath: filepath.Join(dir, "autofill-cache.json"),
+	}
+
+	first := newUIWithSession("phone", &session.Manager{}, paths)
+	first.noteRecentVault("/tmp/demo.kdbx")
+
+	reopened := newUIWithSession("phone", &session.Manager{}, paths)
+
+	if got := reopened.vaultPath.Text(); got != "/tmp/demo.kdbx" {
+		t.Fatalf("vaultPath = %q, want /tmp/demo.kdbx", got)
+	}
+	if !reopened.requestMasterPassFocus {
+		t.Fatal("requestMasterPassFocus = false with a selected startup vault, want true")
+	}
+}
+
 func TestUIGroupToolsDisclosureStatePersists(t *testing.T) {
 	t.Parallel()
 
@@ -4308,6 +4352,17 @@ func TestShouldUsePreviewWindowSizeSkipsAndroid(t *testing.T) {
 	}
 	if got := shouldUsePreviewWindowSize("desktop", "linux"); !got {
 		t.Fatal("shouldUsePreviewWindowSize(desktop, linux) = false, want true")
+	}
+}
+
+func TestSupportsDesktopFilePicker(t *testing.T) {
+	t.Parallel()
+
+	if got := supportsDesktopFilePicker("android"); got {
+		t.Fatal("supportsDesktopFilePicker(android) = true, want false")
+	}
+	if got := supportsDesktopFilePicker("linux"); !got {
+		t.Fatal("supportsDesktopFilePicker(linux) = false, want true")
 	}
 }
 
