@@ -1339,6 +1339,28 @@ func (u *ui) latestRecentRemote() (recentRemoteRecord, bool, time.Time) {
 	return recentRemoteRecord{}, false, time.Time{}
 }
 
+func (u *ui) currentRemoteRecord() recentRemoteRecord {
+	return recentRemoteRecord{
+		BaseURL:  strings.TrimSpace(u.remoteBaseURL.Text()),
+		Path:     strings.TrimSpace(u.remotePath.Text()),
+		Username: strings.TrimSpace(u.remoteUsername.Text()),
+		Password: u.remotePassword.Text(),
+	}
+}
+
+func (u *ui) selectedRecentRemoteRecord() (recentRemoteRecord, bool) {
+	record := u.currentRemoteRecord()
+	if record.BaseURL == "" || record.Path == "" {
+		return recentRemoteRecord{}, false
+	}
+	for _, existing := range u.recentRemotes {
+		if existing.BaseURL == record.BaseURL && existing.Path == record.Path {
+			return existing, true
+		}
+	}
+	return recentRemoteRecord{}, false
+}
+
 func (u *ui) applyRecentRemoteRecord(record recentRemoteRecord) {
 	u.remoteBaseURL.SetText(record.BaseURL)
 	u.remotePath.SetText(record.Path)
@@ -1346,6 +1368,20 @@ func (u *ui) applyRecentRemoteRecord(record recentRemoteRecord) {
 	u.remotePassword.SetText(record.Password)
 	u.remotePassword.Mask = '•'
 	u.rememberRemoteAuth.Value = strings.TrimSpace(record.Username) != "" || record.Password != ""
+}
+
+func (u *ui) remoteAuthStatusMessage() string {
+	selected, hasSelected := u.selectedRecentRemoteRecord()
+	switch {
+	case !u.rememberRemoteAuth.Value:
+		return "Only the location will be saved in Recent Connections."
+	case hasSelected && (strings.TrimSpace(selected.Username) != "" || selected.Password != ""):
+		return "Saved sign-in will be updated for this connection."
+	case strings.TrimSpace(u.remoteUsername.Text()) != "" || u.remotePassword.Text() != "":
+		return "This sign-in will be saved in Recent Connections after a successful open."
+	default:
+		return "Enter a username or password to save sign-in details for this connection."
+	}
 }
 
 func (u *ui) noteCurrentRemotePath() {
@@ -1713,6 +1749,21 @@ func (u *ui) describeActionError(label string, err error) string {
 		return fmt.Sprintf("%s failed: %v", label, err)
 	}
 	return err.Error()
+}
+
+func (u *ui) remoteOpenRetryAvailable() bool {
+	return u.lifecycleMode == "remote" && strings.HasPrefix(strings.TrimSpace(u.state.ErrorMessage), "open remote vault failed:")
+}
+
+func (u *ui) remoteOpenButtonLabel() string {
+	switch {
+	case u.lifecycleBusy():
+		return "Opening Remote Vault..."
+	case u.remoteOpenRetryAvailable():
+		return "Retry Remote Vault"
+	default:
+		return "Open Remote Vault"
+	}
 }
 
 func (u *ui) bannerSurface() uiBanner {
@@ -2197,6 +2248,7 @@ func (u *ui) layout(gtx layout.Context) layout.Dimensions {
 		u.remotePath.SetText("")
 		u.remoteUsername.SetText("")
 		u.remotePassword.SetText("")
+		u.rememberRemoteAuth.Value = false
 		u.state.ErrorMessage = ""
 		u.state.StatusMessage = ""
 	}
