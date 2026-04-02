@@ -28,10 +28,29 @@ type File struct {
 	Entries   []Entry `json:"entries"`
 }
 
+type MatchStatus string
+
+const (
+	MatchStatusNone      MatchStatus = ""
+	MatchStatusFound     MatchStatus = "found"
+	MatchStatusAmbiguous MatchStatus = "ambiguous"
+	MatchStatusMissing   MatchStatus = "missing"
+)
+
+type MatchResult struct {
+	Status MatchStatus `json:"status"`
+	Entry  Entry       `json:"entry,omitempty"`
+}
+
 func Match(cache File, webURL string) (Entry, bool) {
+	result := Resolve(cache, webURL)
+	return result.Entry, result.Status == MatchStatusFound
+}
+
+func Resolve(cache File, webURL string) MatchResult {
 	target := normalizeURL(webURL)
 	if target.host == "" {
-		return Entry{}, false
+		return MatchResult{Status: MatchStatusMissing}
 	}
 
 	exactHost := make([]Entry, 0)
@@ -46,8 +65,8 @@ func Match(cache File, webURL string) (Entry, bool) {
 		}
 	}
 
-	if matched, ok := chooseEntry(target, exactHost); ok {
-		return matched, true
+	if result := chooseEntry(target, exactHost); result.Status != MatchStatusMissing {
+		return result
 	}
 	return chooseEntry(target, parentHost)
 }
@@ -152,12 +171,12 @@ func cleanPath(path string) string {
 	return path
 }
 
-func chooseEntry(target normalizedTarget, entries []Entry) (Entry, bool) {
+func chooseEntry(target normalizedTarget, entries []Entry) MatchResult {
 	switch len(entries) {
 	case 0:
-		return Entry{}, false
+		return MatchResult{Status: MatchStatusMissing}
 	case 1:
-		return entries[0], true
+		return MatchResult{Status: MatchStatusFound, Entry: entries[0]}
 	}
 
 	exact := make([]Entry, 0)
@@ -181,18 +200,18 @@ func chooseEntry(target normalizedTarget, entries []Entry) (Entry, bool) {
 		}
 	}
 	if len(exact) == 1 {
-		return exact[0], true
+		return MatchResult{Status: MatchStatusFound, Entry: exact[0]}
 	}
 	if len(exact) > 1 {
-		return Entry{}, false
+		return MatchResult{Status: MatchStatusAmbiguous}
 	}
 	if len(bestPrefix) == 1 {
-		return bestPrefix[0], true
+		return MatchResult{Status: MatchStatusFound, Entry: bestPrefix[0]}
 	}
 	if len(bestPrefix) == 0 {
-		return Entry{}, false
+		return MatchResult{Status: MatchStatusMissing}
 	}
-	return Entry{}, false
+	return MatchResult{Status: MatchStatusAmbiguous}
 }
 
 func collectTargets(item vault.Entry) []string {
