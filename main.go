@@ -151,8 +151,6 @@ type uiPreferences struct {
 	GroupControlsHidden     bool                    `json:"groupControlsHidden"`
 	LifecycleAdvancedHidden bool                    `json:"lifecycleAdvancedHidden"`
 	HistoryHidden           bool                    `json:"historyHidden"`
-	SyncSourceDefault       string                  `json:"syncSourceDefault,omitempty"`
-	SyncDirectionDefault    string                  `json:"syncDirectionDefault,omitempty"`
 	DenseLayout             bool                    `json:"denseLayout"`
 	StatusBannerMillis      int                     `json:"statusBannerMillis,omitempty"`
 	AutofillNoticeMode      string                  `json:"autofillNoticeMode,omitempty"`

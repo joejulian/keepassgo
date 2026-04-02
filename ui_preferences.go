@@ -52,6 +52,11 @@ type settingsDraft struct {
 	Sync          syncSettingsDraft
 }
 
+type legacySyncPreferences struct {
+	SyncSourceDefault    string `json:"syncSourceDefault,omitempty"`
+	SyncDirectionDefault string `json:"syncDirectionDefault,omitempty"`
+}
+
 type choiceSpec struct {
 	Click  *widget.Clickable
 	Label  string
@@ -161,7 +166,7 @@ func (u *ui) loadLegacySyncDefaultsFromUIPreferences() {
 	if err != nil {
 		return
 	}
-	var prefs uiPreferences
+	var prefs legacySyncPreferences
 	if err := json.Unmarshal(content, &prefs); err != nil {
 		return
 	}
