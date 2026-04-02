@@ -150,11 +150,10 @@ func (u *ui) lifecycleControls(gtx layout.Context) layout.Dimensions {
 						box.Color = accentColor
 						return box.Layout(gtx)
 					}),
-					layout.Rigid(layout.Spacer{Height: unit.Dp(2)}.Layout),
 					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-						lbl := material.Label(u.theme, unit.Sp(11), u.remoteAuthStatusMessage())
-						lbl.Color = mutedColor
-						return lbl.Layout(gtx)
+						return layout.Inset{Top: unit.Dp(4)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+							return tonedButton(gtx, u.theme, &u.openRemotePrefsHelp, "Settings & Help")
+						})
 					}),
 					layout.Rigid(layout.Spacer{Height: unit.Dp(8)}.Layout),
 				)
