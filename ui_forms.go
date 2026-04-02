@@ -17,6 +17,7 @@ import (
 )
 
 func (u *ui) lifecycleControls(gtx layout.Context) layout.Dimensions {
+	busy := u.lifecycleBusy()
 	return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 			lbl := material.Label(u.theme, unit.Sp(12), "OPEN OR CREATE VAULT")
@@ -27,10 +28,16 @@ func (u *ui) lifecycleControls(gtx layout.Context) layout.Dimensions {
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 			return layout.Flex{Spacing: layout.SpaceStart}.Layout(gtx,
 				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+					if busy {
+						return passiveSectionTab(gtx, u.theme, "Local Vault", u.lifecycleMode == "local")
+					}
 					return sectionTabButton(gtx, u.theme, &u.showLocalLifecycle, "Local Vault", u.lifecycleMode == "local")
 				}),
 				layout.Rigid(layout.Spacer{Width: unit.Dp(6)}.Layout),
 				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+					if busy {
+						return passiveSectionTab(gtx, u.theme, "Remote Vault", u.lifecycleMode == "remote")
+					}
 					return sectionTabButton(gtx, u.theme, &u.showRemoteLifecycle, "Remote Vault", u.lifecycleMode == "remote")
 				}),
 			)
@@ -40,7 +47,12 @@ func (u *ui) lifecycleControls(gtx layout.Context) layout.Dimensions {
 			return u.masterPasswordField(gtx, "Leave blank if this vault is protected by key file only.")
 		}),
 		layout.Rigid(layout.Spacer{Height: unit.Dp(6)}.Layout),
-		layout.Rigid(selectorEditorHelp(u.theme, "Key File", "Optional path to a KeePass-compatible key file.", &u.keyFilePath, &u.pickKeyFile, "Choose File", false)),
+		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+			if busy {
+				return labeledEditorHelp(u.theme, "Key File", "Optional path to a KeePass-compatible key file.", &u.keyFilePath, false)(gtx)
+			}
+			return selectorEditorHelp(u.theme, "Key File", "Optional path to a KeePass-compatible key file.", &u.keyFilePath, &u.pickKeyFile, "Choose File", false)(gtx)
+		}),
 		layout.Rigid(layout.Spacer{Height: unit.Dp(6)}.Layout),
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 			if u.lifecycleMode == "remote" {
@@ -91,6 +103,13 @@ func (u *ui) lifecycleControls(gtx layout.Context) layout.Dimensions {
 										lbl.Color = accentColor
 										return lbl.Layout(gtx)
 									}),
+									layout.Rigid(layout.Spacer{Height: unit.Dp(4)}.Layout),
+									layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+										if busy {
+											return layout.Dimensions{}
+										}
+										return tonedButton(gtx, u.theme, &u.clearRemoteSelection, "Change...")
+									}),
 									layout.Rigid(layout.Spacer{Height: unit.Dp(2)}.Layout),
 									layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 										lbl := material.Label(u.theme, unit.Sp(11), record.BaseURL)
@@ -116,7 +135,12 @@ func (u *ui) lifecycleControls(gtx layout.Context) layout.Dimensions {
 						return box.Layout(gtx)
 					}),
 					layout.Rigid(layout.Spacer{Height: unit.Dp(8)}.Layout),
-					layout.Rigid(u.recentRemoteList),
+					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+						if busy {
+							return layout.Dimensions{}
+						}
+						return u.recentRemoteList(gtx)
+					}),
 				)
 			}
 			return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
@@ -126,7 +150,12 @@ func (u *ui) lifecycleControls(gtx layout.Context) layout.Dimensions {
 					return lbl.Layout(gtx)
 				}),
 				layout.Rigid(layout.Spacer{Height: unit.Dp(4)}.Layout),
-				layout.Rigid(selectorEditorHelp(u.theme, "Vault Path", "Choose the existing .kdbx file to open.", &u.vaultPath, &u.pickVaultPath, "Choose File", false)),
+				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+					if busy {
+						return labeledEditorHelp(u.theme, "Vault Path", "Choose the existing .kdbx file to open.", &u.vaultPath, false)(gtx)
+					}
+					return selectorEditorHelp(u.theme, "Vault Path", "Choose the existing .kdbx file to open.", &u.vaultPath, &u.pickVaultPath, "Choose File", false)(gtx)
+				}),
 				layout.Rigid(layout.Spacer{Height: unit.Dp(6)}.Layout),
 				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 					if strings.TrimSpace(u.vaultPath.Text()) == "" {
@@ -146,6 +175,13 @@ func (u *ui) lifecycleControls(gtx layout.Context) layout.Dimensions {
 									lbl.Color = accentColor
 									return lbl.Layout(gtx)
 								}),
+								layout.Rigid(layout.Spacer{Height: unit.Dp(4)}.Layout),
+								layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+									if busy {
+										return layout.Dimensions{}
+									}
+									return tonedButton(gtx, u.theme, &u.clearVaultSelection, "Change...")
+								}),
 								layout.Rigid(layout.Spacer{Height: unit.Dp(2)}.Layout),
 								layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 									lbl := material.Label(u.theme, unit.Sp(11), u.vaultPath.Text())
@@ -157,14 +193,34 @@ func (u *ui) lifecycleControls(gtx layout.Context) layout.Dimensions {
 					})
 				}),
 				layout.Rigid(layout.Spacer{Height: unit.Dp(8)}.Layout),
-				layout.Rigid(u.recentVaultList),
+				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+					if busy {
+						return layout.Dimensions{}
+					}
+					return u.recentVaultList(gtx)
+				}),
 			)
 		}),
-		layout.Rigid(layout.Spacer{Height: unit.Dp(8)}.Layout),
-		layout.Rigid(u.lifecycleAdvancedDisclosure),
-		layout.Rigid(layout.Spacer{Height: unit.Dp(6)}.Layout),
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-			if u.lifecycleAdvancedHidden {
+			if busy {
+				return layout.Dimensions{}
+			}
+			return layout.Spacer{Height: unit.Dp(8)}.Layout(gtx)
+		}),
+		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+			if busy {
+				return layout.Dimensions{}
+			}
+			return u.lifecycleAdvancedDisclosure(gtx)
+		}),
+		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+			if busy {
+				return layout.Dimensions{}
+			}
+			return layout.Spacer{Height: unit.Dp(6)}.Layout(gtx)
+		}),
+		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+			if busy || u.lifecycleAdvancedHidden {
 				return layout.Dimensions{}
 			}
 			return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
@@ -176,14 +232,31 @@ func (u *ui) lifecycleControls(gtx layout.Context) layout.Dimensions {
 		layout.Rigid(layout.Spacer{Height: unit.Dp(8)}.Layout),
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 			if u.lifecycleMode == "remote" {
-				return tonedButton(gtx, u.theme, &u.openRemote, "Open Remote Vault")
+				label := "Open Remote Vault"
+				if busy {
+					label = "Opening Remote Vault..."
+				}
+				if busy {
+					return passiveTonedButton(gtx, u.theme, label)
+				}
+				return tonedButton(gtx, u.theme, &u.openRemote, label)
 			}
 			return layout.Flex{Spacing: layout.SpaceStart}.Layout(gtx,
 				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-					return tonedButton(gtx, u.theme, &u.openVault, "Open Vault")
+					label := "Open Vault"
+					if busy {
+						label = "Opening Vault..."
+					}
+					if busy {
+						return passiveTonedButton(gtx, u.theme, label)
+					}
+					return tonedButton(gtx, u.theme, &u.openVault, label)
 				}),
 				layout.Rigid(layout.Spacer{Width: unit.Dp(6)}.Layout),
 				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+					if busy {
+						return passiveTonedButton(gtx, u.theme, "New Vault")
+					}
 					return tonedButton(gtx, u.theme, &u.createVault, "New Vault")
 				}),
 			)
@@ -366,6 +439,16 @@ func recentSelectionCard(gtx layout.Context, selected bool, w layout.Widget) lay
 			return layout.UniformInset(unit.Dp(10)).Layout(gtx, w)
 		}),
 	)
+}
+
+func passiveSectionTab(gtx layout.Context, th *material.Theme, label string, active bool) layout.Dimensions {
+	click := new(widget.Clickable)
+	return sectionTabButton(gtx, th, click, label, active)
+}
+
+func passiveTonedButton(gtx layout.Context, th *material.Theme, label string) layout.Dimensions {
+	click := new(widget.Clickable)
+	return tonedButton(gtx, th, click, label)
 }
 
 func friendlyRecentVaultLabel(path string) string {
