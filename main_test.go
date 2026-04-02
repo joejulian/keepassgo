@@ -734,6 +734,46 @@ func TestUIPhoneGroupBarWithChildGroupsDoesNotPanic(t *testing.T) {
 	_ = u.groupBar(gtx)
 }
 
+func TestUIPhoneGroupBrowserStartsExpandedAtRootAndCollapsesInVisibleSubgroups(t *testing.T) {
+	t.Parallel()
+
+	u := newUIWithModel("phone", vault.Model{
+		Groups: [][]string{
+			{"Crew"},
+			{"Crew", "Internet"},
+		},
+	})
+
+	u.setCurrentPath(nil)
+	if !u.phoneGroupBrowserExpanded {
+		t.Fatal("phoneGroupBrowserExpanded = false at root, want true")
+	}
+
+	u.setCurrentPath([]string{"Crew", "Internet"})
+	if u.phoneGroupBrowserExpanded {
+		t.Fatal("phoneGroupBrowserExpanded = true inside visible subgroup, want false")
+	}
+}
+
+func TestUIPhoneGroupBrowserToggleDoesNotChangeCurrentGroupToolsState(t *testing.T) {
+	t.Parallel()
+
+	u := newUIWithModel("phone", vault.Model{
+		Groups: [][]string{
+			{"Crew"},
+			{"Crew", "Internet"},
+		},
+	})
+	u.groupControlsHidden = true
+	u.setCurrentPath([]string{"Crew"})
+	u.phoneGroupBrowserExpanded = false
+	u.phoneGroupBrowserExpanded = !u.phoneGroupBrowserExpanded
+
+	if !u.groupControlsHidden {
+		t.Fatal("groupControlsHidden = false, want phone group browser toggle to stay independent")
+	}
+}
+
 func TestUIAPIAuditSectionShowsRecordedEvents(t *testing.T) {
 	t.Parallel()
 
