@@ -182,6 +182,7 @@ type ui struct {
 	list                    widget.List
 	groupList               widget.List
 	detailList              widget.List
+	apiPolicyList           widget.List
 	lifecycleList           widget.List
 	copyUser                widget.Clickable
 	copyPass                widget.Clickable
@@ -429,6 +430,9 @@ func newUIWithState(mode string, sess appstate.CurrentSession, paths statePaths)
 			List: layout.List{Axis: layout.Vertical},
 		},
 		detailList: widget.List{
+			List: layout.List{Axis: layout.Vertical},
+		},
+		apiPolicyList: widget.List{
 			List: layout.List{Axis: layout.Vertical},
 		},
 		lifecycleList: widget.List{
