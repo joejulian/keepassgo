@@ -386,7 +386,7 @@ func (u *ui) recentVaultList(gtx layout.Context) layout.Dimensions {
 			if gtx.Constraints.Min.Y > gtx.Constraints.Max.Y {
 				gtx.Constraints.Min.Y = gtx.Constraints.Max.Y
 			}
-			return material.List(u.theme, &u.lifecycleList).Layout(gtx, len(u.recentVaults), func(gtx layout.Context, i int) layout.Dimensions {
+			return material.List(u.theme, &u.recentVaultListState).Layout(gtx, len(u.recentVaults), func(gtx layout.Context, i int) layout.Dimensions {
 				path := u.recentVaults[i]
 				label := path
 				if friendly := friendlyRecentVaultLabel(path); friendly != "" {
@@ -467,7 +467,7 @@ func (u *ui) recentRemoteList(gtx layout.Context) layout.Dimensions {
 			if gtx.Constraints.Min.Y > gtx.Constraints.Max.Y {
 				gtx.Constraints.Min.Y = gtx.Constraints.Max.Y
 			}
-			return material.List(u.theme, &u.lifecycleList).Layout(gtx, len(u.recentRemotes), func(gtx layout.Context, i int) layout.Dimensions {
+			return material.List(u.theme, &u.recentRemoteListState).Layout(gtx, len(u.recentRemotes), func(gtx layout.Context, i int) layout.Dimensions {
 				record := u.recentRemotes[i]
 				label := friendlyRecentRemoteLabel(record)
 				selected := strings.TrimSpace(u.remoteBaseURL.Text()) == record.BaseURL && strings.TrimSpace(u.remotePath.Text()) == record.Path
