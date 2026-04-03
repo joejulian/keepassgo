@@ -4186,12 +4186,6 @@ func (u *ui) listPanel(gtx layout.Context) layout.Dimensions {
 					})
 				}
 			}
-			if !u.isVaultLocked() && u.state.Section == appstate.SectionRecycleBin {
-				rows = append(rows, u.recycleBinSectionNotice)
-				rows = append(rows, func(gtx layout.Context) layout.Dimensions {
-					return layout.Spacer{Height: spacing}.Layout(gtx)
-				})
-			}
 			if !u.isVaultLocked() && (u.state.Section == appstate.SectionEntries || u.state.Section == appstate.SectionRecycleBin) {
 				rows = append(rows, u.pathBar)
 				rows = append(rows, func(gtx layout.Context) layout.Dimensions {
@@ -4255,18 +4249,6 @@ func (u *ui) listPanel(gtx layout.Context) layout.Dimensions {
 				return u.navigationHeader(gtx)
 			}),
 			layout.Rigid(layout.Spacer{Height: spacing}.Layout),
-			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-				if u.isVaultLocked() || u.state.Section != appstate.SectionRecycleBin {
-					return layout.Dimensions{}
-				}
-				return u.recycleBinSectionNotice(gtx)
-			}),
-			layout.Rigid(layout.Spacer{Height: func() unit.Dp {
-				if u.isVaultLocked() || u.state.Section != appstate.SectionRecycleBin {
-					return 0
-				}
-				return spacing
-			}()}.Layout),
 			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 				if u.isVaultLocked() || (u.state.Section != appstate.SectionEntries && u.state.Section != appstate.SectionRecycleBin) {
 					return layout.Dimensions{}
@@ -5749,10 +5731,6 @@ func recyclePathCard(gtx layout.Context, th *material.Theme, title, body string)
 			)
 		})
 	})
-}
-
-func (u *ui) recycleBinSectionNotice(gtx layout.Context) layout.Dimensions {
-	return recyclePathCard(gtx, u.theme, "Recycle Bin", "Deleted entries are separated from normal browsing so you can review or restore them safely.")
 }
 
 func recycleDetailTitle(gtx layout.Context, th *material.Theme, title string) layout.Dimensions {
