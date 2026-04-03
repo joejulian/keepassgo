@@ -4002,7 +4002,9 @@ func (u *ui) headerActions(gtx layout.Context) layout.Dimensions {
 	}
 	if u.mode == "phone" {
 		return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
-			layout.Flexed(1, func(gtx layout.Context) layout.Dimensions { return layout.Dimensions{} }),
+			layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
+				return layout.Dimensions{Size: gtx.Constraints.Min}
+			}),
 			layout.Rigid(row),
 		)
 	}
