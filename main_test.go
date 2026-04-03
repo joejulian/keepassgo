@@ -775,6 +775,15 @@ func TestUIPhoneGroupBrowserToggleDoesNotChangeCurrentGroupToolsState(t *testing
 	}
 }
 
+func TestUIPhoneStartsWithGroupToolsCollapsed(t *testing.T) {
+	t.Parallel()
+
+	u := newUIWithModel("phone", vault.Model{})
+	if !u.groupControlsHidden {
+		t.Fatal("groupControlsHidden = false, want phone Group Tools collapsed by default")
+	}
+}
+
 func TestUIPhoneListPanelWithExpandedGroupControlsAndEntriesDoesNotPanic(t *testing.T) {
 	t.Parallel()
 

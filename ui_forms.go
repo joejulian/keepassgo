@@ -923,10 +923,9 @@ func (u *ui) groupControlsDisclosure(gtx layout.Context) layout.Dimensions {
 					}),
 					layout.Rigid(layout.Spacer{Width: unit.Dp(4)}.Layout),
 					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-						label := "Group management"
+						label := "Group Tools"
 						size := unit.Sp(12)
 						if u.mode == "phone" {
-							label = "Tools"
 							size = unit.Sp(11)
 						}
 						lbl := material.Label(u.theme, size, label)
