@@ -396,6 +396,7 @@ type ui struct {
 	copyIcon                       *widget.Icon
 	expandMoreIcon                 *widget.Icon
 	expandLessIcon                 *widget.Icon
+	chevronRightIcon               *widget.Icon
 	chevronDownIcon                *widget.Icon
 	settingsIcon                   *widget.Icon
 	menuIcon                       *widget.Icon
@@ -615,6 +616,7 @@ func newUIWithState(mode string, sess appstate.CurrentSession, paths statePaths)
 	u.copyIcon, _ = widget.NewIcon(icons.ContentContentCopy)
 	u.expandMoreIcon, _ = widget.NewIcon(icons.NavigationExpandMore)
 	u.expandLessIcon, _ = widget.NewIcon(icons.NavigationExpandLess)
+	u.chevronRightIcon, _ = widget.NewIcon(icons.NavigationChevronRight)
 	u.chevronDownIcon, _ = widget.NewIcon(icons.NavigationArrowDropDown)
 	u.settingsIcon, _ = widget.NewIcon(icons.ActionSettings)
 	u.menuIcon, _ = widget.NewIcon(icons.NavigationMenu)
