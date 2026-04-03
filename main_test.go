@@ -849,6 +849,28 @@ func TestUIVisibleEntrySnapshotIsStableAfterVisibleMutation(t *testing.T) {
 	}
 }
 
+func TestUIVisibleEntrySnapshotRegrowsClickableState(t *testing.T) {
+	t.Parallel()
+
+	u := newUIWithModel("phone", vault.Model{
+		Entries: []vault.Entry{
+			{ID: "1", Title: "Alpha", Path: []string{"Crew", "Internet"}},
+			{ID: "2", Title: "Beta", Path: []string{"Crew", "Internet"}},
+		},
+	})
+	u.state.NavigateToPath([]string{"Crew", "Internet"})
+	u.filter()
+	u.entryClicks = u.entryClicks[:1]
+
+	visible, clicks := u.visibleEntrySnapshot()
+	if len(visible) != 2 || len(clicks) != 2 {
+		t.Fatalf("snapshot lengths = (%d, %d), want (2, 2)", len(visible), len(clicks))
+	}
+	if clicks[1] == nil {
+		t.Fatal("regrown click pointer = nil, want usable clickable state")
+	}
+}
+
 func TestUIPhoneBackReturnsFromSubscreenToEntries(t *testing.T) {
 	t.Parallel()
 
