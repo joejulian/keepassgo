@@ -3942,27 +3942,36 @@ func (u *ui) headerActions(gtx layout.Context) layout.Dimensions {
 	if u.shouldShowDesktopWorkingHeader() {
 		return layout.Dimensions{}
 	}
-	return layout.Flex{Spacing: layout.SpaceStart}.Layout(gtx,
-		layout.Rigid(u.syncButtonGroup),
-		layout.Rigid(layout.Spacer{Width: unit.Dp(8)}.Layout),
-		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-			btn := material.Button(u.theme, &u.lockVault, "Lock")
-			return btn.Layout(gtx)
-		}),
-		layout.Rigid(layout.Spacer{Width: unit.Dp(8)}.Layout),
-		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-			icon := u.menuIcon
-			if icon == nil {
-				icon = u.settingsIcon
-			}
-			btn := material.IconButton(u.theme, &u.toggleMainMenu, icon, "Menu")
-			btn.Background = selectedColor
-			btn.Color = accentColor
-			btn.Size = unit.Dp(18)
-			btn.Inset = layout.UniformInset(unit.Dp(8))
-			return btn.Layout(gtx)
-		}),
-	)
+	row := func(gtx layout.Context) layout.Dimensions {
+		return layout.Flex{Spacing: layout.SpaceStart}.Layout(gtx,
+			layout.Rigid(u.syncButtonGroup),
+			layout.Rigid(layout.Spacer{Width: unit.Dp(8)}.Layout),
+			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+				btn := material.Button(u.theme, &u.lockVault, "Lock")
+				return btn.Layout(gtx)
+			}),
+			layout.Rigid(layout.Spacer{Width: unit.Dp(8)}.Layout),
+			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+				icon := u.menuIcon
+				if icon == nil {
+					icon = u.settingsIcon
+				}
+				btn := material.IconButton(u.theme, &u.toggleMainMenu, icon, "Menu")
+				btn.Background = selectedColor
+				btn.Color = accentColor
+				btn.Size = unit.Dp(18)
+				btn.Inset = layout.UniformInset(unit.Dp(8))
+				return btn.Layout(gtx)
+			}),
+		)
+	}
+	if u.mode == "phone" {
+		return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
+			layout.Flexed(1, func(gtx layout.Context) layout.Dimensions { return layout.Dimensions{} }),
+			layout.Rigid(row),
+		)
+	}
+	return row(gtx)
 }
 
 func (u *ui) mainMenu(gtx layout.Context) layout.Dimensions {
