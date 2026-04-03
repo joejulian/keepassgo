@@ -118,6 +118,14 @@ func (u *ui) loadSettingsDraft() {
 }
 
 func (u *ui) saveSecuritySettingsAction() error {
+	if err := u.applySecuritySettingsLive(); err != nil {
+		return err
+	}
+	u.securityDialogOpen = false
+	return nil
+}
+
+func (u *ui) applySecuritySettingsLive() error {
 	settings := vault.SecuritySettings{
 		Cipher: strings.TrimSpace(u.securityCipher.Text()),
 		KDF:    strings.TrimSpace(u.securityKDF.Text()),
@@ -135,7 +143,6 @@ func (u *ui) saveSecuritySettingsAction() error {
 	u.applyAccessibilityPreferences(u.settingsDraft.Accessibility)
 	u.saveSettings()
 	u.saveUIPreferences()
-	u.securityDialogOpen = false
 	return nil
 }
 
