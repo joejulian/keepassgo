@@ -5286,17 +5286,6 @@ func (u *ui) groupBar(gtx layout.Context) layout.Dimensions {
 				lbl.Color = mutedColor
 				return lbl.Layout(gtx)
 			}),
-			layout.Rigid(layout.Spacer{Height: unit.Dp(4)}.Layout),
-			layout.Rigid(detailLine(u.theme, "Current Group", u.currentGroupDisplayName())),
-			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-				if atRoot {
-					return layout.Dimensions{}
-				}
-				return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
-					layout.Rigid(layout.Spacer{Height: unit.Dp(6)}.Layout),
-					layout.Rigid(detailLine(u.theme, "Parent Group", u.parentGroupDisplayName())),
-				)
-			}),
 			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 				if atRoot {
 					return layout.Dimensions{}
@@ -5331,18 +5320,8 @@ func (u *ui) groupBar(gtx layout.Context) layout.Dimensions {
 			}),
 			layout.Rigid(layout.Spacer{Height: unit.Dp(10)}.Layout),
 			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-				label := "CHILD GROUPS"
-				if atRoot {
-					label = "TOP-LEVEL GROUPS"
-				}
-				lbl := material.Label(u.theme, unit.Sp(12), label)
-				lbl.Color = mutedColor
-				return lbl.Layout(gtx)
-			}),
-			layout.Rigid(layout.Spacer{Height: unit.Dp(4)}.Layout),
-			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 				if len(groups) == 0 {
-					lbl := material.Label(u.theme, unit.Sp(12), "No child groups here yet.")
+					lbl := material.Label(u.theme, unit.Sp(12), "No groups here.")
 					lbl.Color = mutedColor
 					return lbl.Layout(gtx)
 				}
