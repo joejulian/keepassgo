@@ -5197,11 +5197,11 @@ func TestUIVisibleBreadcrumbsCompressesAggressivelyOnPhone(t *testing.T) {
 	u := newUIWithModel("phone", vault.Model{})
 
 	gotCrumbs, gotIndices := u.visibleBreadcrumbs([]string{"Root", "Infrastructure"})
-	if !slices.Equal(gotCrumbs, []string{"/", "Infrastructure"}) {
-		t.Fatalf("visibleBreadcrumbs() crumbs = %v, want [\"/\" Infrastructure]", gotCrumbs)
+	if !slices.Equal(gotCrumbs, []string{"/", "Root", "Infrastructure"}) {
+		t.Fatalf("visibleBreadcrumbs() crumbs = %v, want [\"/\" Root Infrastructure]", gotCrumbs)
 	}
-	if !slices.Equal(gotIndices, []int{0, 2}) {
-		t.Fatalf("visibleBreadcrumbs() indices = %v, want [0 2]", gotIndices)
+	if !slices.Equal(gotIndices, []int{0, 1, 2}) {
+		t.Fatalf("visibleBreadcrumbs() indices = %v, want [0 1 2]", gotIndices)
 	}
 
 	gotCrumbs, gotIndices = u.visibleBreadcrumbs([]string{"Root", "Infrastructure", "SSH"})
@@ -5210,6 +5210,19 @@ func TestUIVisibleBreadcrumbsCompressesAggressivelyOnPhone(t *testing.T) {
 	}
 	if !slices.Equal(gotIndices, []int{0, 2, 3}) {
 		t.Fatalf("visibleBreadcrumbs() deep indices = %v, want [0 2 3]", gotIndices)
+	}
+}
+
+func TestUIPhoneVisibleBreadcrumbsKeepParentForTwoSegmentPath(t *testing.T) {
+	t.Parallel()
+
+	u := newUIWithModel("phone", vault.Model{})
+	gotCrumbs, gotIndices := u.visibleBreadcrumbs([]string{"Crew", "Internet"})
+	if !slices.Equal(gotCrumbs, []string{"/", "Crew", "Internet"}) {
+		t.Fatalf("visibleBreadcrumbs() crumbs = %v, want [\"/\" Crew Internet]", gotCrumbs)
+	}
+	if !slices.Equal(gotIndices, []int{0, 1, 2}) {
+		t.Fatalf("visibleBreadcrumbs() indices = %v, want [0 1 2]", gotIndices)
 	}
 }
 

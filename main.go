@@ -5364,7 +5364,7 @@ func (u *ui) visibleBreadcrumbs(displayPath []string) ([]string, []int) {
 			return indices
 		}()
 	}
-	if u.mode != "phone" || len(displayPath) <= 1 {
+	if u.mode != "phone" || len(displayPath) <= 2 {
 		crumbs := append([]string{"/"}, append([]string{}, displayPath...)...)
 		indices := make([]int, 0, len(crumbs))
 		indices = append(indices, 0)
@@ -5372,9 +5372,6 @@ func (u *ui) visibleBreadcrumbs(displayPath []string) ([]string, []int) {
 			indices = append(indices, i+1)
 		}
 		return crumbs, indices
-	}
-	if len(displayPath) == 2 {
-		return []string{"/", displayPath[len(displayPath)-1]}, []int{0, len(displayPath)}
 	}
 	crumbs := []string{"/", "…", displayPath[len(displayPath)-1]}
 	indices := []int{0, len(displayPath) - 1, len(displayPath)}
