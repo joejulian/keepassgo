@@ -138,6 +138,9 @@ jobs:
 
       - name: Upload CI artifacts
         uses: christopherhx/gitea-upload-artifact@v4
+        env:
+          NODE_OPTIONS: --use-system-ca
+          SSL_CERT_FILE: /etc/ssl/certs/ca-certificates.crt
         with:
           name: keepassgo-${{ gitea.sha }}
           path: |
@@ -154,6 +157,8 @@ jobs:
           GITEA_SERVER_URL: ${{ gitea.server_url }}
           GITEA_REPOSITORY: ${{ gitea.repository }}
           GITEA_REF_NAME: ${{ gitea.ref_name }}
+          SSL_CERT_FILE: /etc/ssl/certs/ca-certificates.crt
+          REQUESTS_CA_BUNDLE: /etc/ssl/certs/ca-certificates.crt
         shell: bash
         run: |
           set -euo pipefail
