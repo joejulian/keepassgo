@@ -2802,6 +2802,7 @@ func TestUIKeyboardShortcutActionsDispatchExpectedCommands(t *testing.T) {
 			},
 		},
 	})
+	u.clipboardWriter = &memoryClipboardWriter{}
 	u.showEntriesSection()
 	u.state.NavigateToPath([]string{"Root", "Internet"})
 	u.filter()
@@ -3016,6 +3017,7 @@ func TestUIActionErrorsAndStatusMessagesAreCapturedForDisplay(t *testing.T) {
 			{ID: "vault-console", Title: "Vault Console", Username: "dannyocean", Password: "token-1", URL: "https://vault.crew.example.invalid", Path: []string{"Root", "Internet"}},
 		},
 	})
+	u.clipboardWriter = &memoryClipboardWriter{}
 	u.showEntriesSection()
 	u.state.NavigateToPath([]string{"Root", "Internet"})
 	u.filter()

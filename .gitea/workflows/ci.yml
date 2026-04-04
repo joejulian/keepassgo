@@ -13,15 +13,15 @@ permissions:
   contents: write
 
 env:
-  GO_VERSION: "1.26.0"
+  GO_VERSION: "1.26.1"
   ANDROID_SDK_ROOT: /opt/android-sdk
-  ANDROID_NDK_ROOT: /opt/android-ndk
-  JAVA_HOME: /usr/lib/jvm/java-25-openjdk
+  ANDROID_NDK_ROOT: /opt/android-sdk/ndk
+  JAVA_HOME: /usr/lib/jvm/java-21-openjdk-amd64
   DIST_DIR: dist
 
 jobs:
   lint-test:
-    runs-on: ubuntu-22.04
+    runs-on: keepassgo-android
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -30,6 +30,25 @@ jobs:
         uses: actions/setup-go@v5
         with:
           go-version: ${{ env.GO_VERSION }}
+
+      - name: Install native build dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          export DEBIAN_FRONTEND=noninteractive
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            zsh \
+            pkg-config \
+            libx11-dev \
+            libx11-xcb-dev \
+            libxkbcommon-dev \
+            libxkbcommon-x11-dev \
+            libwayland-dev \
+            libvulkan-dev \
+            libegl1-mesa-dev \
+            libxcursor-dev \
+            libxfixes-dev
 
       - name: Lint
         shell: bash
@@ -37,7 +56,7 @@ jobs:
           set -euo pipefail
           state_dir="$(mktemp -d)"
           trap 'rm -rf -- "$state_dir"' EXIT
-          KEEPASSGO_STATE_DIR="$state_dir" go tool golangci-lint run
+          KEEPASSGO_STATE_DIR="$state_dir" go tool golangci-lint run --build-tags nox11,nowayland,novulkan ./...
 
       - name: Test
         shell: bash
@@ -45,11 +64,11 @@ jobs:
           set -euo pipefail
           state_dir="$(mktemp -d)"
           trap 'rm -rf -- "$state_dir"' EXIT
-          KEEPASSGO_STATE_DIR="$state_dir" go test ./...
+          KEEPASSGO_STATE_DIR="$state_dir" go test -tags nox11,nowayland,novulkan ./...
 
   build:
     needs: lint-test
-    runs-on: ubuntu-22.04
+    runs-on: keepassgo-android
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -58,6 +77,25 @@ jobs:
         uses: actions/setup-go@v5
         with:
           go-version: ${{ env.GO_VERSION }}
+
+      - name: Install native build dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          export DEBIAN_FRONTEND=noninteractive
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            zsh \
+            pkg-config \
+            libx11-dev \
+            libx11-xcb-dev \
+            libxkbcommon-dev \
+            libxkbcommon-x11-dev \
+            libwayland-dev \
+            libvulkan-dev \
+            libegl1-mesa-dev \
+            libxcursor-dev \
+            libxfixes-dev
 
       - name: Prepare dist directory
         shell: bash
