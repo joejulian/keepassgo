@@ -61,6 +61,7 @@ type SynchronizableSession interface {
 type AdvancedSynchronizableSession interface {
 	CurrentSession
 	SynchronizeFromLocal(string) error
+	SynchronizeFromLocalBytes(string, []byte) error
 	SynchronizeToLocal(string) error
 	SynchronizeFromRemote(webdav.Client, string) error
 	SynchronizeToRemote(webdav.Client, string) error
@@ -716,6 +717,18 @@ func (s *State) SynchronizeFromLocal(path string) error {
 		return fmt.Errorf("session is not advanced-synchronizable")
 	}
 	if err := session.SynchronizeFromLocal(path); err != nil {
+		return err
+	}
+	s.Dirty = false
+	return nil
+}
+
+func (s *State) SynchronizeFromLocalBytes(name string, content []byte) error {
+	session, ok := s.Session.(AdvancedSynchronizableSession)
+	if !ok {
+		return fmt.Errorf("session is not advanced-synchronizable")
+	}
+	if err := session.SynchronizeFromLocalBytes(name, content); err != nil {
 		return err
 	}
 	s.Dirty = false
