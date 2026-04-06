@@ -1,5 +1,5 @@
 pkgname=keepassgo-git
-pkgver=r0.0000000
+pkgver=r165.1c72a50
 pkgrel=1
 pkgdesc='KeePass-compatible password manager written in Go'
 arch=('x86_64' 'aarch64')
