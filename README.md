@@ -41,6 +41,13 @@ Desktop build:
 go build ./...
 ```
 
+By default, build outputs stamp the app version from `git describe --tags --always --dirty`.
+You can override the version shown in KeePassGO with:
+
+```bash
+go build -ldflags "-X main.appVersion=v0.0.1" ./...
+```
+
 ## Arch Linux Package
 
 An AUR-style package definition for the Linux desktop client lives under:
