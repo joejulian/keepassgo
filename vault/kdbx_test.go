@@ -244,11 +244,11 @@ func TestSaveKDBXRoundTripsRemoteProfiles(t *testing.T) {
 	model := Model{
 		RemoteProfiles: []RemoteProfile{
 			{
-				ID:      "family-webdav",
-				Name:    "Family Vault",
+				ID:      "bellagio-webdav",
+				Name:    "Bellagio Vault",
 				Backend: RemoteBackendWebDAV,
 				BaseURL: "https://dav.example.invalid/remote.php/dav",
-				Path:    "files/family/keepass.kdbx",
+				Path:    "files/bellagio/keepass.kdbx",
 			},
 		},
 	}
@@ -268,8 +268,8 @@ func TestSaveKDBXRoundTripsRemoteProfiles(t *testing.T) {
 	}
 
 	got := loaded.RemoteProfiles[0]
-	if got.ID != "family-webdav" || got.Name != "Family Vault" {
-		t.Fatalf("loaded remote profile = %#v, want family-webdav Family Vault", got)
+	if got.ID != "bellagio-webdav" || got.Name != "Bellagio Vault" {
+		t.Fatalf("loaded remote profile = %#v, want bellagio-webdav Bellagio Vault", got)
 	}
 	if got.Backend != RemoteBackendWebDAV {
 		t.Fatalf("remote backend = %q, want %q", got.Backend, RemoteBackendWebDAV)
@@ -277,8 +277,8 @@ func TestSaveKDBXRoundTripsRemoteProfiles(t *testing.T) {
 	if got.BaseURL != "https://dav.example.invalid/remote.php/dav" {
 		t.Fatalf("remote base URL = %q, want remote.php/dav URL", got.BaseURL)
 	}
-	if got.Path != "files/family/keepass.kdbx" {
-		t.Fatalf("remote path = %q, want files/family/keepass.kdbx", got.Path)
+	if got.Path != "files/bellagio/keepass.kdbx" {
+		t.Fatalf("remote path = %q, want files/bellagio/keepass.kdbx", got.Path)
 	}
 }
 

@@ -172,18 +172,18 @@ func TestRemoteProfilesReturnsVaultProfiles(t *testing.T) {
 			model: vault.Model{
 				RemoteProfiles: []vault.RemoteProfile{
 					{
-						ID:      "family-webdav",
-						Name:    "Family Vault",
+						ID:      "bellagio-webdav",
+						Name:    "Bellagio Vault",
 						Backend: vault.RemoteBackendWebDAV,
 						BaseURL: "https://dav.example.invalid/remote.php/dav",
-						Path:    "files/family/keepass.kdbx",
+						Path:    "files/bellagio/keepass.kdbx",
 					},
 					{
 						ID:      "archive-webdav",
 						Name:    "Archive Vault",
 						Backend: vault.RemoteBackendWebDAV,
 						BaseURL: "https://dav.example.invalid/remote.php/dav",
-						Path:    "files/family/archive.kdbx",
+						Path:    "files/bellagio/archive.kdbx",
 					},
 				},
 			},
@@ -197,7 +197,7 @@ func TestRemoteProfilesReturnsVaultProfiles(t *testing.T) {
 	if len(got) != 2 {
 		t.Fatalf("len(RemoteProfiles()) = %d, want 2", len(got))
 	}
-	if got[0].ID != "archive-webdav" || got[1].ID != "family-webdav" {
+	if got[0].ID != "archive-webdav" || got[1].ID != "bellagio-webdav" {
 		t.Fatalf("RemoteProfiles() = %#v, want sorted by name/id", got)
 	}
 }
@@ -1045,11 +1045,11 @@ func TestOpenBoundRemoteVaultResolvesClientFromVaultBinding(t *testing.T) {
 			},
 			RemoteProfiles: []vault.RemoteProfile{
 				{
-					ID:      "family-webdav",
-					Name:    "Family Vault",
+					ID:      "bellagio-webdav",
+					Name:    "Bellagio Vault",
 					Backend: vault.RemoteBackendWebDAV,
 					BaseURL: "https://dav.example.invalid/remote.php/dav",
-					Path:    "files/family/keepass.kdbx",
+					Path:    "files/bellagio/keepass.kdbx",
 				},
 			},
 		},
@@ -1062,8 +1062,8 @@ func TestOpenBoundRemoteVaultResolvesClientFromVaultBinding(t *testing.T) {
 	}
 
 	err := state.OpenBoundRemoteVault(RemoteBinding{
-		LocalVaultPath:    "/tmp/family.kdbx",
-		RemoteProfileID:   "family-webdav",
+		LocalVaultPath:    "/tmp/bellagio.kdbx",
+		RemoteProfileID:   "bellagio-webdav",
 		CredentialEntryID: "remote-creds-1",
 		SyncMode:          SyncModeAutomaticOnOpenSave,
 	}, vault.MasterKey{Password: "correct horse battery staple"})
@@ -1080,8 +1080,8 @@ func TestOpenBoundRemoteVaultResolvesClientFromVaultBinding(t *testing.T) {
 	if got := sess.remoteClient.Password; got != "bellagio-pass-1" {
 		t.Fatalf("remote client password = %q, want bellagio-pass-1", got)
 	}
-	if got := sess.remotePath; got != "files/family/keepass.kdbx" {
-		t.Fatalf("remotePath = %q, want files/family/keepass.kdbx", got)
+	if got := sess.remotePath; got != "files/bellagio/keepass.kdbx" {
+		t.Fatalf("remotePath = %q, want files/bellagio/keepass.kdbx", got)
 	}
 	if len(state.CurrentPath) != 0 {
 		t.Fatalf("CurrentPath = %v, want empty", state.CurrentPath)
@@ -1101,7 +1101,7 @@ func TestOpenBoundRemoteVaultReturnsResolutionErrors(t *testing.T) {
 	state := State{Session: sess}
 
 	err := state.OpenBoundRemoteVault(RemoteBinding{
-		LocalVaultPath:    "/tmp/family.kdbx",
+		LocalVaultPath:    "/tmp/bellagio.kdbx",
 		RemoteProfileID:   "missing-profile",
 		CredentialEntryID: "remote-creds-1",
 	}, vault.MasterKey{Password: "correct horse battery staple"})
@@ -1117,11 +1117,11 @@ func TestConfigureRemoteBindingPersistsIntoCurrentVaultAndMarksDirty(t *testing.
 	state := State{Session: sess}
 
 	binding, err := state.ConfigureRemoteBinding(RemoteBindingInput{
-		LocalVaultPath:    "/tmp/family.kdbx",
-		RemoteProfileID:   "family-webdav",
-		RemoteProfileName: "Family Vault",
+		LocalVaultPath:    "/tmp/bellagio.kdbx",
+		RemoteProfileID:   "bellagio-webdav",
+		RemoteProfileName: "Bellagio Vault",
 		BaseURL:           "https://dav.example.invalid/remote.php/dav",
-		RemotePath:        "files/family/keepass.kdbx",
+		RemotePath:        "files/bellagio/keepass.kdbx",
 		CredentialEntryID: "remote-creds-1",
 		CredentialTitle:   "Bellagio WebDAV Sign-In",
 		Username:          "linuscaldwell",
@@ -1136,8 +1136,8 @@ func TestConfigureRemoteBindingPersistsIntoCurrentVaultAndMarksDirty(t *testing.
 	if !state.Dirty {
 		t.Fatal("Dirty = false, want true after ConfigureRemoteBinding")
 	}
-	if got := binding.RemoteProfileID; got != "family-webdav" {
-		t.Fatalf("binding.RemoteProfileID = %q, want family-webdav", got)
+	if got := binding.RemoteProfileID; got != "bellagio-webdav" {
+		t.Fatalf("binding.RemoteProfileID = %q, want bellagio-webdav", got)
 	}
 	if got := len(sess.model.RemoteProfiles); got != 1 {
 		t.Fatalf("len(RemoteProfiles) = %d, want 1", got)
@@ -1156,10 +1156,10 @@ func TestConfigureRemoteBindingRequiresMutableSession(t *testing.T) {
 
 	state := State{Session: stubSession{model: vault.Model{}}}
 	_, err := state.ConfigureRemoteBinding(RemoteBindingInput{
-		LocalVaultPath:    "/tmp/family.kdbx",
-		RemoteProfileID:   "family-webdav",
+		LocalVaultPath:    "/tmp/bellagio.kdbx",
+		RemoteProfileID:   "bellagio-webdav",
 		BaseURL:           "https://dav.example.invalid/remote.php/dav",
-		RemotePath:        "files/family/keepass.kdbx",
+		RemotePath:        "files/bellagio/keepass.kdbx",
 		CredentialEntryID: "remote-creds-1",
 		Password:          "bellagio-pass-1",
 	})
@@ -1179,18 +1179,18 @@ func TestRemoveRemoteBindingRemovesVaultDataAndMarksDirty(t *testing.T) {
 			Password: "bellagio-pass-1",
 		}},
 		RemoteProfiles: []vault.RemoteProfile{{
-			ID:      "family-webdav",
-			Name:    "Family Vault",
+			ID:      "bellagio-webdav",
+			Name:    "Bellagio Vault",
 			Backend: vault.RemoteBackendWebDAV,
 			BaseURL: "https://dav.example.invalid/remote.php/dav",
-			Path:    "files/family/keepass.kdbx",
+			Path:    "files/bellagio/keepass.kdbx",
 		}},
 	}}
 	state := State{Session: sess}
 
 	err := state.RemoveRemoteBinding(RemoteBinding{
-		LocalVaultPath:    "/tmp/family.kdbx",
-		RemoteProfileID:   "family-webdav",
+		LocalVaultPath:    "/tmp/bellagio.kdbx",
+		RemoteProfileID:   "bellagio-webdav",
 		CredentialEntryID: "remote-creds-1",
 	})
 	if err != nil {
