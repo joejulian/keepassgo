@@ -177,6 +177,18 @@ func (u *ui) lifecycleControls(gtx layout.Context) layout.Dimensions {
 					}
 					return tonedButton(gtx, u.theme, &u.openVault, label)
 				}),
+				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+					if busy || !u.shouldShowLifecycleRemoteSyncAction() {
+						return layout.Dimensions{}
+					}
+					return layout.Spacer{Height: unit.Dp(6)}.Layout(gtx)
+				}),
+				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+					if busy || !u.shouldShowLifecycleRemoteSyncAction() {
+						return layout.Dimensions{}
+					}
+					return tonedButton(gtx, u.theme, &u.lifecycleRemoteSyncAction, u.lifecycleRemoteSyncActionLabel())
+				}),
 				layout.Rigid(layout.Spacer{Height: unit.Dp(6)}.Layout),
 				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 					lbl := material.Label(u.theme, unit.Sp(11), "Need a fresh database instead?")
