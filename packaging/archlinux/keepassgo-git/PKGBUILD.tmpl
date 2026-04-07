@@ -1,5 +1,5 @@
 pkgname=keepassgo-git
-pkgver=r165.1c72a50
+pkgver=@PKGVER@
 pkgrel=1
 pkgdesc='KeePass-compatible password manager written in Go'
 arch=('x86_64' 'aarch64')
@@ -27,13 +27,7 @@ source=('git+https://git.julianfamily.org/joejulian/keepassgo.git')
 sha256sums=('SKIP')
 
 _repo_dir() {
-  if [[ -d "${srcdir}/keepassgo/.git" ]]; then
-    printf '%s\n' "${srcdir}/keepassgo"
-    return
-  fi
-
-  cd "${startdir}/../../.." || exit 1
-  pwd
+  printf '%s\n' "@REPO_DIR@"
 }
 
 pkgver() {

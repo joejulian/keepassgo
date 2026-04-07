@@ -83,6 +83,49 @@ func (s summarySession) HasVault() bool                                         
 func (s summarySession) IsLocked() bool                                           { return s.locked }
 func (s summarySession) IsRemote() bool                                           { return s.remote }
 
+type remoteOpenCaptureSession struct {
+	model        vault.Model
+	remoteClient webdav.Client
+	remotePath   string
+}
+
+func (s *remoteOpenCaptureSession) Current() (vault.Model, error) {
+	return s.model, nil
+}
+
+func (s *remoteOpenCaptureSession) OpenRemote(client webdav.Client, path string, _ vault.MasterKey) error {
+	s.remoteClient = client
+	s.remotePath = path
+	return nil
+}
+
+type saveCaptureSession struct {
+	model     vault.Model
+	saveCount int
+	saveErr   error
+}
+
+func (s *saveCaptureSession) Current() (vault.Model, error) {
+	return s.model, nil
+}
+
+func (s *saveCaptureSession) Save() error {
+	s.saveCount++
+	return s.saveErr
+}
+
+type captureVaultSharer struct {
+	path  string
+	title string
+	err   error
+}
+
+func (s *captureVaultSharer) ShareVault(path, title string) error {
+	s.path = path
+	s.title = title
+	return s.err
+}
+
 func TestUIFiltersUsingVaultModelPathsAndSearch(t *testing.T) {
 	t.Parallel()
 
@@ -90,7 +133,7 @@ func TestUIFiltersUsingVaultModelPathsAndSearch(t *testing.T) {
 		Entries: []vault.Entry{
 			{ID: "1", Title: "Bellagio", Username: "rustyryan", URL: "https://bellagio.example.invalid", Path: []string{"Crew", "Internet"}},
 			{ID: "2", Title: "Vault Console", Username: "dannyocean", URL: "https://vault.crew.example.invalid", Path: []string{"Crew", "Internet"}},
-			{ID: "3", Title: "Surveillance Console", Username: "codex", URL: "https://surveillance.crew.example.invalid", Path: []string{"Crew", "Home Assistant"}},
+			{ID: "3", Title: "Surveillance Console", Username: "bashertarr", URL: "https://surveillance.crew.example.invalid", Path: []string{"Crew", "Security Office"}},
 		},
 	})
 
@@ -128,7 +171,7 @@ func TestUISearchBehaviorIsConsistentAcrossDesktopAndPhoneLayouts(t *testing.T) 
 			u := newUIWithModel(mode, vault.Model{
 				Entries: []vault.Entry{
 					{ID: "entry-1", Title: "Vault Console", URL: "https://vault.crew.example.invalid", Path: []string{"Root", "Internet"}},
-					{ID: "entry-2", Title: "HVAC", URL: "https://climate.example.com", Path: []string{"Root", "Home"}},
+					{ID: "entry-2", Title: "Vault Vent", URL: "https://climate.example.com", Path: []string{"Root", "Safe House"}},
 				},
 				Templates: []vault.Entry{
 					{ID: "tpl-1", Title: "Website Login", URL: "https://accounts.example.com", Path: []string{"Templates", "Web"}},
@@ -136,7 +179,7 @@ func TestUISearchBehaviorIsConsistentAcrossDesktopAndPhoneLayouts(t *testing.T) 
 				},
 				RecycleBin: []vault.Entry{
 					{ID: "deleted-1", Title: "Deleted Bellagio", URL: "https://bellagio.example.invalid", Path: []string{"Root", "Internet"}},
-					{ID: "deleted-2", Title: "Deleted HVAC", URL: "https://climate.example.com", Path: []string{"Root", "Home"}},
+					{ID: "deleted-2", Title: "Deleted Vault Vent", URL: "https://climate.example.com", Path: []string{"Root", "Safe House"}},
 				},
 			})
 
@@ -144,8 +187,8 @@ func TestUISearchBehaviorIsConsistentAcrossDesktopAndPhoneLayouts(t *testing.T) 
 			u.state.NavigateToPath([]string{"Root", "Internet"})
 			u.search.SetText("climate")
 			u.filter()
-			if got := u.filteredTitles(); !slices.Equal(got, []string{"HVAC"}) {
-				t.Fatalf("entries filteredTitles() = %v, want [HVAC]", got)
+			if got := u.filteredTitles(); !slices.Equal(got, []string{"Vault Vent"}) {
+				t.Fatalf("entries filteredTitles() = %v, want [Vault Vent]", got)
 			}
 
 			u.showTemplatesSection()
@@ -162,11 +205,11 @@ func TestUISearchBehaviorIsConsistentAcrossDesktopAndPhoneLayouts(t *testing.T) 
 			u.showRecycleBinSection()
 			u.search.SetText("climate")
 			u.filter()
-			if got := u.filteredTitles(); !slices.Equal(got, []string{"Deleted HVAC"}) {
-				t.Fatalf("recycle filteredTitles() = %v, want [Deleted HVAC]", got)
+			if got := u.filteredTitles(); !slices.Equal(got, []string{"Deleted Vault Vent"}) {
+				t.Fatalf("recycle filteredTitles() = %v, want [Deleted Vault Vent]", got)
 			}
-			if got := u.visiblePathContexts(); !slices.Equal(got, []string{"Recycle Bin / Root / Home"}) {
-				t.Fatalf("recycle visiblePathContexts() = %v, want [Recycle Bin / Root / Home]", got)
+			if got := u.visiblePathContexts(); !slices.Equal(got, []string{"Recycle Bin / Root / Safe House"}) {
+				t.Fatalf("recycle visiblePathContexts() = %v, want [Recycle Bin / Root / Safe House]", got)
 			}
 		})
 	}
@@ -246,7 +289,12 @@ func TestUIClearingSearchResetsToCurrentSectionListing(t *testing.T) {
 func TestUIRunBackgroundActionIgnoresDuplicateWhileLoading(t *testing.T) {
 	t.Parallel()
 
-	u := newUIWithSession("desktop", &session.Manager{})
+	u := newUIWithState("desktop", &session.Manager{}, statePaths{
+		DefaultSaveAsPath: filepath.Join(t.TempDir(), "default-save-path.kdbx"),
+		RecentVaultsPath:  filepath.Join(t.TempDir(), "recent-vaults.json"),
+		RecentRemotesPath: filepath.Join(t.TempDir(), "recent-remotes.json"),
+		UIPreferencesPath: filepath.Join(t.TempDir(), "ui-preferences.json"),
+	})
 	started := make(chan struct{})
 	release := make(chan struct{})
 	runs := 0
@@ -282,7 +330,12 @@ func TestUIRunBackgroundActionIgnoresDuplicateWhileLoading(t *testing.T) {
 func TestUICancelLifecycleBusyStateIgnoresLateResultAndKeepsRetryAvailable(t *testing.T) {
 	t.Parallel()
 
-	u := newUIWithSession("desktop", &session.Manager{})
+	u := newUIWithState("desktop", &session.Manager{}, statePaths{
+		DefaultSaveAsPath: filepath.Join(t.TempDir(), "default-save-path.kdbx"),
+		RecentVaultsPath:  filepath.Join(t.TempDir(), "recent-vaults.json"),
+		RecentRemotesPath: filepath.Join(t.TempDir(), "recent-remotes.json"),
+		UIPreferencesPath: filepath.Join(t.TempDir(), "ui-preferences.json"),
+	})
 	u.vaultPath.SetText("/tmp/example.kdbx")
 	u.lastLifecycleAction = "open vault"
 
@@ -327,21 +380,26 @@ func TestUIChildGroupsComeFromVaultModel(t *testing.T) {
 	u := newUIWithModel("desktop", vault.Model{
 		Entries: []vault.Entry{
 			{ID: "1", Title: "Bellagio", Path: []string{"Crew", "Internet"}},
-			{ID: "2", Title: "Surveillance Console", Path: []string{"Crew", "Home Assistant"}},
+			{ID: "2", Title: "Surveillance Console", Path: []string{"Crew", "Security Office"}},
 			{ID: "3", Title: "Alma (WA Prep)", Path: []string{"Tricia", "School"}},
 		},
 	})
 
 	u.state.NavigateToPath([]string{"Crew"})
-	if got := u.childGroups(); !slices.Equal(got, []string{"Home Assistant", "Internet"}) {
-		t.Fatalf("childGroups() = %v, want [Home Assistant Internet]", got)
+	if got := u.childGroups(); !slices.Equal(got, []string{"Internet", "Security Office"}) {
+		t.Fatalf("childGroups() = %v, want [Internet Security Office]", got)
 	}
 }
 
 func TestUIAPITokenLifecycleManagement(t *testing.T) {
 	t.Parallel()
 
-	u := newUIWithSession("desktop", &session.Manager{})
+	u := newUIWithSession("desktop", &session.Manager{}, statePaths{
+		DefaultSaveAsPath: filepath.Join(t.TempDir(), "vault.kdbx"),
+		RecentVaultsPath:  filepath.Join(t.TempDir(), "recent-vaults.json"),
+		RecentRemotesPath: filepath.Join(t.TempDir(), "recent-remotes.json"),
+		UIPreferencesPath: filepath.Join(t.TempDir(), "ui-prefs.json"),
+	})
 	u.masterPassword.SetText("correct horse battery staple")
 	if err := u.createVaultAction(); err != nil {
 		t.Fatalf("createVaultAction() error = %v", err)
@@ -386,7 +444,12 @@ func TestUIAPITokenLifecycleManagement(t *testing.T) {
 func TestUIAPITokenPolicyRulesCanBeAddedAndRemoved(t *testing.T) {
 	t.Parallel()
 
-	u := newUIWithSession("desktop", &session.Manager{})
+	u := newUIWithSession("desktop", &session.Manager{}, statePaths{
+		DefaultSaveAsPath: filepath.Join(t.TempDir(), "vault.kdbx"),
+		RecentVaultsPath:  filepath.Join(t.TempDir(), "recent-vaults.json"),
+		RecentRemotesPath: filepath.Join(t.TempDir(), "recent-remotes.json"),
+		UIPreferencesPath: filepath.Join(t.TempDir(), "ui-prefs.json"),
+	})
 	u.masterPassword.SetText("correct horse battery staple")
 	if err := u.createVaultAction(); err != nil {
 		t.Fatalf("createVaultAction() error = %v", err)
@@ -524,7 +587,12 @@ func TestPolicyRulePartsFormatsGroupAndEntryResources(t *testing.T) {
 func TestUIAPITokenDetailPanelHandlesMissingRemoveClickables(t *testing.T) {
 	t.Parallel()
 
-	u := newUIWithSession("desktop", &session.Manager{})
+	u := newUIWithSession("desktop", &session.Manager{}, statePaths{
+		DefaultSaveAsPath: filepath.Join(t.TempDir(), "vault.kdbx"),
+		RecentVaultsPath:  filepath.Join(t.TempDir(), "recent-vaults.json"),
+		RecentRemotesPath: filepath.Join(t.TempDir(), "recent-remotes.json"),
+		UIPreferencesPath: filepath.Join(t.TempDir(), "ui-prefs.json"),
+	})
 	u.masterPassword.SetText("correct horse battery staple")
 	if err := u.createVaultAction(); err != nil {
 		t.Fatalf("createVaultAction() error = %v", err)
@@ -537,7 +605,7 @@ func TestUIAPITokenDetailPanelHandlesMissingRemoveClickables(t *testing.T) {
 		t.Fatalf("issueAPITokenAction() error = %v", err)
 	}
 	u.apiPolicyOperation.SetText(string(apitokens.OperationListEntries))
-	u.apiPolicyPath.SetText("Crew / codex")
+	u.apiPolicyPath.SetText("Crew / bashertarr")
 	u.apiPolicyAllow.Value = true
 	u.apiPolicyGroupScopeW.Value = true
 	if err := u.addAPIPolicyRuleAction(); err != nil {
@@ -576,7 +644,7 @@ func TestUIAPITokenDetailPanelResizesPolicyRemoveClickablesAcrossTokenSelection(
 	}
 	firstID := u.state.SelectedEntryID
 	u.apiPolicyOperation.SetText(string(apitokens.OperationListEntries))
-	u.apiPolicyPath.SetText("Crew / codex")
+	u.apiPolicyPath.SetText("Crew / bashertarr")
 	u.apiPolicyAllow.Value = true
 	u.apiPolicyGroupScopeW.Value = true
 	if err := u.addAPIPolicyRuleAction(); err != nil {
@@ -1096,7 +1164,7 @@ func TestUILifecycleActionsCreateSaveOpenLockAndUnlockLocalVault(t *testing.T) {
 		ID:       "vault-console",
 		Title:    "Vault Console",
 		Username: "dannyocean",
-		Password: "token-1",
+		Password: "bellagio-pass-1",
 		URL:      "https://vault.crew.example.invalid",
 		Path:     []string{"Root", "Internet"},
 	}); err != nil {
@@ -1175,7 +1243,12 @@ func TestUISaveSecuritySettingsUpdatesExistingVault(t *testing.T) {
 	t.Parallel()
 
 	manager := &session.Manager{}
-	u := newUIWithSession("desktop", manager)
+	u := newUIWithState("desktop", manager, statePaths{
+		DefaultSaveAsPath: filepath.Join(t.TempDir(), "default-save-path.kdbx"),
+		RecentVaultsPath:  filepath.Join(t.TempDir(), "recent-vaults.json"),
+		RecentRemotesPath: filepath.Join(t.TempDir(), "recent-remotes.json"),
+		UIPreferencesPath: filepath.Join(t.TempDir(), "ui-preferences.json"),
+	})
 	u.masterPassword.SetText("correct horse battery staple")
 	if err := u.createVaultAction(); err != nil {
 		t.Fatalf("createVaultAction() error = %v", err)
@@ -1247,7 +1320,12 @@ func TestUISaveSettingsPersistsUIPreferences(t *testing.T) {
 func TestUILockAndUnlockClearMasterPasswordField(t *testing.T) {
 	t.Parallel()
 
-	u := newUIWithSession("desktop", &session.Manager{})
+	u := newUIWithState("desktop", &session.Manager{}, statePaths{
+		DefaultSaveAsPath: filepath.Join(t.TempDir(), "default-save-path.kdbx"),
+		RecentVaultsPath:  filepath.Join(t.TempDir(), "recent-vaults.json"),
+		RecentRemotesPath: filepath.Join(t.TempDir(), "recent-remotes.json"),
+		UIPreferencesPath: filepath.Join(t.TempDir(), "ui-preferences.json"),
+	})
 	u.masterPassword.SetText("correct horse battery staple")
 	if err := u.createVaultAction(); err != nil {
 		t.Fatalf("createVaultAction() error = %v", err)
@@ -1322,7 +1400,7 @@ func TestUIMasterKeyModesCreateOpenAndUnlockLocalVault(t *testing.T) {
 				ID:       "vault-console",
 				Title:    "Vault Console",
 				Username: "dannyocean",
-				Password: "token-1",
+				Password: "bellagio-pass-1",
 				URL:      "https://vault.crew.example.invalid",
 				Path:     []string{"Root", "Internet"},
 			}); err != nil {
@@ -1369,7 +1447,13 @@ func TestUIChangeMasterKeyModeForExistingVault(t *testing.T) {
 		t.Fatalf("WriteFile(updated.key) error = %v", err)
 	}
 
-	u := newUIWithSession("desktop", &session.Manager{})
+	stateDir := t.TempDir()
+	u := newUIWithSession("desktop", &session.Manager{}, statePaths{
+		DefaultSaveAsPath: filepath.Join(stateDir, "default.kdbx"),
+		RecentVaultsPath:  filepath.Join(stateDir, "recent-vaults.json"),
+		RecentRemotesPath: filepath.Join(stateDir, "recent-remotes.json"),
+		UIPreferencesPath: filepath.Join(stateDir, "ui-prefs.json"),
+	})
 	u.setMasterKeyMode(vault.MasterKeyModePasswordOnly)
 	u.masterPassword.SetText("old-password")
 	if err := u.createVaultAction(); err != nil {
@@ -1520,7 +1604,7 @@ func TestUIOpenRemoteAndSaveThroughConfiguredWebDAVTarget(t *testing.T) {
 				ID:       "vault-console",
 				Title:    "Vault Console",
 				Username: "dannyocean",
-				Password: "token-1",
+				Password: "bellagio-pass-1",
 				URL:      "https://vault.crew.example.invalid",
 				Path:     []string{"Root", "Internet"},
 			},
@@ -1547,10 +1631,17 @@ func TestUIOpenRemoteAndSaveThroughConfiguredWebDAVTarget(t *testing.T) {
 	}))
 	defer server.Close()
 
-	u := newUIWithSession("desktop", &session.Manager{})
+	u := newUIWithSession("desktop", &session.Manager{}, statePaths{
+		DefaultSaveAsPath: filepath.Join(t.TempDir(), "vault.kdbx"),
+		RecentVaultsPath:  filepath.Join(t.TempDir(), "recent-vaults.json"),
+		RecentRemotesPath: filepath.Join(t.TempDir(), "recent-remotes.json"),
+		UIPreferencesPath: filepath.Join(t.TempDir(), "ui-prefs.json"),
+	})
 	u.masterPassword.SetText("correct horse battery staple")
 	u.remoteBaseURL.SetText(server.URL)
 	u.remotePath.SetText("vaults/main.kdbx")
+	u.selectedVaultRemoteProfileID = ""
+	u.selectedVaultRemoteCredentialEntryID = ""
 
 	if err := u.openRemoteAction(); err != nil {
 		t.Fatalf("openRemoteAction() error = %v", err)
@@ -1560,7 +1651,7 @@ func TestUIOpenRemoteAndSaveThroughConfiguredWebDAVTarget(t *testing.T) {
 		ID:       "vault-console",
 		Title:    "Vault Console",
 		Username: "dannyocean",
-		Password: "token-2",
+		Password: "bellagio-pass-2",
 		URL:      "https://vault.crew.example.invalid",
 		Path:     []string{"Root", "Internet"},
 	}); err != nil {
@@ -1585,7 +1676,7 @@ func TestUIStartOpenRemoteActionAppliesResultOnMainThread(t *testing.T) {
 			ID:       "vault-console",
 			Title:    "Vault Console",
 			Username: "dannyocean",
-			Password: "token-1",
+			Password: "bellagio-pass-1",
 			URL:      "https://vault.crew.example.invalid",
 			Path:     []string{"Root", "Internet"},
 		}},
@@ -1605,7 +1696,12 @@ func TestUIStartOpenRemoteActionAppliesResultOnMainThread(t *testing.T) {
 	defer server.Close()
 
 	manager := &session.Manager{}
-	u := newUIWithSession("desktop", manager)
+	u := newUIWithState("desktop", manager, statePaths{
+		DefaultSaveAsPath: filepath.Join(t.TempDir(), "default-save-path.kdbx"),
+		RecentVaultsPath:  filepath.Join(t.TempDir(), "recent-vaults.json"),
+		RecentRemotesPath: filepath.Join(t.TempDir(), "recent-remotes.json"),
+		UIPreferencesPath: filepath.Join(t.TempDir(), "ui-preferences.json"),
+	})
 	u.masterPassword.SetText(key.Password)
 	u.remoteBaseURL.SetText(server.URL)
 	u.remotePath.SetText("vaults/main.kdbx")
@@ -1643,7 +1739,12 @@ func TestUIOpenRemoteReportsTransportFailure(t *testing.T) {
 	url := server.URL
 	server.Close()
 
-	u := newUIWithSession("desktop", &session.Manager{})
+	u := newUIWithState("desktop", &session.Manager{}, statePaths{
+		DefaultSaveAsPath: filepath.Join(t.TempDir(), "default-save-path.kdbx"),
+		RecentVaultsPath:  filepath.Join(t.TempDir(), "recent-vaults.json"),
+		RecentRemotesPath: filepath.Join(t.TempDir(), "recent-remotes.json"),
+		UIPreferencesPath: filepath.Join(t.TempDir(), "ui-preferences.json"),
+	})
 	u.masterPassword.SetText("correct horse battery staple")
 	u.remoteBaseURL.SetText(url)
 	u.remotePath.SetText("vaults/main.kdbx")
@@ -1658,6 +1759,783 @@ func TestUIOpenRemoteReportsTransportFailure(t *testing.T) {
 	}
 }
 
+func TestUIOpenRemoteActionUsesSelectedVaultBinding(t *testing.T) {
+	t.Parallel()
+
+	sess := &remoteOpenCaptureSession{
+		model: vault.Model{
+			Entries: []vault.Entry{{
+				ID:       "remote-creds-1",
+				Title:    "Bellagio WebDAV Sign-In",
+				Username: "linuscaldwell",
+				Password: "bellagio-pass-1",
+				Path:     []string{"Crew", "Internet"},
+			}},
+			RemoteProfiles: []vault.RemoteProfile{{
+				ID:      "family-webdav",
+				Name:    "Family Vault",
+				Backend: vault.RemoteBackendWebDAV,
+				BaseURL: "https://dav.example.invalid/remote.php/dav",
+				Path:    "files/family/keepass.kdbx",
+			}},
+		},
+	}
+
+	u := newUIWithSession("desktop", sess)
+	u.masterPassword.SetText("correct horse battery staple")
+	u.selectedVaultRemoteProfileID = "family-webdav"
+	u.selectedVaultRemoteCredentialEntryID = "remote-creds-1"
+
+	if err := u.openRemoteAction(); err != nil {
+		t.Fatalf("openRemoteAction() error = %v", err)
+	}
+
+	if got := sess.remoteClient.BaseURL; got != "https://dav.example.invalid/remote.php/dav" {
+		t.Fatalf("remoteClient.BaseURL = %q, want remote.php/dav URL", got)
+	}
+	if got := sess.remoteClient.Username; got != "linuscaldwell" {
+		t.Fatalf("remoteClient.Username = %q, want linuscaldwell", got)
+	}
+	if got := sess.remoteClient.Password; got != "bellagio-pass-1" {
+		t.Fatalf("remoteClient.Password = %q, want bellagio-pass-1", got)
+	}
+	if got := sess.remotePath; got != "files/family/keepass.kdbx" {
+		t.Fatalf("remotePath = %q, want files/family/keepass.kdbx", got)
+	}
+	if got := u.remoteBaseURL.Text(); got != "https://dav.example.invalid/remote.php/dav" {
+		t.Fatalf("remoteBaseURL = %q, want resolved profile base URL", got)
+	}
+	if got := u.remotePath.Text(); got != "files/family/keepass.kdbx" {
+		t.Fatalf("remotePath editor = %q, want resolved profile path", got)
+	}
+}
+
+func TestUIOpenRemoteActionUsesImplicitSingleVaultBinding(t *testing.T) {
+	t.Parallel()
+
+	sess := &remoteOpenCaptureSession{
+		model: vault.Model{
+			Entries: []vault.Entry{{
+				ID:       "remote-creds-1",
+				Title:    "Bellagio WebDAV Sign-In",
+				Username: "linuscaldwell",
+				Password: "bellagio-pass-1",
+				Path:     []string{"Crew", "Internet"},
+			}},
+			RemoteProfiles: []vault.RemoteProfile{{
+				ID:      "family-webdav",
+				Name:    "Family Vault",
+				Backend: vault.RemoteBackendWebDAV,
+				BaseURL: "https://dav.example.invalid/remote.php/dav",
+				Path:    "files/family/keepass.kdbx",
+			}},
+		},
+	}
+
+	u := newUIWithSession("desktop", sess)
+	u.masterPassword.SetText("correct horse battery staple")
+	u.vaultPath.SetText("/vaults/family.kdbx")
+
+	if err := u.openRemoteAction(); err != nil {
+		t.Fatalf("openRemoteAction() error = %v", err)
+	}
+
+	if got := sess.remoteClient.BaseURL; got != "https://dav.example.invalid/remote.php/dav" {
+		t.Fatalf("remoteClient.BaseURL = %q, want remote.php/dav URL", got)
+	}
+	if got := sess.remoteClient.Username; got != "linuscaldwell" {
+		t.Fatalf("remoteClient.Username = %q, want linuscaldwell", got)
+	}
+	if got := sess.remoteClient.Password; got != "bellagio-pass-1" {
+		t.Fatalf("remoteClient.Password = %q, want bellagio-pass-1", got)
+	}
+	if got := sess.remotePath; got != "files/family/keepass.kdbx" {
+		t.Fatalf("remotePath = %q, want files/family/keepass.kdbx", got)
+	}
+}
+
+func TestUIOpenRemoteActionBootstrapsFromLocalVaultBinding(t *testing.T) {
+	t.Parallel()
+
+	key := vault.MasterKey{Password: "correct horse battery staple"}
+	localPath := filepath.Join(t.TempDir(), "family.kdbx")
+
+	remoteModel := vault.Model{
+		Entries: []vault.Entry{{
+			ID:       "entry-1",
+			Title:    "Vault Console",
+			Username: "dannyocean",
+			Password: "remote-token",
+			Path:     []string{"Root", "Internet"},
+		}},
+	}
+	var remoteBytes bytes.Buffer
+	if err := vault.SaveKDBXWithKey(&remoteBytes, remoteModel, key); err != nil {
+		t.Fatalf("SaveKDBXWithKey(remote) error = %v", err)
+	}
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		username, password, ok := r.BasicAuth()
+		if !ok || username != "linuscaldwell" || password != "bellagio-pass-1" {
+			t.Fatalf("BasicAuth() = (%q, %q, %t), want (linuscaldwell, bellagio-pass-1, true)", username, password, ok)
+		}
+		if r.Method != http.MethodGet {
+			t.Fatalf("method = %s, want GET", r.Method)
+		}
+		w.Header().Set("ETag", "\"v1\"")
+		_, _ = w.Write(remoteBytes.Bytes())
+	}))
+	defer server.Close()
+
+	localModel := vault.Model{}
+	if _, err := appstate.ConfigureRemoteBinding(&localModel, appstate.RemoteBindingInput{
+		LocalVaultPath:    localPath,
+		RemoteProfileID:   "family-webdav",
+		RemoteProfileName: "family.kdbx · dav.example.invalid",
+		BaseURL:           server.URL,
+		RemotePath:        "files/family/keepass.kdbx",
+		CredentialEntryID: "remote-creds-1",
+		CredentialTitle:   "Bellagio WebDAV Sign-In · linuscaldwell",
+		Username:          "linuscaldwell",
+		Password:          "bellagio-pass-1",
+		CredentialPath:    []string{"Crew", "Internet"},
+		SyncMode:          appstate.SyncModeAutomaticOnOpenSave,
+	}); err != nil {
+		t.Fatalf("ConfigureRemoteBinding(localModel) error = %v", err)
+	}
+	writeKDBXMainTestFile(t, localPath, localModel, key)
+
+	u := newUIWithSession("desktop", &session.Manager{})
+	u.masterPassword.SetText(key.Password)
+	u.applyRecentRemoteRecord(recentRemoteRecord{
+		BaseURL:           server.URL,
+		Path:              "files/family/keepass.kdbx",
+		LocalVaultPath:    localPath,
+		RemoteProfileID:   "family-webdav",
+		CredentialEntryID: "remote-creds-1",
+	})
+
+	if err := u.openRemoteAction(); err != nil {
+		t.Fatalf("openRemoteAction() error = %v", err)
+	}
+
+	if got := u.vaultPath.Text(); got != localPath {
+		t.Fatalf("vaultPath = %q, want %q", got, localPath)
+	}
+	current, err := u.state.Session.Current()
+	if err != nil {
+		t.Fatalf("Session.Current() error = %v", err)
+	}
+	if got := current.EntriesInPath([]string{"Root", "Internet"}); len(got) != 1 || got[0].Title != "Vault Console" {
+		t.Fatalf("EntriesInPath(Root/Internet) = %#v, want Vault Console", got)
+	}
+}
+
+func TestUIStartOpenRemoteActionUsesSelectedVaultBinding(t *testing.T) {
+	t.Parallel()
+
+	localKey := vault.MasterKey{Password: "correct horse battery staple"}
+	localPath := filepath.Join(t.TempDir(), "family.kdbx")
+	localModel := vault.Model{
+		Entries: []vault.Entry{{
+			ID:       "remote-creds-1",
+			Title:    "Bellagio WebDAV Sign-In",
+			Username: "linuscaldwell",
+			Password: "bellagio-pass-1",
+			Path:     []string{"Crew", "Internet"},
+		}},
+		RemoteProfiles: []vault.RemoteProfile{{
+			ID:      "family-webdav",
+			Name:    "Family Vault",
+			Backend: vault.RemoteBackendWebDAV,
+			BaseURL: "",
+			Path:    "files/family/keepass.kdbx",
+		}},
+	}
+
+	remoteModel := vault.Model{
+		Entries: []vault.Entry{{
+			ID:       "vault-console",
+			Title:    "Vault Console",
+			Username: "dannyocean",
+			Password: "bellagio-pass-1",
+			URL:      "https://vault.crew.example.invalid",
+			Path:     []string{"Root", "Internet"},
+		}},
+	}
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			t.Fatalf("unexpected method %s", r.Method)
+		}
+		var encoded bytes.Buffer
+		if err := vault.SaveKDBXWithKey(&encoded, remoteModel, localKey); err != nil {
+			t.Fatalf("SaveKDBXWithKey() error = %v", err)
+		}
+		w.Header().Set("ETag", "\"v1\"")
+		_, _ = w.Write(encoded.Bytes())
+	}))
+	defer server.Close()
+
+	localModel.RemoteProfiles[0].BaseURL = server.URL
+
+	manager := &session.Manager{}
+	if err := manager.Create(localModel, localKey); err != nil {
+		t.Fatalf("manager.Create() error = %v", err)
+	}
+
+	u := newUIWithSession("desktop", manager)
+	u.masterPassword.SetText(localKey.Password)
+	u.vaultPath.SetText(localPath)
+	u.selectedVaultRemoteProfileID = "family-webdav"
+	u.selectedVaultRemoteCredentialEntryID = "remote-creds-1"
+
+	u.startOpenRemoteAction()
+
+	result := waitForBackgroundResult(t, u)
+	u.applyBackgroundResult(result)
+
+	if got := u.state.ErrorMessage; got != "" {
+		t.Fatalf("ErrorMessage after apply = %q, want empty", got)
+	}
+	if got := u.remoteBaseURL.Text(); got != server.URL {
+		t.Fatalf("remoteBaseURL = %q, want server URL from selected profile", got)
+	}
+	if got := u.remotePath.Text(); got != "files/family/keepass.kdbx" {
+		t.Fatalf("remotePath = %q, want selected profile path", got)
+	}
+}
+
+func TestUIStartOpenRemoteActionUsesImplicitSingleVaultBinding(t *testing.T) {
+	t.Parallel()
+
+	localKey := vault.MasterKey{Password: "correct horse battery staple"}
+	localPath := filepath.Join(t.TempDir(), "family.kdbx")
+	localModel := vault.Model{
+		Entries: []vault.Entry{{
+			ID:       "remote-creds-1",
+			Title:    "Bellagio WebDAV Sign-In",
+			Username: "linuscaldwell",
+			Password: "bellagio-pass-1",
+			Path:     []string{"Crew", "Internet"},
+		}},
+		RemoteProfiles: []vault.RemoteProfile{{
+			ID:      "family-webdav",
+			Name:    "Family Vault",
+			Backend: vault.RemoteBackendWebDAV,
+			BaseURL: "",
+			Path:    "files/family/keepass.kdbx",
+		}},
+	}
+
+	remoteModel := vault.Model{
+		Entries: []vault.Entry{{
+			ID:       "vault-console",
+			Title:    "Vault Console",
+			Username: "dannyocean",
+			Password: "bellagio-pass-1",
+			URL:      "https://vault.crew.example.invalid",
+			Path:     []string{"Root", "Internet"},
+		}},
+	}
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			t.Fatalf("unexpected method %s", r.Method)
+		}
+		var encoded bytes.Buffer
+		if err := vault.SaveKDBXWithKey(&encoded, remoteModel, localKey); err != nil {
+			t.Fatalf("SaveKDBXWithKey() error = %v", err)
+		}
+		w.Header().Set("ETag", "\"v1\"")
+		_, _ = w.Write(encoded.Bytes())
+	}))
+	defer server.Close()
+
+	localModel.RemoteProfiles[0].BaseURL = server.URL
+
+	manager := &session.Manager{}
+	if err := manager.Create(localModel, localKey); err != nil {
+		t.Fatalf("manager.Create() error = %v", err)
+	}
+
+	u := newUIWithSession("desktop", manager)
+	u.masterPassword.SetText(localKey.Password)
+	u.vaultPath.SetText(localPath)
+
+	u.startOpenRemoteAction()
+
+	result := waitForBackgroundResult(t, u)
+	u.applyBackgroundResult(result)
+
+	if got := u.state.ErrorMessage; got != "" {
+		t.Fatalf("ErrorMessage after apply = %q, want empty", got)
+	}
+	if got := u.remoteBaseURL.Text(); got != server.URL {
+		t.Fatalf("remoteBaseURL = %q, want server URL from implicit profile", got)
+	}
+	if got := u.remotePath.Text(); got != "files/family/keepass.kdbx" {
+		t.Fatalf("remotePath = %q, want implicit profile path", got)
+	}
+}
+
+func TestUIStartOpenRemoteActionBootstrapsFromLocalVaultBinding(t *testing.T) {
+	t.Parallel()
+
+	key := vault.MasterKey{Password: "correct horse battery staple"}
+	localPath := filepath.Join(t.TempDir(), "family.kdbx")
+
+	remoteModel := vault.Model{
+		Entries: []vault.Entry{{
+			ID:       "entry-1",
+			Title:    "Vault Console",
+			Username: "dannyocean",
+			Password: "remote-token",
+			Path:     []string{"Root", "Internet"},
+		}},
+	}
+	var remoteBytes bytes.Buffer
+	if err := vault.SaveKDBXWithKey(&remoteBytes, remoteModel, key); err != nil {
+		t.Fatalf("SaveKDBXWithKey(remote) error = %v", err)
+	}
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		username, password, ok := r.BasicAuth()
+		if !ok || username != "linuscaldwell" || password != "bellagio-pass-1" {
+			t.Fatalf("BasicAuth() = (%q, %q, %t), want (linuscaldwell, bellagio-pass-1, true)", username, password, ok)
+		}
+		if r.Method != http.MethodGet {
+			t.Fatalf("method = %s, want GET", r.Method)
+		}
+		w.Header().Set("ETag", "\"v1\"")
+		_, _ = w.Write(remoteBytes.Bytes())
+	}))
+	defer server.Close()
+
+	localModel := vault.Model{}
+	if _, err := appstate.ConfigureRemoteBinding(&localModel, appstate.RemoteBindingInput{
+		LocalVaultPath:    localPath,
+		RemoteProfileID:   "family-webdav",
+		RemoteProfileName: "family.kdbx · dav.example.invalid",
+		BaseURL:           server.URL,
+		RemotePath:        "files/family/keepass.kdbx",
+		CredentialEntryID: "remote-creds-1",
+		CredentialTitle:   "Bellagio WebDAV Sign-In · linuscaldwell",
+		Username:          "linuscaldwell",
+		Password:          "bellagio-pass-1",
+		CredentialPath:    []string{"Crew", "Internet"},
+		SyncMode:          appstate.SyncModeAutomaticOnOpenSave,
+	}); err != nil {
+		t.Fatalf("ConfigureRemoteBinding(localModel) error = %v", err)
+	}
+	writeKDBXMainTestFile(t, localPath, localModel, key)
+
+	manager := &session.Manager{}
+	u := newUIWithSession("desktop", manager)
+	u.masterPassword.SetText(key.Password)
+	u.applyRecentRemoteRecord(recentRemoteRecord{
+		BaseURL:           server.URL,
+		Path:              "files/family/keepass.kdbx",
+		LocalVaultPath:    localPath,
+		RemoteProfileID:   "family-webdav",
+		CredentialEntryID: "remote-creds-1",
+	})
+
+	u.startOpenRemoteAction()
+
+	if got := u.loadingMessage; got != "Open remote vault..." {
+		t.Fatalf("loadingMessage after start = %q, want %q", got, "Open remote vault...")
+	}
+
+	result := waitForBackgroundResult(t, u)
+	u.applyBackgroundResult(result)
+
+	if got := u.state.ErrorMessage; got != "" {
+		t.Fatalf("ErrorMessage after apply = %q, want empty", got)
+	}
+	if got := u.vaultPath.Text(); got != localPath {
+		t.Fatalf("vaultPath = %q, want %q", got, localPath)
+	}
+	current, err := u.state.Session.Current()
+	if err != nil {
+		t.Fatalf("Session.Current() error = %v", err)
+	}
+	if got := current.EntriesInPath([]string{"Root", "Internet"}); len(got) != 1 || got[0].Title != "Vault Console" {
+		t.Fatalf("EntriesInPath(Root/Internet) = %#v, want Vault Console", got)
+	}
+}
+
+func TestUIOpenVaultActionSelectsSoleSavedRemoteBinding(t *testing.T) {
+	t.Parallel()
+
+	key := vault.MasterKey{Password: "correct horse battery staple"}
+	path := filepath.Join(t.TempDir(), "family.kdbx")
+	model := vault.Model{
+		Entries: []vault.Entry{{
+			ID:       "remote-creds-1",
+			Title:    "Bellagio WebDAV Sign-In",
+			Username: "linuscaldwell",
+			Password: "bellagio-pass-1",
+			Path:     []string{"Crew", "Internet"},
+		}},
+		RemoteProfiles: []vault.RemoteProfile{{
+			ID:      "family-webdav",
+			Name:    "Family Vault",
+			Backend: vault.RemoteBackendWebDAV,
+			BaseURL: "https://dav.example.invalid/remote.php/dav",
+			Path:    "files/family/keepass.kdbx",
+		}},
+	}
+	writeKDBXMainTestFile(t, path, model, key)
+
+	u := newUIWithState("desktop", &session.Manager{}, statePaths{
+		DefaultSaveAsPath: filepath.Join(t.TempDir(), "default.kdbx"),
+		RecentVaultsPath:  filepath.Join(t.TempDir(), "recent-vaults.json"),
+		RecentRemotesPath: filepath.Join(t.TempDir(), "recent-remotes.json"),
+		UIPreferencesPath: filepath.Join(t.TempDir(), "ui-prefs.json"),
+	})
+	u.recentRemotes = []recentRemoteRecord{{
+		BaseURL:           "https://dav.example.invalid/remote.php/dav",
+		Path:              "files/family/keepass.kdbx",
+		LocalVaultPath:    path,
+		RemoteProfileID:   "family-webdav",
+		CredentialEntryID: "remote-creds-1",
+		SyncMode:          string(appstate.SyncModeManual),
+	}}
+	u.vaultPath.SetText(path)
+	u.masterPassword.SetText(key.Password)
+	u.selectedVaultRemoteProfileID = "stale-profile"
+	u.selectedVaultRemoteCredentialEntryID = "stale-credential"
+	u.remoteBaseURL.SetText("https://stale.example.invalid")
+	u.remotePath.SetText("stale/path.kdbx")
+
+	if err := u.openVaultAction(); err != nil {
+		t.Fatalf("openVaultAction() error = %v", err)
+	}
+
+	if got := u.selectedVaultRemoteProfileID; got != "family-webdav" {
+		t.Fatalf("selectedVaultRemoteProfileID = %q, want family-webdav", got)
+	}
+	if got := u.selectedVaultRemoteCredentialEntryID; got != "remote-creds-1" {
+		t.Fatalf("selectedVaultRemoteCredentialEntryID = %q, want remote-creds-1", got)
+	}
+	if got := u.remoteBaseURL.Text(); got != "https://dav.example.invalid/remote.php/dav" {
+		t.Fatalf("remoteBaseURL = %q, want resolved profile base URL", got)
+	}
+	if got := u.remotePath.Text(); got != "files/family/keepass.kdbx" {
+		t.Fatalf("remotePath = %q, want resolved profile path", got)
+	}
+	if got := u.selectedVaultRemoteSyncMode; got != appstate.SyncModeManual {
+		t.Fatalf("selectedVaultRemoteSyncMode = %q, want manual from matching recent-remote state", got)
+	}
+}
+
+func TestUIStartOpenVaultActionSelectsSoleSavedRemoteBinding(t *testing.T) {
+	t.Parallel()
+
+	key := vault.MasterKey{Password: "correct horse battery staple"}
+	path := filepath.Join(t.TempDir(), "family.kdbx")
+	model := vault.Model{
+		Entries: []vault.Entry{{
+			ID:       "remote-creds-1",
+			Title:    "Bellagio WebDAV Sign-In",
+			Username: "linuscaldwell",
+			Password: "bellagio-pass-1",
+			Path:     []string{"Crew", "Internet"},
+		}},
+		RemoteProfiles: []vault.RemoteProfile{{
+			ID:      "family-webdav",
+			Name:    "Family Vault",
+			Backend: vault.RemoteBackendWebDAV,
+			BaseURL: "https://dav.example.invalid/remote.php/dav",
+			Path:    "files/family/keepass.kdbx",
+		}},
+	}
+	writeKDBXMainTestFile(t, path, model, key)
+
+	u := newUIWithState("desktop", &session.Manager{}, statePaths{
+		DefaultSaveAsPath: filepath.Join(t.TempDir(), "default.kdbx"),
+		RecentVaultsPath:  filepath.Join(t.TempDir(), "recent-vaults.json"),
+		RecentRemotesPath: filepath.Join(t.TempDir(), "recent-remotes.json"),
+		UIPreferencesPath: filepath.Join(t.TempDir(), "ui-prefs.json"),
+	})
+	u.vaultPath.SetText(path)
+	u.masterPassword.SetText(key.Password)
+	u.selectedVaultRemoteProfileID = "stale-profile"
+	u.selectedVaultRemoteCredentialEntryID = "stale-credential"
+	u.remoteBaseURL.SetText("https://stale.example.invalid")
+	u.remotePath.SetText("stale/path.kdbx")
+
+	u.startOpenVaultAction()
+
+	result := waitForBackgroundResult(t, u)
+	u.applyBackgroundResult(result)
+
+	if got := u.state.ErrorMessage; got != "" {
+		t.Fatalf("ErrorMessage after apply = %q, want empty", got)
+	}
+	if got := u.selectedVaultRemoteProfileID; got != "family-webdav" {
+		t.Fatalf("selectedVaultRemoteProfileID = %q, want family-webdav", got)
+	}
+	if got := u.selectedVaultRemoteCredentialEntryID; got != "remote-creds-1" {
+		t.Fatalf("selectedVaultRemoteCredentialEntryID = %q, want remote-creds-1", got)
+	}
+	if got := u.remoteBaseURL.Text(); got != "https://dav.example.invalid/remote.php/dav" {
+		t.Fatalf("remoteBaseURL = %q, want resolved profile base URL", got)
+	}
+	if got := u.remotePath.Text(); got != "files/family/keepass.kdbx" {
+		t.Fatalf("remotePath = %q, want resolved profile path", got)
+	}
+}
+
+func TestUIOpenVaultActionAutomaticallySynchronizesFromRemoteBinding(t *testing.T) {
+	t.Parallel()
+
+	key := vault.MasterKey{Password: "correct horse battery staple"}
+	path := filepath.Join(t.TempDir(), "family.kdbx")
+	localModel := vault.Model{
+		Entries: []vault.Entry{{
+			ID:       "remote-creds-1",
+			Title:    "Bellagio WebDAV Sign-In",
+			Username: "linuscaldwell",
+			Password: "bellagio-pass-1",
+			Path:     []string{"Crew", "Internet"},
+		}},
+		RemoteProfiles: []vault.RemoteProfile{{
+			ID:      "family-webdav",
+			Name:    "Family Vault",
+			Backend: vault.RemoteBackendWebDAV,
+			BaseURL: "https://stale.example.invalid/remote.php/dav",
+			Path:    "files/family/keepass.kdbx",
+		}},
+	}
+	writeKDBXMainTestFile(t, path, localModel, key)
+
+	var remoteBytes bytes.Buffer
+	if err := vault.SaveKDBXWithKey(&remoteBytes, vault.Model{
+		Entries: []vault.Entry{{ID: "vault-console", Title: "Vault Console", Path: []string{"Root", "Internet"}}},
+	}, key); err != nil {
+		t.Fatalf("SaveKDBXWithKey(remote) error = %v", err)
+	}
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		username, password, ok := r.BasicAuth()
+		if !ok || username != "linuscaldwell" || password != "bellagio-pass-1" {
+			t.Fatalf("BasicAuth() = (%q, %q, %t), want (linuscaldwell, bellagio-pass-1, true)", username, password, ok)
+		}
+		if r.Method != http.MethodGet {
+			t.Fatalf("method = %s, want GET", r.Method)
+		}
+		w.Header().Set("ETag", "\"v1\"")
+		_, _ = w.Write(remoteBytes.Bytes())
+	}))
+	defer server.Close()
+	localModel.RemoteProfiles[0].BaseURL = server.URL
+	writeKDBXMainTestFile(t, path, localModel, key)
+
+	u := newUIWithState("desktop", &session.Manager{}, statePaths{
+		DefaultSaveAsPath: filepath.Join(t.TempDir(), "default.kdbx"),
+		RecentVaultsPath:  filepath.Join(t.TempDir(), "recent-vaults.json"),
+		RecentRemotesPath: filepath.Join(t.TempDir(), "recent-remotes.json"),
+		UIPreferencesPath: filepath.Join(t.TempDir(), "ui-prefs.json"),
+	})
+	u.recentRemotes = []recentRemoteRecord{{
+		BaseURL:           server.URL,
+		Path:              "files/family/keepass.kdbx",
+		LocalVaultPath:    path,
+		RemoteProfileID:   "family-webdav",
+		CredentialEntryID: "remote-creds-1",
+		SyncMode:          string(appstate.SyncModeAutomaticOnOpenSave),
+	}}
+	u.vaultPath.SetText(path)
+	u.masterPassword.SetText(key.Password)
+
+	if err := u.openVaultAction(); err != nil {
+		t.Fatalf("openVaultAction() error = %v", err)
+	}
+
+	current, err := u.state.Session.Current()
+	if err != nil {
+		t.Fatalf("Session.Current() error = %v", err)
+	}
+	if _, err := current.EntryByID("vault-console"); err != nil {
+		t.Fatalf("EntryByID(vault-console) error = %v, want remote entry merged on open", err)
+	}
+	if got := u.remoteBaseURL.Text(); got != server.URL {
+		t.Fatalf("remoteBaseURL = %q, want %q", got, server.URL)
+	}
+}
+
+func TestUIOpenVaultActionKeepsLocalVaultOpenWhenAutoSyncFails(t *testing.T) {
+	t.Parallel()
+
+	key := vault.MasterKey{Password: "correct horse battery staple"}
+	path := filepath.Join(t.TempDir(), "family.kdbx")
+	localModel := vault.Model{
+		Entries: []vault.Entry{
+			{ID: "entry-1", Title: "Local Cache", Path: []string{"Root", "Internet"}},
+			{ID: "remote-creds-1", Title: "Bellagio WebDAV Sign-In", Username: "linuscaldwell", Password: "bellagio-pass-1", Path: []string{"Crew", "Internet"}},
+		},
+		RemoteProfiles: []vault.RemoteProfile{{
+			ID:      "family-webdav",
+			Name:    "Family Vault",
+			Backend: vault.RemoteBackendWebDAV,
+			BaseURL: "https://unreachable.example.invalid/remote.php/dav",
+			Path:    "files/family/keepass.kdbx",
+		}},
+	}
+	writeKDBXMainTestFile(t, path, localModel, key)
+
+	u := newUIWithState("desktop", &session.Manager{}, statePaths{
+		DefaultSaveAsPath: filepath.Join(t.TempDir(), "default.kdbx"),
+		RecentVaultsPath:  filepath.Join(t.TempDir(), "recent-vaults.json"),
+		RecentRemotesPath: filepath.Join(t.TempDir(), "recent-remotes.json"),
+		UIPreferencesPath: filepath.Join(t.TempDir(), "ui-prefs.json"),
+	})
+	u.recentRemotes = []recentRemoteRecord{{
+		BaseURL:           "https://unreachable.example.invalid/remote.php/dav",
+		Path:              "files/family/keepass.kdbx",
+		LocalVaultPath:    path,
+		RemoteProfileID:   "family-webdav",
+		CredentialEntryID: "remote-creds-1",
+		SyncMode:          string(appstate.SyncModeAutomaticOnOpenSave),
+	}}
+	u.vaultPath.SetText(path)
+	u.masterPassword.SetText(key.Password)
+
+	if err := u.openVaultAction(); err != nil {
+		t.Fatalf("openVaultAction() error = %v, want local open to succeed even if auto-sync fails", err)
+	}
+
+	current, err := u.state.Session.Current()
+	if err != nil {
+		t.Fatalf("Session.Current() error = %v", err)
+	}
+	if _, err := current.EntryByID("entry-1"); err != nil {
+		t.Fatalf("EntryByID(entry-1) error = %v, want local vault opened", err)
+	}
+	if got := u.state.StatusMessage; !strings.Contains(got, "Remote sync on open failed:") {
+		t.Fatalf("StatusMessage = %q, want nonfatal remote sync failure notice", got)
+	}
+	if got := u.state.ErrorMessage; got != "" {
+		t.Fatalf("ErrorMessage = %q, want empty for nonfatal remote sync failure", got)
+	}
+}
+
+func TestUISaveActionAutomaticallySynchronizesToRemoteBinding(t *testing.T) {
+	t.Parallel()
+
+	key := vault.MasterKey{Password: "correct horse battery staple"}
+	path := filepath.Join(t.TempDir(), "family.kdbx")
+	localModel := vault.Model{
+		Entries: []vault.Entry{{
+			ID:       "remote-creds-1",
+			Title:    "Bellagio WebDAV Sign-In",
+			Username: "linuscaldwell",
+			Password: "bellagio-pass-1",
+			Path:     []string{"Crew", "Internet"},
+		}},
+		RemoteProfiles: []vault.RemoteProfile{{
+			ID:      "family-webdav",
+			Name:    "Family Vault",
+			Backend: vault.RemoteBackendWebDAV,
+			BaseURL: "https://stale.example.invalid/remote.php/dav",
+			Path:    "files/family/keepass.kdbx",
+		}},
+	}
+	writeKDBXMainTestFile(t, path, localModel, key)
+
+	var (
+		savedRemote []byte
+		putCount    int
+	)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		username, password, ok := r.BasicAuth()
+		if !ok || username != "linuscaldwell" || password != "bellagio-pass-1" {
+			t.Fatalf("BasicAuth() = (%q, %q, %t), want (linuscaldwell, bellagio-pass-1, true)", username, password, ok)
+		}
+		switch r.Method {
+		case http.MethodGet:
+			w.Header().Set("ETag", "\"v1\"")
+			var encoded bytes.Buffer
+			if err := vault.SaveKDBXWithKey(&encoded, vault.Model{}, key); err != nil {
+				t.Fatalf("SaveKDBXWithKey(remote) error = %v", err)
+			}
+			_, _ = w.Write(encoded.Bytes())
+		case http.MethodPut:
+			putCount++
+			var err error
+			savedRemote, err = io.ReadAll(r.Body)
+			if err != nil {
+				t.Fatalf("ReadAll(PUT body) error = %v", err)
+			}
+			w.Header().Set("ETag", "\"v2\"")
+			w.WriteHeader(http.StatusCreated)
+		default:
+			t.Fatalf("unexpected method %s", r.Method)
+		}
+	}))
+	defer server.Close()
+	localModel.RemoteProfiles[0].BaseURL = server.URL
+	writeKDBXMainTestFile(t, path, localModel, key)
+
+	u := newUIWithState("desktop", &session.Manager{}, statePaths{
+		DefaultSaveAsPath: filepath.Join(t.TempDir(), "default.kdbx"),
+		RecentVaultsPath:  filepath.Join(t.TempDir(), "recent-vaults.json"),
+		RecentRemotesPath: filepath.Join(t.TempDir(), "recent-remotes.json"),
+		UIPreferencesPath: filepath.Join(t.TempDir(), "ui-prefs.json"),
+	})
+	u.recentRemotes = []recentRemoteRecord{{
+		BaseURL:           server.URL,
+		Path:              "files/family/keepass.kdbx",
+		LocalVaultPath:    path,
+		RemoteProfileID:   "family-webdav",
+		CredentialEntryID: "remote-creds-1",
+		SyncMode:          string(appstate.SyncModeAutomaticOnOpenSave),
+	}}
+	u.vaultPath.SetText(path)
+	u.masterPassword.SetText(key.Password)
+	if err := u.openVaultAction(); err != nil {
+		t.Fatalf("openVaultAction() error = %v", err)
+	}
+	if err := u.state.UpsertEntry(vault.Entry{ID: "entry-1", Title: "Vault Console", Path: []string{"Root", "Internet"}}); err != nil {
+		t.Fatalf("UpsertEntry() error = %v", err)
+	}
+
+	if err := u.saveAction(); err != nil {
+		t.Fatalf("saveAction() error = %v", err)
+	}
+
+	if putCount == 0 {
+		t.Fatal("remote PUT count = 0, want automatic remote synchronize on save")
+	}
+	loaded, err := vault.LoadKDBXWithKey(bytes.NewReader(savedRemote), key)
+	if err != nil {
+		t.Fatalf("LoadKDBXWithKey(savedRemote) error = %v", err)
+	}
+	if _, err := loaded.EntryByID("entry-1"); err != nil {
+		t.Fatalf("EntryByID(entry-1) error = %v, want saved entry on remote", err)
+	}
+}
+
+func TestPickExistingFileOutputExtractsPathFromPortalNoise(t *testing.T) {
+	t.Parallel()
+
+	output := strings.Join([]string{
+		"(zenity:1): Gdk-DEBUG: Ignoring portal setting",
+		"/home/tester/vaults/family.kdbx",
+		"",
+	}, "\n")
+
+	got, err := parsePickedFilePath([]byte(output))
+	if err != nil {
+		t.Fatalf("parsePickedFilePath() error = %v", err)
+	}
+	if got != "/home/tester/vaults/family.kdbx" {
+		t.Fatalf("parsePickedFilePath() = %q, want /home/tester/vaults/family.kdbx", got)
+	}
+}
+
 func TestUIRemoteSaveConflictShowsVisibleErrorAndKeepsDirtyState(t *testing.T) {
 	t.Parallel()
 
@@ -1668,7 +2546,7 @@ func TestUIRemoteSaveConflictShowsVisibleErrorAndKeepsDirtyState(t *testing.T) {
 				ID:       "vault-console",
 				Title:    "Vault Console",
 				Username: "dannyocean",
-				Password: "token-1",
+				Password: "bellagio-pass-1",
 				URL:      "https://vault.crew.example.invalid",
 				Path:     []string{"Root", "Internet"},
 			},
@@ -1694,10 +2572,17 @@ func TestUIRemoteSaveConflictShowsVisibleErrorAndKeepsDirtyState(t *testing.T) {
 	}))
 	defer server.Close()
 
-	u := newUIWithSession("desktop", &session.Manager{})
+	u := newUIWithSession("desktop", &session.Manager{}, statePaths{
+		DefaultSaveAsPath: filepath.Join(t.TempDir(), "vault.kdbx"),
+		RecentVaultsPath:  filepath.Join(t.TempDir(), "recent-vaults.json"),
+		RecentRemotesPath: filepath.Join(t.TempDir(), "recent-remotes.json"),
+		UIPreferencesPath: filepath.Join(t.TempDir(), "ui-prefs.json"),
+	})
 	u.masterPassword.SetText("correct horse battery staple")
 	u.remoteBaseURL.SetText(server.URL)
 	u.remotePath.SetText("vaults/main.kdbx")
+	u.selectedVaultRemoteProfileID = ""
+	u.selectedVaultRemoteCredentialEntryID = ""
 
 	if err := u.openRemoteAction(); err != nil {
 		t.Fatalf("openRemoteAction() error = %v", err)
@@ -1706,7 +2591,7 @@ func TestUIRemoteSaveConflictShowsVisibleErrorAndKeepsDirtyState(t *testing.T) {
 		ID:       "vault-console",
 		Title:    "Vault Console",
 		Username: "dannyocean",
-		Password: "token-2",
+		Password: "bellagio-pass-2",
 		URL:      "https://vault.crew.example.invalid",
 		Path:     []string{"Root", "Internet"},
 	}); err != nil {
@@ -2077,7 +2962,7 @@ func TestUIGroupManagementAndPathNavigationAreControllerDriven(t *testing.T) {
 	u := newUIWithModel("desktop", vault.Model{
 		Entries: []vault.Entry{
 			{ID: "entry-1", Title: "Vault Console", Path: []string{"Root", "Internet"}},
-			{ID: "entry-2", Title: "Home Assistant", Path: []string{"Root", "Home Assistant"}},
+			{ID: "entry-2", Title: "Security Office", Path: []string{"Root", "Security Office"}},
 		},
 	})
 	u.showEntriesSection()
@@ -2088,8 +2973,8 @@ func TestUIGroupManagementAndPathNavigationAreControllerDriven(t *testing.T) {
 	if err := u.createGroupAction(); err != nil {
 		t.Fatalf("createGroupAction() error = %v", err)
 	}
-	if got := u.childGroups(); !slices.Equal(got, []string{"Finance", "Home Assistant", "Internet"}) {
-		t.Fatalf("childGroups() after create = %v, want [Finance Home Assistant Internet]", got)
+	if got := u.childGroups(); !slices.Equal(got, []string{"Finance", "Internet", "Security Office"}) {
+		t.Fatalf("childGroups() after create = %v, want [Finance Internet Security Office]", got)
 	}
 
 	u.state.EnterGroup("Finance")
@@ -2104,8 +2989,8 @@ func TestUIGroupManagementAndPathNavigationAreControllerDriven(t *testing.T) {
 
 	u.state.NavigateToPath([]string{"Root"})
 	u.filter()
-	if got := u.childGroups(); !slices.Equal(got, []string{"Budget", "Home Assistant", "Internet"}) {
-		t.Fatalf("childGroups() after rename = %v, want [Budget Home Assistant Internet]", got)
+	if got := u.childGroups(); !slices.Equal(got, []string{"Budget", "Internet", "Security Office"}) {
+		t.Fatalf("childGroups() after rename = %v, want [Budget Internet Security Office]", got)
 	}
 
 	u.state.NavigateToPath([]string{"Root", "Budget"})
@@ -2117,8 +3002,8 @@ func TestUIGroupManagementAndPathNavigationAreControllerDriven(t *testing.T) {
 	if !slices.Equal(u.state.CurrentPath, []string{"Root"}) {
 		t.Fatalf("state.CurrentPath after delete = %v, want [Root]", u.state.CurrentPath)
 	}
-	if got := u.childGroups(); !slices.Equal(got, []string{"Home Assistant", "Internet"}) {
-		t.Fatalf("childGroups() after delete = %v, want [Home Assistant Internet]", got)
+	if got := u.childGroups(); !slices.Equal(got, []string{"Internet", "Security Office"}) {
+		t.Fatalf("childGroups() after delete = %v, want [Internet Security Office]", got)
 	}
 }
 
@@ -2182,7 +3067,7 @@ func TestUIParentGroupDoesNotShowDescendantEntries(t *testing.T) {
 			{ID: "joe-note", Title: "Crew Note", Path: []string{"Crew"}},
 			{ID: "bellagio", Title: "Bellagio", Path: []string{"Crew", "Internet"}},
 			{ID: "vault-console", Title: "Vault Console", Path: []string{"Crew", "Internet"}},
-			{ID: "surveillance-console", Title: "Surveillance Console", Path: []string{"Crew", "Home Assistant"}},
+			{ID: "surveillance-console", Title: "Surveillance Console", Path: []string{"Crew", "Security Office"}},
 		},
 	})
 	u.showEntriesSection()
@@ -2251,17 +3136,17 @@ func TestUISavingEntryWithDifferentPathMovesItBetweenGroups(t *testing.T) {
 				ID:       "vault-console",
 				Title:    "Vault Console",
 				Username: "dannyocean",
-				Password: "token-1",
+				Password: "bellagio-pass-1",
 				URL:      "https://vault.crew.example.invalid",
 				Path:     []string{"Root", "Internet"},
 			},
 			{
 				ID:       "ha",
-				Title:    "Home Assistant",
+				Title:    "Security Office",
 				Username: "rustyryan",
-				Password: "token-2",
+				Password: "bellagio-pass-2",
 				URL:      "https://ha.example.test",
-				Path:     []string{"Root", "Home Assistant"},
+				Path:     []string{"Root", "Security Office"},
 			},
 		},
 	})
@@ -2270,7 +3155,7 @@ func TestUISavingEntryWithDifferentPathMovesItBetweenGroups(t *testing.T) {
 	u.filter()
 	u.state.SelectedEntryID = "vault-console"
 	u.loadSelectedEntryIntoEditor()
-	u.entryPath.SetText("Root / Home Assistant")
+	u.entryPath.SetText("Root / Security Office")
 
 	if err := u.saveEntryAction(); err != nil {
 		t.Fatalf("saveEntryAction() error = %v", err)
@@ -2282,10 +3167,10 @@ func TestUISavingEntryWithDifferentPathMovesItBetweenGroups(t *testing.T) {
 		t.Fatalf("filteredTitles() in source group = %v, want empty after move", got)
 	}
 
-	u.state.NavigateToPath([]string{"Root", "Home Assistant"})
+	u.state.NavigateToPath([]string{"Root", "Security Office"})
 	u.filter()
-	if got := u.filteredTitles(); !slices.Equal(got, []string{"Home Assistant", "Vault Console"}) {
-		t.Fatalf("filteredTitles() in destination group = %v, want [Vault Console Home Assistant]", got)
+	if got := u.filteredTitles(); !slices.Equal(got, []string{"Security Office", "Vault Console"}) {
+		t.Fatalf("filteredTitles() in destination group = %v, want [Vault Console Security Office]", got)
 	}
 }
 
@@ -2298,7 +3183,7 @@ func TestUISavesDuplicatesDeletesAndRestoresEntriesFromTheEditor(t *testing.T) {
 				ID:       "vault-console",
 				Title:    "Vault Console",
 				Username: "dannyocean",
-				Password: "token-1",
+				Password: "bellagio-pass-1",
 				URL:      "https://vault.crew.example.invalid",
 				Path:     []string{"Root", "Internet"},
 			},
@@ -2309,14 +3194,14 @@ func TestUISavesDuplicatesDeletesAndRestoresEntriesFromTheEditor(t *testing.T) {
 	u.filter()
 	u.state.SelectedEntryID = "vault-console"
 	u.loadSelectedEntryIntoEditor()
-	u.entryPassword.SetText("token-2")
+	u.entryPassword.SetText("bellagio-pass-2")
 
 	if err := u.saveEntryAction(); err != nil {
 		t.Fatalf("saveEntryAction() error = %v", err)
 	}
 	u.filter()
-	if entry, ok := u.selectedEntry(); !ok || entry.Password != "token-2" {
-		t.Fatalf("selectedEntry() = %#v, want updated password token-2", entry)
+	if entry, ok := u.selectedEntry(); !ok || entry.Password != "bellagio-pass-2" {
+		t.Fatalf("selectedEntry() = %#v, want updated password bellagio-pass-2", entry)
 	}
 
 	if err := u.duplicateSelectedEntryAction(); err != nil {
@@ -2358,7 +3243,7 @@ func TestUICreatesEntryWithAllSupportedEditorFields(t *testing.T) {
 	u.entryID.SetText("bellagio")
 	u.entryTitle.SetText("Bellagio")
 	u.entryUsername.SetText("rustyryan")
-	u.entryPassword.SetText("token-1")
+	u.entryPassword.SetText("bellagio-pass-1")
 	u.entryURL.SetText("https://bellagio.example.invalid")
 	u.entryNotes.SetText("Registrar account")
 	u.entryTags.SetText("dns, registrar")
@@ -2381,7 +3266,7 @@ func TestUICreatesEntryWithAllSupportedEditorFields(t *testing.T) {
 	if !ok {
 		t.Fatal("selectedEntry() ok = false, want created entry")
 	}
-	if item.Title != "Bellagio" || item.Username != "rustyryan" || item.Password != "token-1" || item.URL != "https://bellagio.example.invalid" {
+	if item.Title != "Bellagio" || item.Username != "rustyryan" || item.Password != "bellagio-pass-1" || item.URL != "https://bellagio.example.invalid" {
 		t.Fatalf("selectedEntry() = %#v, want created Bellagio credentials", item)
 	}
 	if item.Notes != "Registrar account" {
@@ -2439,7 +3324,7 @@ func TestUIEditingEntryPathMovesEntryBetweenGroups(t *testing.T) {
 				ID:       "vault-console",
 				Title:    "Vault Console",
 				Username: "dannyocean",
-				Password: "token-1",
+				Password: "bellagio-pass-1",
 				URL:      "https://vault.crew.example.invalid",
 				Path:     []string{"Root", "Internet"},
 			},
@@ -2522,7 +3407,7 @@ func TestUITemplateAndAttachmentActionsWorkThroughEditor(t *testing.T) {
 	u.entryID.SetText("entry-1")
 	u.entryTitle.SetText("Bellagio")
 	u.entryUsername.SetText("rustyryan")
-	u.entryPassword.SetText("token-1")
+	u.entryPassword.SetText("bellagio-pass-1")
 	u.entryURL.SetText("https://bellagio.example.invalid")
 	u.entryPath.SetText("Root / Internet")
 	if err := u.instantiateSelectedTemplateAction(); err != nil {
@@ -2658,7 +3543,7 @@ func TestUITemplatesCanBeBrowsedCreatedEditedDeletedAndInstantiated(t *testing.T
 	u.entryID.SetText("entry-1")
 	u.entryTitle.SetText("Bellagio")
 	u.entryUsername.SetText("rustyryan")
-	u.entryPassword.SetText("token-1")
+	u.entryPassword.SetText("bellagio-pass-1")
 	u.entryURL.SetText("https://bellagio.example.invalid")
 	u.entryPath.SetText("Root / Internet")
 	if err := u.instantiateSelectedTemplateAction(); err != nil {
@@ -2786,7 +3671,7 @@ func TestUIRestoresSelectedEntryHistoryVersion(t *testing.T) {
 				ID:       "vault-console",
 				Title:    "Vault Console",
 				Username: "dannyocean",
-				Password: "token-2",
+				Password: "bellagio-pass-2",
 				URL:      "https://vault.crew.example.invalid",
 				Path:     []string{"Root", "Internet"},
 				History: []vault.Entry{
@@ -2794,7 +3679,7 @@ func TestUIRestoresSelectedEntryHistoryVersion(t *testing.T) {
 						ID:       "vault-console-h1",
 						Title:    "Vault Console",
 						Username: "dannyocean",
-						Password: "token-1",
+						Password: "bellagio-pass-1",
 						URL:      "https://vault.crew.example.invalid",
 						Path:     []string{"Root", "Internet"},
 					},
@@ -2813,8 +3698,8 @@ func TestUIRestoresSelectedEntryHistoryVersion(t *testing.T) {
 		t.Fatalf("restoreSelectedHistoryAction() error = %v", err)
 	}
 	u.filter()
-	if entry, ok := u.selectedEntry(); !ok || entry.Password != "token-1" {
-		t.Fatalf("selectedEntry() = %#v, want restored password token-1", entry)
+	if entry, ok := u.selectedEntry(); !ok || entry.Password != "bellagio-pass-1" {
+		t.Fatalf("selectedEntry() = %#v, want restored password bellagio-pass-1", entry)
 	}
 }
 
@@ -2827,7 +3712,7 @@ func TestUISelectingEntryHistoryVersionTracksSelectedVersion(t *testing.T) {
 				ID:       "vault-console",
 				Title:    "Vault Console",
 				Username: "dannyocean",
-				Password: "token-2",
+				Password: "bellagio-pass-2",
 				URL:      "https://vault.crew.example.invalid",
 				Path:     []string{"Root", "Internet"},
 				History: []vault.Entry{
@@ -2835,7 +3720,7 @@ func TestUISelectingEntryHistoryVersionTracksSelectedVersion(t *testing.T) {
 						ID:       "vault-console-h1",
 						Title:    "Vault Console",
 						Username: "dannyocean",
-						Password: "token-1",
+						Password: "bellagio-pass-1",
 						URL:      "https://vault.crew.example.invalid",
 						Path:     []string{"Root", "Internet"},
 						Notes:    "previous token",
@@ -2844,7 +3729,7 @@ func TestUISelectingEntryHistoryVersionTracksSelectedVersion(t *testing.T) {
 						ID:       "vault-console-h0",
 						Title:    "Vault Console",
 						Username: "dannyocean",
-						Password: "token-0",
+						Password: "bellagio-pass-0",
 						URL:      "https://vault.crew.example.invalid",
 						Path:     []string{"Root", "Internet"},
 						Notes:    "oldest token",
@@ -2875,8 +3760,8 @@ func TestUISelectingEntryHistoryVersionTracksSelectedVersion(t *testing.T) {
 	if !ok {
 		t.Fatal("selectedHistoryEntry() ok = false, want true")
 	}
-	if selected.Password != "token-0" {
-		t.Fatalf("selectedHistoryEntry().Password = %q, want %q", selected.Password, "token-0")
+	if selected.Password != "bellagio-pass-0" {
+		t.Fatalf("selectedHistoryEntry().Password = %q, want %q", selected.Password, "bellagio-pass-0")
 	}
 }
 func TestUIKeyboardShortcutActionsDispatchExpectedCommands(t *testing.T) {
@@ -2888,7 +3773,7 @@ func TestUIKeyboardShortcutActionsDispatchExpectedCommands(t *testing.T) {
 				ID:       "vault-console",
 				Title:    "Vault Console",
 				Username: "dannyocean",
-				Password: "token-1",
+				Password: "bellagio-pass-1",
 				URL:      "https://vault.crew.example.invalid",
 				Path:     []string{"Root", "Internet"},
 			},
@@ -3011,7 +3896,7 @@ func TestUIKeyboardShortcutsMoveFocusForSearchAndNewEntry(t *testing.T) {
 				ID:       "vault-console",
 				Title:    "Vault Console",
 				Username: "dannyocean",
-				Password: "token-1",
+				Password: "bellagio-pass-1",
 				URL:      "https://vault.crew.example.invalid",
 				Path:     []string{"Root", "Internet"},
 			},
@@ -3106,7 +3991,7 @@ func TestUIActionErrorsAndStatusMessagesAreCapturedForDisplay(t *testing.T) {
 
 	u = newUIWithModel("desktop", vault.Model{
 		Entries: []vault.Entry{
-			{ID: "vault-console", Title: "Vault Console", Username: "dannyocean", Password: "token-1", URL: "https://vault.crew.example.invalid", Path: []string{"Root", "Internet"}},
+			{ID: "vault-console", Title: "Vault Console", Username: "dannyocean", Password: "bellagio-pass-1", URL: "https://vault.crew.example.invalid", Path: []string{"Root", "Internet"}},
 		},
 	})
 	u.clipboardWriter = &memoryClipboardWriter{}
@@ -3185,7 +4070,7 @@ func TestUIGeneratedPasswordDraftStateClearsOnReloadAndSave(t *testing.T) {
 				ID:       "vault-console",
 				Title:    "Vault Console",
 				Username: "dannyocean",
-				Password: "token-1",
+				Password: "bellagio-pass-1",
 				Path:     []string{"Root", "Internet"},
 			},
 		},
@@ -3636,7 +4521,7 @@ func TestUIShowEntriesSectionRestoresHiddenRootAfterLeavingEntries(t *testing.T)
 	u := newUIWithModel("desktop", vault.Model{
 		Entries: []vault.Entry{
 			{ID: "1", Title: "Vault Console", Path: []string{"keepass", "Crew", "Internet"}},
-			{ID: "2", Title: "Home Assistant", Path: []string{"keepass", "Crew", "Home"}},
+			{ID: "2", Title: "Security Office", Path: []string{"keepass", "Crew", "Safe House"}},
 		},
 	})
 
@@ -3772,8 +4657,8 @@ func TestUIRecentVaultsPersistLastOpenedGroupPerVault(t *testing.T) {
 	first.currentPath = []string{"Root", "Internet"}
 	first.syncedPath = []string{"Root", "Internet"}
 	first.noteRecentVault("/tmp/one.kdbx")
-	first.currentPath = []string{"Root", "Home Assistant"}
-	first.syncedPath = []string{"Root", "Home Assistant"}
+	first.currentPath = []string{"Root", "Security Office"}
+	first.syncedPath = []string{"Root", "Security Office"}
 	first.noteRecentVault("/tmp/two.kdbx")
 	first.currentPath = []string{"Root", "Finance"}
 	first.syncedPath = []string{"Root", "Finance"}
@@ -3790,8 +4675,8 @@ func TestUIRecentVaultsPersistLastOpenedGroupPerVault(t *testing.T) {
 	if got := second.recentVaultGroup("/tmp/one.kdbx"); !slices.Equal(got, []string{"Root", "Finance"}) {
 		t.Fatalf("recentVaultGroup(one) = %v, want [Root Finance]", got)
 	}
-	if got := second.recentVaultGroup("/tmp/two.kdbx"); !slices.Equal(got, []string{"Root", "Home Assistant"}) {
-		t.Fatalf("recentVaultGroup(two) = %v, want [Root Home Assistant]", got)
+	if got := second.recentVaultGroup("/tmp/two.kdbx"); !slices.Equal(got, []string{"Root", "Security Office"}) {
+		t.Fatalf("recentVaultGroup(two) = %v, want [Root Security Office]", got)
 	}
 }
 
@@ -3812,7 +4697,7 @@ func TestUIOpenVaultRestoresLastOpenedGroupForThatVault(t *testing.T) {
 		ID:       "entry-1",
 		Title:    "Vault Console",
 		Username: "dannyocean",
-		Password: "token-1",
+		Password: "bellagio-pass-1",
 		URL:      "https://vault.crew.example.invalid",
 		Path:     []string{"Root", "Internet"},
 	}); err != nil {
@@ -3853,11 +4738,11 @@ func TestUIRecentRemoteConnectionsPersistAndReload(t *testing.T) {
 	first.recentRemotesPath = configPath
 	first.recentRemotes = nil
 	first.currentPath = []string{"Root", "Internet"}
-	first.noteRecentRemote("https://dav.example.com", "vaults/home.kdbx", "alice", "secret-1", true)
-	first.currentPath = []string{"Root", "Home"}
-	first.noteRecentRemote("https://dav.example.com", "vaults/team.kdbx", "bob", "secret-2", false)
+	first.noteRecentRemote("https://dav.example.com", "vaults/home.kdbx")
+	first.currentPath = []string{"Root", "Safe House"}
+	first.noteRecentRemote("https://dav.example.com", "vaults/team.kdbx")
 	first.currentPath = []string{"Root", "Finance"}
-	first.noteRecentRemote("https://dav.example.com", "vaults/home.kdbx", "alice", "secret-3", true)
+	first.noteRecentRemote("https://dav.example.com", "vaults/home.kdbx")
 
 	second := newUIWithSession("desktop", &session.Manager{})
 	second.recentRemotesPath = configPath
@@ -3867,17 +4752,164 @@ func TestUIRecentRemoteConnectionsPersistAndReload(t *testing.T) {
 	if got := len(second.recentRemotes); got != 2 {
 		t.Fatalf("len(recentRemotes) = %d, want 2", got)
 	}
-	if got := second.recentRemotes[0]; got.BaseURL != "https://dav.example.com" || got.Path != "vaults/home.kdbx" || got.Username != "alice" || got.Password != "secret-3" {
-		t.Fatalf("recentRemotes[0] = %#v, want updated remembered credentials", got)
+	if got := second.recentRemotes[0]; got.BaseURL != "https://dav.example.com" || got.Path != "vaults/home.kdbx" {
+		t.Fatalf("recentRemotes[0] = %#v, want updated location-only record", got)
 	}
 	if got := second.recentRemotes[0].LastGroup; !slices.Equal(got, []string{"Root", "Finance"}) {
 		t.Fatalf("recentRemotes[0].LastGroup = %v, want [Root Finance]", got)
 	}
-	if got := second.recentRemotes[1]; got.Username != "" || got.Password != "" {
-		t.Fatalf("recentRemotes[1] = %#v, want credentials omitted when remember disabled", got)
+	if got := second.recentRemotes[1].LastGroup; !slices.Equal(got, []string{"Root", "Safe House"}) {
+		t.Fatalf("recentRemotes[1].LastGroup = %v, want [Root Safe House]", got)
 	}
-	if got := second.recentRemotes[1].LastGroup; !slices.Equal(got, []string{"Root", "Home"}) {
-		t.Fatalf("recentRemotes[1].LastGroup = %v, want [Root Home]", got)
+}
+
+func TestUIRecentRemoteConnectionsPersistVaultBindingMetadata(t *testing.T) {
+	t.Parallel()
+
+	configPath := filepath.Join(t.TempDir(), "recent-remotes.json")
+
+	first := newUIWithSession("desktop", &session.Manager{})
+	first.recentRemotesPath = configPath
+	first.recentRemotes = nil
+	first.currentPath = []string{"Root", "Internet"}
+	first.vaultPath.SetText("/vaults/family.kdbx")
+	first.selectedVaultRemoteProfileID = "remote-profile-1"
+	first.selectedVaultRemoteCredentialEntryID = "remote-creds-1"
+	first.selectedVaultRemoteSyncMode = appstate.SyncModeAutomaticOnOpenSave
+	first.noteRecentRemote("https://dav.example.com", "vaults/home.kdbx")
+
+	second := newUIWithSession("desktop", &session.Manager{})
+	second.recentRemotesPath = configPath
+	second.recentRemotes = nil
+	second.loadRecentRemotes()
+
+	if got := len(second.recentRemotes); got != 1 {
+		t.Fatalf("len(recentRemotes) = %d, want 1", got)
+	}
+	record := second.recentRemotes[0]
+	if record.LocalVaultPath != "/vaults/family.kdbx" {
+		t.Fatalf("recentRemotes[0].LocalVaultPath = %q, want /vaults/family.kdbx", record.LocalVaultPath)
+	}
+	if record.RemoteProfileID != "remote-profile-1" {
+		t.Fatalf("recentRemotes[0].RemoteProfileID = %q, want remote-profile-1", record.RemoteProfileID)
+	}
+	if record.CredentialEntryID != "remote-creds-1" {
+		t.Fatalf("recentRemotes[0].CredentialEntryID = %q, want remote-creds-1", record.CredentialEntryID)
+	}
+	if record.SyncMode != string(appstate.SyncModeAutomaticOnOpenSave) {
+		t.Fatalf("recentRemotes[0].SyncMode = %q, want automatic_on_open_save", record.SyncMode)
+	}
+}
+
+func TestUILoadRecentRemotesIgnoresLegacySavedCredentials(t *testing.T) {
+	t.Parallel()
+
+	configPath := filepath.Join(t.TempDir(), "recent-remotes.json")
+	content := `[
+  {
+    "baseUrl": "https://dav.example.com",
+    "path": "vaults/home.kdbx",
+    "username": "debbieocean",
+    "password": "secret-1",
+    "lastGroup": ["Root", "Internet"]
+  }
+]`
+	if err := os.WriteFile(configPath, []byte(content), 0o600); err != nil {
+		t.Fatalf("WriteFile(recent-remotes.json) error = %v", err)
+	}
+
+	u := newUIWithSession("desktop", &session.Manager{})
+	u.recentRemotesPath = configPath
+	u.recentRemotes = nil
+	u.loadRecentRemotes()
+
+	if got := len(u.recentRemotes); got != 1 {
+		t.Fatalf("len(recentRemotes) = %d, want 1", got)
+	}
+	if got := u.recentRemotes[0]; got.BaseURL != "https://dav.example.com" || got.Path != "vaults/home.kdbx" {
+		t.Fatalf("recentRemotes[0] = %#v, want location-only record", got)
+	}
+	if !u.recentRemotes[0].NeedsMigration {
+		t.Fatal("recentRemotes[0].NeedsMigration = false, want true for legacy saved credentials")
+	}
+	if got := u.recentRemotes[0].Username; got != "" {
+		t.Fatalf("recentRemotes[0].Username = %q, want empty after migration strip", got)
+	}
+	if got := u.recentRemotes[0].Password; got != "" {
+		t.Fatalf("recentRemotes[0].Password = %q, want empty after migration strip", got)
+	}
+}
+
+func TestUINewUIShowsMigrationStatusForLegacyRecentRemoteCredentials(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	recentRemotesPath := filepath.Join(dir, "recent-remotes.json")
+	content := `[
+  {
+    "baseUrl": "https://dav.example.com",
+    "path": "vaults/home.kdbx",
+    "username": "debbieocean",
+    "password": "secret-1"
+  }
+]`
+	if err := os.WriteFile(recentRemotesPath, []byte(content), 0o600); err != nil {
+		t.Fatalf("WriteFile(recent-remotes.json) error = %v", err)
+	}
+
+	u := newUIWithState("desktop", &session.Manager{}, statePaths{
+		DefaultSaveAsPath: filepath.Join(dir, "default.kdbx"),
+		RecentVaultsPath:  filepath.Join(dir, "recent-vaults.json"),
+		RecentRemotesPath: recentRemotesPath,
+		UIPreferencesPath: filepath.Join(dir, "ui-prefs.json"),
+	})
+
+	if got := u.state.StatusMessage; got != "This saved remote came from an older local-sign-in format. Open it again, then save the remote in the vault to migrate it." {
+		t.Fatalf("StatusMessage = %q, want legacy recent-remote migration notice for the selected startup remote", got)
+	}
+}
+
+func TestUIApplyRecentRemoteRecordRestoresVaultBindingSelection(t *testing.T) {
+	t.Parallel()
+
+	u := newUIWithSession("desktop", &session.Manager{})
+
+	u.applyRecentRemoteRecord(recentRemoteRecord{
+		BaseURL:           "https://dav.example.com",
+		Path:              "vaults/home.kdbx",
+		LocalVaultPath:    "/vaults/family.kdbx",
+		RemoteProfileID:   "remote-profile-1",
+		CredentialEntryID: "remote-creds-1",
+		SyncMode:          string(appstate.SyncModeAutomaticOnOpenSave),
+	})
+
+	if got := u.vaultPath.Text(); got != "/vaults/family.kdbx" {
+		t.Fatalf("vaultPath = %q, want /vaults/family.kdbx", got)
+	}
+	if got := u.selectedVaultRemoteProfileID; got != "remote-profile-1" {
+		t.Fatalf("selectedVaultRemoteProfileID = %q, want remote-profile-1", got)
+	}
+	if got := u.selectedVaultRemoteCredentialEntryID; got != "remote-creds-1" {
+		t.Fatalf("selectedVaultRemoteCredentialEntryID = %q, want remote-creds-1", got)
+	}
+	if got := u.selectedVaultRemoteSyncMode; got != appstate.SyncModeAutomaticOnOpenSave {
+		t.Fatalf("selectedVaultRemoteSyncMode = %q, want automatic_on_open_save", got)
+	}
+}
+
+func TestUIApplyRecentRemoteRecordShowsMigrationNoticeForLegacySavedCredentials(t *testing.T) {
+	t.Parallel()
+
+	u := newUIWithSession("desktop", &session.Manager{})
+
+	u.applyRecentRemoteRecord(recentRemoteRecord{
+		BaseURL:        "https://dav.example.com",
+		Path:           "vaults/home.kdbx",
+		NeedsMigration: true,
+	})
+
+	if got := u.state.StatusMessage; got != "This saved remote came from an older local-sign-in format. Open it again, then save the remote in the vault to migrate it." {
+		t.Fatalf("StatusMessage = %q, want legacy per-record migration notice", got)
 	}
 }
 
@@ -3898,24 +4930,21 @@ func TestUIStartupPreselectsNewestTargetAcrossLocalAndRemote(t *testing.T) {
 	first.now = func() time.Time { return time.Date(2026, 3, 30, 12, 0, 0, 0, time.UTC) }
 	first.noteRecentVault("/tmp/local.kdbx")
 	first.now = func() time.Time { return time.Date(2026, 3, 30, 13, 0, 0, 0, time.UTC) }
-	first.noteRecentRemote("https://dav.example.com", "vaults/home.kdbx", "alice", "secret-1", true)
+	first.noteRecentRemote("https://dav.example.com", "vaults/home.kdbx")
 
 	second := newUIWithSession("desktop", &session.Manager{}, paths)
 
-	if got := second.lifecycleMode; got != "remote" {
-		t.Fatalf("lifecycleMode = %q, want remote", got)
+	if got := second.lifecycleMode; got != "local" {
+		t.Fatalf("lifecycleMode = %q, want local", got)
 	}
-	if got := second.remoteBaseURL.Text(); got != "https://dav.example.com" {
-		t.Fatalf("remoteBaseURL = %q, want https://dav.example.com", got)
+	if got := second.vaultPath.Text(); got != "/tmp/local.kdbx" {
+		t.Fatalf("vaultPath = %q, want /tmp/local.kdbx", got)
 	}
-	if got := second.remotePath.Text(); got != "vaults/home.kdbx" {
-		t.Fatalf("remotePath = %q, want vaults/home.kdbx", got)
+	if got := second.remoteUsername.Text(); got != "" {
+		t.Fatalf("remoteUsername = %q, want empty for location-only recent remote", got)
 	}
-	if got := second.remoteUsername.Text(); got != "alice" {
-		t.Fatalf("remoteUsername = %q, want alice", got)
-	}
-	if got := second.remotePassword.Text(); got != "secret-1" {
-		t.Fatalf("remotePassword = %q, want secret-1", got)
+	if got := second.remotePassword.Text(); got != "" {
+		t.Fatalf("remotePassword = %q, want empty for location-only recent remote", got)
 	}
 }
 
@@ -4311,13 +5340,13 @@ func TestSelectingRecentRemoteConnectionKeepsPasswordMasked(t *testing.T) {
 
 	u := newUIWithSession("desktop", &session.Manager{})
 	u.recentRemotes = []recentRemoteRecord{{
-		BaseURL:  "https://dav.example.com",
-		Path:     "vaults/home.kdbx",
-		Username: "alice",
-		Password: "secret-1",
+		BaseURL: "https://dav.example.com",
+		Path:    "vaults/home.kdbx",
 	}}
 	u.recentRemoteClicks = make([]widget.Clickable, 1)
 
+	u.remoteUsername.SetText("debbieocean")
+	u.remotePassword.SetText("secret-1")
 	u.remotePassword.Mask = 0
 	u.recentRemoteClicks[0].Click()
 
@@ -4326,14 +5355,17 @@ func TestSelectingRecentRemoteConnectionKeepsPasswordMasked(t *testing.T) {
 		record := u.recentRemotes[0]
 		u.remoteBaseURL.SetText(record.BaseURL)
 		u.remotePath.SetText(record.Path)
-		u.remoteUsername.SetText(record.Username)
-		u.remotePassword.SetText(record.Password)
 		u.remotePassword.Mask = '•'
-		u.rememberRemoteAuth.Value = true
 	}
 
 	if got := u.remotePassword.Mask; got != '•' {
 		t.Fatalf("remotePassword.Mask = %q, want bullet mask", got)
+	}
+	if got := u.remoteUsername.Text(); got != "debbieocean" {
+		t.Fatalf("remoteUsername = %q, want preserved manual username", got)
+	}
+	if got := u.remotePassword.Text(); got != "secret-1" {
+		t.Fatalf("remotePassword = %q, want preserved manual password", got)
 	}
 }
 
@@ -4387,6 +5419,31 @@ func TestRestoreStartupLifecycleTargetSelectsMostRecentLocalVault(t *testing.T) 
 	}
 }
 
+func TestRestoreStartupLifecycleTargetUsesLocalCacheFromRecentRemote(t *testing.T) {
+	t.Parallel()
+
+	u := newUIWithSession("desktop", &session.Manager{})
+	u.lifecycleMode = "remote"
+	u.vaultPath.SetText("")
+	u.recentVaults = []string{"/tmp/older.kdbx"}
+	u.recentVaultUsedAt["/tmp/older.kdbx"] = time.Date(2026, time.April, 5, 1, 2, 3, 0, time.UTC)
+	u.recentRemotes = []recentRemoteRecord{{
+		BaseURL:        "https://dav.example.invalid/remote.php/dav",
+		Path:           "files/family/keepass.kdbx",
+		LocalVaultPath: "/tmp/family-cache.kdbx",
+		UsedAt:         time.Date(2026, time.April, 5, 2, 2, 3, 0, time.UTC).Format(time.RFC3339Nano),
+	}}
+
+	u.restoreStartupLifecycleTarget()
+
+	if got := u.lifecycleMode; got != "local" {
+		t.Fatalf("lifecycleMode after restore = %q, want local", got)
+	}
+	if got := u.vaultPath.Text(); got != "/tmp/family-cache.kdbx" {
+		t.Fatalf("vaultPath after restore = %q, want /tmp/family-cache.kdbx", got)
+	}
+}
+
 func TestShowLocalVaultChooser(t *testing.T) {
 	t.Parallel()
 
@@ -4411,7 +5468,13 @@ func TestShowLocalVaultChooser(t *testing.T) {
 func TestShowRemoteConnectionChooser(t *testing.T) {
 	t.Parallel()
 
-	u := newUIWithSession("desktop", &session.Manager{})
+	dir := t.TempDir()
+	u := newUIWithState("desktop", &session.Manager{}, statePaths{
+		DefaultSaveAsPath: filepath.Join(dir, "vault.kdbx"),
+		RecentVaultsPath:  filepath.Join(dir, "recent-vaults.json"),
+		RecentRemotesPath: filepath.Join(dir, "recent-remotes.json"),
+		UIPreferencesPath: filepath.Join(dir, "ui-prefs.json"),
+	})
 	u.lifecycleMode = "remote"
 	u.remoteBaseURL.SetText("")
 	u.remotePath.SetText("")
@@ -4442,20 +5505,1175 @@ func TestShowRemoteConnectionChooser(t *testing.T) {
 func TestApplyingRecentRemoteRecordMarksSelectedRemoteConnection(t *testing.T) {
 	t.Parallel()
 
-	u := newUIWithSession("desktop", &session.Manager{})
+	dir := t.TempDir()
+	u := newUIWithState("desktop", &session.Manager{}, statePaths{
+		DefaultSaveAsPath: filepath.Join(dir, "vault.kdbx"),
+		RecentVaultsPath:  filepath.Join(dir, "recent-vaults.json"),
+		RecentRemotesPath: filepath.Join(dir, "recent-remotes.json"),
+		UIPreferencesPath: filepath.Join(dir, "ui-prefs.json"),
+	})
 	if u.hasSelectedRemoteTarget() {
 		t.Fatal("hasSelectedRemoteTarget() = true, want false before selecting a saved remote connection")
 	}
 
 	u.applyRecentRemoteRecord(recentRemoteRecord{
-		BaseURL:  "https://dav.crew.example.invalid",
-		Path:     "vaults/bellagio.kdbx",
-		Username: "dannyocean",
-		Password: "topsecret",
+		BaseURL: "https://dav.crew.example.invalid",
+		Path:    "vaults/bellagio.kdbx",
 	})
 
 	if !u.hasSelectedRemoteTarget() {
 		t.Fatal("hasSelectedRemoteTarget() = false, want true after selecting a saved remote connection")
+	}
+}
+
+func TestUIAvailableRemoteProfilesUsesVaultProfiles(t *testing.T) {
+	t.Parallel()
+
+	u := newUIWithModel("desktop", vault.Model{
+		RemoteProfiles: []vault.RemoteProfile{
+			{
+				ID:      "family-webdav",
+				Name:    "Family Vault",
+				Backend: vault.RemoteBackendWebDAV,
+				BaseURL: "https://dav.example.invalid/remote.php/dav",
+				Path:    "files/family/keepass.kdbx",
+			},
+			{
+				ID:      "archive-webdav",
+				Name:    "Archive Vault",
+				Backend: vault.RemoteBackendWebDAV,
+				BaseURL: "https://dav.example.invalid/remote.php/dav",
+				Path:    "files/family/archive.kdbx",
+			},
+		},
+	})
+
+	got := u.availableRemoteProfiles()
+	if len(got) != 2 {
+		t.Fatalf("len(availableRemoteProfiles()) = %d, want 2", len(got))
+	}
+	if got[0].ID != "archive-webdav" || got[1].ID != "family-webdav" {
+		t.Fatalf("availableRemoteProfiles() = %#v, want profiles sorted by name/id", got)
+	}
+}
+
+func TestUIAvailableRemoteCredentialEntriesUsesVaultEntries(t *testing.T) {
+	t.Parallel()
+
+	u := newUIWithModel("desktop", vault.Model{
+		Entries: []vault.Entry{
+			{ID: "cred-2", Title: "Zulu Sign-In", Username: "zuser", Path: []string{"Crew", "Internet"}},
+			{ID: "cred-1", Title: "Alpha Sign-In", Username: "auser", Path: []string{"Crew", "Internet"}},
+		},
+	})
+
+	got := u.availableRemoteCredentialEntries()
+	if len(got) != 2 {
+		t.Fatalf("len(availableRemoteCredentialEntries()) = %d, want 2", len(got))
+	}
+	if got[0].ID != "cred-1" || got[1].ID != "cred-2" {
+		t.Fatalf("availableRemoteCredentialEntries() = %#v, want entries sorted by title", got)
+	}
+}
+
+func TestUIAvailableRemoteProfilesReturnsEmptyWhenLocked(t *testing.T) {
+	t.Parallel()
+
+	u := newUIWithSession("desktop", summarySession{locked: true})
+	if got := u.availableRemoteProfiles(); len(got) != 0 {
+		t.Fatalf("availableRemoteProfiles() = %#v, want empty when locked", got)
+	}
+}
+
+func TestUISelectVaultRemoteProfileUpdatesSelectionAndTargetFields(t *testing.T) {
+	t.Parallel()
+
+	u := newUIWithModel("desktop", vault.Model{
+		RemoteProfiles: []vault.RemoteProfile{{
+			ID:      "family-webdav",
+			Name:    "Family Vault",
+			Backend: vault.RemoteBackendWebDAV,
+			BaseURL: "https://dav.example.invalid/remote.php/dav",
+			Path:    "files/family/keepass.kdbx",
+		}},
+	})
+
+	u.selectVaultRemoteProfile("family-webdav")
+
+	if got := u.selectedVaultRemoteProfileID; got != "family-webdav" {
+		t.Fatalf("selectedVaultRemoteProfileID = %q, want family-webdav", got)
+	}
+	if got := u.remoteBaseURL.Text(); got != "https://dav.example.invalid/remote.php/dav" {
+		t.Fatalf("remoteBaseURL = %q, want resolved profile base URL", got)
+	}
+	if got := u.remotePath.Text(); got != "files/family/keepass.kdbx" {
+		t.Fatalf("remotePath = %q, want resolved profile path", got)
+	}
+}
+
+func TestUISelectVaultRemoteCredentialEntryUpdatesSelection(t *testing.T) {
+	t.Parallel()
+
+	u := newUIWithModel("desktop", vault.Model{
+		Entries: []vault.Entry{{
+			ID:       "remote-creds-1",
+			Title:    "Bellagio WebDAV Sign-In",
+			Username: "linuscaldwell",
+			Path:     []string{"Crew", "Internet"},
+		}},
+	})
+
+	u.selectVaultRemoteCredentialEntry("remote-creds-1")
+
+	if got := u.selectedVaultRemoteCredentialEntryID; got != "remote-creds-1" {
+		t.Fatalf("selectedVaultRemoteCredentialEntryID = %q, want remote-creds-1", got)
+	}
+}
+
+func TestUIShouldShowSavedRemoteBindingSelectorsWhenMultipleChoices(t *testing.T) {
+	t.Parallel()
+
+	u := newUIWithModel("desktop", vault.Model{
+		Entries: []vault.Entry{
+			{ID: "remote-creds-1", Title: "Alpha Sign-In", Username: "auser", Path: []string{"Crew", "Internet"}},
+			{ID: "remote-creds-2", Title: "Bravo Sign-In", Username: "frankcatton", Path: []string{"Crew", "Internet"}},
+		},
+		RemoteProfiles: []vault.RemoteProfile{
+			{ID: "profile-1", Name: "Bellagio Vault", Backend: vault.RemoteBackendWebDAV, BaseURL: "https://dav1.example.invalid", Path: "files/bellagio.kdbx"},
+			{ID: "profile-2", Name: "Vault Console", Backend: vault.RemoteBackendWebDAV, BaseURL: "https://dav2.example.invalid", Path: "files/console.kdbx"},
+		},
+	})
+
+	if !u.shouldShowSavedRemoteBindingSelectors() {
+		t.Fatal("shouldShowSavedRemoteBindingSelectors() = false, want true with multiple profiles and credentials")
+	}
+}
+
+func TestUIShouldHideSavedRemoteBindingSelectorsForSingleChoice(t *testing.T) {
+	t.Parallel()
+
+	u := newUIWithModel("desktop", vault.Model{
+		Entries: []vault.Entry{{
+			ID:       "remote-creds-1",
+			Title:    "Bellagio WebDAV Sign-In",
+			Username: "linuscaldwell",
+			Path:     []string{"Crew", "Internet"},
+		}},
+		RemoteProfiles: []vault.RemoteProfile{{
+			ID:      "family-webdav",
+			Name:    "Family Vault",
+			Backend: vault.RemoteBackendWebDAV,
+			BaseURL: "https://dav.example.invalid/remote.php/dav",
+			Path:    "files/family/keepass.kdbx",
+		}},
+	})
+
+	if u.shouldShowSavedRemoteBindingSelectors() {
+		t.Fatal("shouldShowSavedRemoteBindingSelectors() = true, want false with a single saved binding choice")
+	}
+}
+
+func TestUISavedRemoteBindingSummaryUsesImplicitSingleChoice(t *testing.T) {
+	t.Parallel()
+
+	u := newUIWithModel("desktop", vault.Model{
+		Entries: []vault.Entry{{
+			ID:       "remote-creds-1",
+			Title:    "Bellagio WebDAV Sign-In",
+			Username: "linuscaldwell",
+			Path:     []string{"Crew", "Internet"},
+		}},
+		RemoteProfiles: []vault.RemoteProfile{{
+			ID:      "family-webdav",
+			Name:    "Family Vault",
+			Backend: vault.RemoteBackendWebDAV,
+			BaseURL: "https://dav.example.invalid/remote.php/dav",
+			Path:    "files/family/keepass.kdbx",
+		}},
+	})
+
+	profileLabel, credentialLabel, syncLabel, ok := u.savedRemoteBindingSummary()
+	if !ok {
+		t.Fatal("savedRemoteBindingSummary() ok = false, want true")
+	}
+	if profileLabel != "Family Vault" {
+		t.Fatalf("profileLabel = %q, want Family Vault", profileLabel)
+	}
+	if credentialLabel != "Bellagio WebDAV Sign-In · linuscaldwell" {
+		t.Fatalf("credentialLabel = %q, want Bellagio WebDAV Sign-In · linuscaldwell", credentialLabel)
+	}
+	if syncLabel != "Sync manually when you choose Use Remote Sync." {
+		t.Fatalf("syncLabel = %q, want manual sync summary", syncLabel)
+	}
+}
+
+func TestUISavedRemoteBindingSummaryMentionsAutomaticSyncMode(t *testing.T) {
+	t.Parallel()
+
+	u := newUIWithModel("desktop", vault.Model{
+		Entries: []vault.Entry{{
+			ID:       "remote-creds-1",
+			Title:    "Bellagio WebDAV Sign-In",
+			Username: "linuscaldwell",
+			Path:     []string{"Crew", "Internet"},
+		}},
+		RemoteProfiles: []vault.RemoteProfile{{
+			ID:      "family-webdav",
+			Name:    "Family Vault",
+			Backend: vault.RemoteBackendWebDAV,
+			BaseURL: "https://dav.example.invalid/remote.php/dav",
+			Path:    "files/family/keepass.kdbx",
+		}},
+	})
+	u.selectedVaultRemoteSyncMode = appstate.SyncModeAutomaticOnOpenSave
+
+	_, _, syncLabel, ok := u.savedRemoteBindingSummary()
+	if !ok {
+		t.Fatal("savedRemoteBindingSummary() ok = false, want true")
+	}
+	if syncLabel != "Syncs automatically on open and save." {
+		t.Fatalf("syncLabel = %q, want automatic sync summary", syncLabel)
+	}
+}
+
+func TestUISavedRemoteBindingHeadingUsesSyncLanguageForSingleChoice(t *testing.T) {
+	t.Parallel()
+
+	u := newUIWithModel("desktop", vault.Model{
+		Entries: []vault.Entry{{
+			ID:       "remote-creds-1",
+			Title:    "Bellagio WebDAV Sign-In",
+			Username: "linuscaldwell",
+			Path:     []string{"Crew", "Internet"},
+		}},
+		RemoteProfiles: []vault.RemoteProfile{{
+			ID:      "family-webdav",
+			Name:    "Family Vault",
+			Backend: vault.RemoteBackendWebDAV,
+			BaseURL: "https://dav.example.invalid/remote.php/dav",
+			Path:    "files/family/keepass.kdbx",
+		}},
+	})
+
+	if got := u.savedRemoteBindingHeading(); got != "Use this vault's saved remote sync target" {
+		t.Fatalf("savedRemoteBindingHeading() = %q, want sync-target guidance", got)
+	}
+}
+
+func TestUIOpenSelectedVaultRemoteButtonLabelUsesSyncLanguageForSingleChoice(t *testing.T) {
+	t.Parallel()
+
+	u := newUIWithModel("desktop", vault.Model{
+		Entries: []vault.Entry{{
+			ID:       "remote-creds-1",
+			Title:    "Bellagio WebDAV Sign-In",
+			Username: "linuscaldwell",
+			Path:     []string{"Crew", "Internet"},
+		}},
+		RemoteProfiles: []vault.RemoteProfile{{
+			ID:      "family-webdav",
+			Name:    "Family Vault",
+			Backend: vault.RemoteBackendWebDAV,
+			BaseURL: "https://dav.example.invalid/remote.php/dav",
+			Path:    "files/family/keepass.kdbx",
+		}},
+	})
+
+	if got := u.openSelectedVaultRemoteButtonLabel(); got != "Use Remote Sync" {
+		t.Fatalf("openSelectedVaultRemoteButtonLabel() = %q, want Use Remote Sync", got)
+	}
+}
+
+func TestUIOpenSelectedVaultRemoteButtonLabelUsesSavedRemoteLanguageForMultipleChoices(t *testing.T) {
+	t.Parallel()
+
+	u := newUIWithModel("desktop", vault.Model{
+		Entries: []vault.Entry{
+			{ID: "remote-creds-1", Title: "Alpha Sign-In", Username: "auser", Path: []string{"Crew", "Internet"}},
+			{ID: "remote-creds-2", Title: "Bravo Sign-In", Username: "frankcatton", Path: []string{"Crew", "Internet"}},
+		},
+		RemoteProfiles: []vault.RemoteProfile{
+			{ID: "profile-1", Name: "Bellagio Vault", Backend: vault.RemoteBackendWebDAV, BaseURL: "https://dav1.example.invalid", Path: "files/bellagio.kdbx"},
+			{ID: "profile-2", Name: "Vault Console", Backend: vault.RemoteBackendWebDAV, BaseURL: "https://dav2.example.invalid", Path: "files/console.kdbx"},
+		},
+	})
+
+	if got := u.openSelectedVaultRemoteButtonLabel(); got != "Open Saved Remote" {
+		t.Fatalf("openSelectedVaultRemoteButtonLabel() = %q, want Open Saved Remote", got)
+	}
+}
+
+func TestUIShouldShowDirectRemoteSyncShortcutForSavedBinding(t *testing.T) {
+	t.Parallel()
+
+	u := newUIWithModel("desktop", vault.Model{
+		Entries: []vault.Entry{{
+			ID:       "remote-creds-1",
+			Title:    "Bellagio WebDAV Sign-In",
+			Username: "linuscaldwell",
+			Path:     []string{"Crew", "Internet"},
+		}},
+		RemoteProfiles: []vault.RemoteProfile{{
+			ID:      "family-webdav",
+			Name:    "Family Vault",
+			Backend: vault.RemoteBackendWebDAV,
+			BaseURL: "https://dav.example.invalid/remote.php/dav",
+			Path:    "files/family/keepass.kdbx",
+		}},
+	})
+	u.state.Section = appstate.SectionEntries
+
+	if !u.shouldShowDirectRemoteSyncShortcut() {
+		t.Fatal("shouldShowDirectRemoteSyncShortcut() = false, want true for an opened vault with a saved remote binding")
+	}
+}
+
+func TestUIRemoteSyncShortcutsHaveParityAcrossModes(t *testing.T) {
+	t.Parallel()
+
+	for _, mode := range []string{"desktop", "phone"} {
+		mode := mode
+		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+
+			u := newUIWithModel(mode, vault.Model{
+				Entries: []vault.Entry{{
+					ID:       "remote-creds-1",
+					Title:    "Bellagio WebDAV Sign-In",
+					Username: "linuscaldwell",
+					Path:     []string{"Crew", "Internet"},
+				}},
+				RemoteProfiles: []vault.RemoteProfile{{
+					ID:      "family-webdav",
+					Name:    "Family Vault",
+					Backend: vault.RemoteBackendWebDAV,
+					BaseURL: "https://dav.example.invalid/remote.php/dav",
+					Path:    "files/family/keepass.kdbx",
+				}},
+			})
+			u.state.Section = appstate.SectionEntries
+
+			if !u.shouldShowDirectRemoteSyncShortcut() {
+				t.Fatal("shouldShowDirectRemoteSyncShortcut() = false, want true")
+			}
+			if !u.shouldShowRemoteSyncSettingsShortcut() {
+				t.Fatal("shouldShowRemoteSyncSettingsShortcut() = false, want true")
+			}
+			if !u.shouldShowRemoveRemoteSyncShortcut() {
+				t.Fatal("shouldShowRemoveRemoteSyncShortcut() = false, want true")
+			}
+			if u.shouldShowRemoteSyncSetupShortcut() {
+				t.Fatal("shouldShowRemoteSyncSetupShortcut() = true, want false when a binding exists")
+			}
+
+			if got := u.directRemoteSyncShortcutLabel(); got != "Use Remote Sync" {
+				t.Fatalf("directRemoteSyncShortcutLabel() = %q, want Use Remote Sync", got)
+			}
+			if got := u.remoteSyncSettingsShortcutLabel(); got != "Remote Sync Settings" {
+				t.Fatalf("remoteSyncSettingsShortcutLabel() = %q, want Remote Sync Settings", got)
+			}
+			if got := u.removeRemoteSyncShortcutLabel(); got != "Stop Using Remote Sync" {
+				t.Fatalf("removeRemoteSyncShortcutLabel() = %q, want Stop Using Remote Sync", got)
+			}
+		})
+	}
+}
+
+func TestUIShouldHideDirectRemoteSyncShortcutWithoutSavedBinding(t *testing.T) {
+	t.Parallel()
+
+	u := newUIWithModel("desktop", vault.Model{})
+	u.state.Section = appstate.SectionEntries
+
+	if u.shouldShowDirectRemoteSyncShortcut() {
+		t.Fatal("shouldShowDirectRemoteSyncShortcut() = true, want false without a saved remote binding")
+	}
+}
+
+func TestUIDirectRemoteSyncShortcutLabelUsesSyncLanguage(t *testing.T) {
+	t.Parallel()
+
+	u := newUIWithSession("desktop", &session.Manager{})
+
+	if got := u.directRemoteSyncShortcutLabel(); got != "Use Remote Sync" {
+		t.Fatalf("directRemoteSyncShortcutLabel() = %q, want Use Remote Sync", got)
+	}
+}
+
+func TestUIShouldShowRemoteSyncSetupShortcutForOpenedLocalVaultWithoutSavedBinding(t *testing.T) {
+	t.Parallel()
+
+	u := newUIWithModel("desktop", vault.Model{
+		Entries: []vault.Entry{{
+			ID:    "entry-1",
+			Title: "Vault Console",
+			Path:  []string{"Crew", "Internet"},
+		}},
+	})
+	u.state.Section = appstate.SectionEntries
+
+	if !u.shouldShowRemoteSyncSetupShortcut() {
+		t.Fatal("shouldShowRemoteSyncSetupShortcut() = false, want true for opened local vault without saved binding")
+	}
+}
+
+func TestUIRemoteSetupShortcutHasParityAcrossModes(t *testing.T) {
+	t.Parallel()
+
+	for _, mode := range []string{"desktop", "phone"} {
+		mode := mode
+		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+
+			u := newUIWithModel(mode, vault.Model{
+				Entries: []vault.Entry{{
+					ID:    "entry-1",
+					Title: "Vault Console",
+					Path:  []string{"Crew", "Internet"},
+				}},
+			})
+			u.state.Section = appstate.SectionEntries
+
+			if !u.shouldShowRemoteSyncSetupShortcut() {
+				t.Fatal("shouldShowRemoteSyncSetupShortcut() = false, want true")
+			}
+			if u.shouldShowDirectRemoteSyncShortcut() {
+				t.Fatal("shouldShowDirectRemoteSyncShortcut() = true, want false without a binding")
+			}
+			if u.shouldShowRemoteSyncSettingsShortcut() {
+				t.Fatal("shouldShowRemoteSyncSettingsShortcut() = true, want false without a binding")
+			}
+			if u.shouldShowRemoveRemoteSyncShortcut() {
+				t.Fatal("shouldShowRemoveRemoteSyncShortcut() = true, want false without a binding")
+			}
+			if got := u.remoteSyncSetupShortcutLabel(); got != "Set Up Remote Sync" {
+				t.Fatalf("remoteSyncSetupShortcutLabel() = %q, want Set Up Remote Sync", got)
+			}
+		})
+	}
+}
+
+func TestUIShouldHideRemoteSyncSetupShortcutWhenSavedBindingExists(t *testing.T) {
+	t.Parallel()
+
+	u := newUIWithModel("desktop", vault.Model{
+		Entries: []vault.Entry{{
+			ID:       "remote-creds-1",
+			Title:    "Bellagio WebDAV Sign-In",
+			Username: "linuscaldwell",
+			Path:     []string{"Crew", "Internet"},
+		}},
+		RemoteProfiles: []vault.RemoteProfile{{
+			ID:      "family-webdav",
+			Name:    "Family Vault",
+			Backend: vault.RemoteBackendWebDAV,
+			BaseURL: "https://dav.example.invalid/remote.php/dav",
+			Path:    "files/family/keepass.kdbx",
+		}},
+	})
+	u.state.Section = appstate.SectionEntries
+
+	if u.shouldShowRemoteSyncSetupShortcut() {
+		t.Fatal("shouldShowRemoteSyncSetupShortcut() = true, want false when saved binding already exists")
+	}
+}
+
+func TestUIRemoteSyncSetupShortcutLabelUsesClearLanguage(t *testing.T) {
+	t.Parallel()
+
+	u := newUIWithSession("desktop", &session.Manager{})
+
+	if got := u.remoteSyncSetupShortcutLabel(); got != "Set Up Remote Sync" {
+		t.Fatalf("remoteSyncSetupShortcutLabel() = %q, want Set Up Remote Sync", got)
+	}
+}
+
+func TestUIShouldShowRemoteSyncSettingsShortcutForSavedBinding(t *testing.T) {
+	t.Parallel()
+
+	u := newUIWithModel("desktop", vault.Model{
+		Entries: []vault.Entry{{
+			ID:       "remote-creds-1",
+			Title:    "Bellagio WebDAV Sign-In",
+			Username: "linuscaldwell",
+			Path:     []string{"Crew", "Internet"},
+		}},
+		RemoteProfiles: []vault.RemoteProfile{{
+			ID:      "family-webdav",
+			Name:    "Family Vault",
+			Backend: vault.RemoteBackendWebDAV,
+			BaseURL: "https://dav.example.invalid/remote.php/dav",
+			Path:    "files/family/keepass.kdbx",
+		}},
+	})
+	u.state.Section = appstate.SectionEntries
+
+	if !u.shouldShowRemoteSyncSettingsShortcut() {
+		t.Fatal("shouldShowRemoteSyncSettingsShortcut() = false, want true when a saved binding exists")
+	}
+}
+
+func TestUIRemoteSyncSettingsShortcutLabelUsesClearLanguage(t *testing.T) {
+	t.Parallel()
+
+	u := newUIWithSession("desktop", &session.Manager{})
+
+	if got := u.remoteSyncSettingsShortcutLabel(); got != "Remote Sync Settings" {
+		t.Fatalf("remoteSyncSettingsShortcutLabel() = %q, want Remote Sync Settings", got)
+	}
+}
+
+func TestUIShouldShowRemoveRemoteSyncShortcutForSavedBinding(t *testing.T) {
+	t.Parallel()
+
+	u := newUIWithModel("desktop", vault.Model{
+		Entries: []vault.Entry{{
+			ID:       "remote-creds-1",
+			Title:    "Bellagio WebDAV Sign-In",
+			Username: "linuscaldwell",
+			Path:     []string{"Crew", "Internet"},
+		}},
+		RemoteProfiles: []vault.RemoteProfile{{
+			ID:      "family-webdav",
+			Name:    "Family Vault",
+			Backend: vault.RemoteBackendWebDAV,
+			BaseURL: "https://dav.example.invalid/remote.php/dav",
+			Path:    "files/family/keepass.kdbx",
+		}},
+	})
+	u.state.Section = appstate.SectionEntries
+
+	if !u.shouldShowRemoveRemoteSyncShortcut() {
+		t.Fatal("shouldShowRemoveRemoteSyncShortcut() = false, want true when a saved binding exists")
+	}
+}
+
+func TestUIRemoveRemoteSyncShortcutLabelUsesClearLanguage(t *testing.T) {
+	t.Parallel()
+
+	u := newUIWithSession("desktop", &session.Manager{})
+
+	if got := u.removeRemoteSyncShortcutLabel(); got != "Stop Using Remote Sync" {
+		t.Fatalf("removeRemoteSyncShortcutLabel() = %q, want Stop Using Remote Sync", got)
+	}
+}
+
+func TestUIOpenRemoteSyncSetupDialogPrefillsCurrentVaultSetupFlow(t *testing.T) {
+	t.Parallel()
+
+	u := newUIWithModel("desktop", vault.Model{
+		Entries: []vault.Entry{{
+			ID:       "remote-creds-1",
+			Title:    "Bellagio WebDAV Sign-In",
+			Username: "linuscaldwell",
+			Password: "bellagio-pass-1",
+			Path:     []string{"Crew", "Internet"},
+		}},
+		RemoteProfiles: []vault.RemoteProfile{{
+			ID:      "family-webdav",
+			Name:    "Family Vault",
+			Backend: vault.RemoteBackendWebDAV,
+			BaseURL: "https://dav.example.invalid/remote.php/dav",
+			Path:    "files/family/keepass.kdbx",
+		}},
+	})
+	u.vaultPath.SetText("/vaults/family.kdbx")
+
+	u.openRemoteSyncSetupDialog()
+
+	if !u.syncDialogOpen {
+		t.Fatal("syncDialogOpen = false, want true")
+	}
+	if got := u.syncDialogPurpose; got != syncDialogPurposeRemoteSetup {
+		t.Fatalf("syncDialogPurpose = %q, want remote setup", got)
+	}
+	if got := u.syncSourceMode; got != syncSourceRemote {
+		t.Fatalf("syncSourceMode = %q, want remote", got)
+	}
+	if got := u.syncDirection; got != syncDirectionPush {
+		t.Fatalf("syncDirection = %q, want push", got)
+	}
+	if got := u.syncLocalPath.Text(); got != "/vaults/family.kdbx" {
+		t.Fatalf("syncLocalPath = %q, want current vault path", got)
+	}
+	if got := u.syncRemoteBaseURL.Text(); got != "https://dav.example.invalid/remote.php/dav" {
+		t.Fatalf("syncRemoteBaseURL = %q, want saved remote base URL", got)
+	}
+	if got := u.syncRemotePath.Text(); got != "files/family/keepass.kdbx" {
+		t.Fatalf("syncRemotePath = %q, want saved remote path", got)
+	}
+	if got := u.syncRemoteUsername.Text(); got != "linuscaldwell" {
+		t.Fatalf("syncRemoteUsername = %q, want linuscaldwell", got)
+	}
+	if got := u.syncRemotePassword.Text(); got != "bellagio-pass-1" {
+		t.Fatalf("syncRemotePassword = %q, want bellagio-pass-1", got)
+	}
+}
+
+func TestUISelectedLocalVaultRemoteSyncSummaryMentionsSetup(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	u := newUIWithSession("desktop", &session.Manager{}, statePaths{
+		DefaultSaveAsPath: filepath.Join(dir, "vault.kdbx"),
+		RecentVaultsPath:  filepath.Join(dir, "recent-vaults.json"),
+		RecentRemotesPath: filepath.Join(dir, "recent-remotes.json"),
+		UIPreferencesPath: filepath.Join(dir, "ui-prefs.json"),
+	})
+
+	if got := u.selectedLocalVaultRemoteSyncSummary("/vaults/family.kdbx"); got != "Open this vault to set up a WebDAV sync target for it." {
+		t.Fatalf("selectedLocalVaultRemoteSyncSummary() = %q, want setup guidance", got)
+	}
+}
+
+func TestUISelectedLocalVaultRemoteSyncSummaryMentionsAutomaticSync(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	u := newUIWithSession("desktop", &session.Manager{}, statePaths{
+		DefaultSaveAsPath: filepath.Join(dir, "vault.kdbx"),
+		RecentVaultsPath:  filepath.Join(dir, "recent-vaults.json"),
+		RecentRemotesPath: filepath.Join(dir, "recent-remotes.json"),
+		UIPreferencesPath: filepath.Join(dir, "ui-prefs.json"),
+	})
+	u.recentRemotes = []recentRemoteRecord{{
+		BaseURL:           "https://dav.example.invalid/remote.php/dav",
+		Path:              "files/family/keepass.kdbx",
+		LocalVaultPath:    "/vaults/family.kdbx",
+		RemoteProfileID:   "family-webdav",
+		CredentialEntryID: "remote-creds-1",
+		SyncMode:          string(appstate.SyncModeAutomaticOnOpenSave),
+	}}
+
+	if got := u.selectedLocalVaultRemoteSyncSummary("/vaults/family.kdbx"); got != "Saved remote sync target: keepass.kdbx · dav.example.invalid · Syncs automatically on open and save." {
+		t.Fatalf("selectedLocalVaultRemoteSyncSummary() = %q, want automatic sync guidance", got)
+	}
+}
+
+func TestUISelectedLocalVaultRemoteSyncSummaryMentionsManualSync(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	u := newUIWithSession("desktop", &session.Manager{}, statePaths{
+		DefaultSaveAsPath: filepath.Join(dir, "vault.kdbx"),
+		RecentVaultsPath:  filepath.Join(dir, "recent-vaults.json"),
+		RecentRemotesPath: filepath.Join(dir, "recent-remotes.json"),
+		UIPreferencesPath: filepath.Join(dir, "ui-prefs.json"),
+	})
+	u.recentRemotes = []recentRemoteRecord{{
+		BaseURL:           "https://dav.example.invalid/remote.php/dav",
+		Path:              "files/family/keepass.kdbx",
+		LocalVaultPath:    "/vaults/family.kdbx",
+		RemoteProfileID:   "family-webdav",
+		CredentialEntryID: "remote-creds-1",
+		SyncMode:          string(appstate.SyncModeManual),
+	}}
+
+	if got := u.selectedLocalVaultRemoteSyncSummary("/vaults/family.kdbx"); got != "Saved remote sync target: keepass.kdbx · dav.example.invalid · Sync manually when you choose Use Remote Sync." {
+		t.Fatalf("selectedLocalVaultRemoteSyncSummary() = %q, want manual sync guidance", got)
+	}
+}
+
+func TestUISyncDialogUsesRemoteSetupCopy(t *testing.T) {
+	t.Parallel()
+
+	u := newUIWithSession("desktop", &session.Manager{})
+	u.syncDialogPurpose = syncDialogPurposeRemoteSetup
+	u.syncSetupAutomatic.Value = true
+
+	if got := u.syncDialogTitle(); got != "Set Up Remote Sync" {
+		t.Fatalf("syncDialogTitle() = %q, want Set Up Remote Sync", got)
+	}
+	if got := u.syncDialogDescription(); got != "Send this local vault to a WebDAV target, then use that target for future sync." {
+		t.Fatalf("syncDialogDescription() = %q, want remote setup guidance", got)
+	}
+	if got := u.syncDialogConfirmButtonLabel(); got != "Set Up Remote Sync" {
+		t.Fatalf("syncDialogConfirmButtonLabel() = %q, want Set Up Remote Sync", got)
+	}
+	if u.shouldShowSyncDirectionChoices() {
+		t.Fatal("shouldShowSyncDirectionChoices() = true, want false for remote setup")
+	}
+	if u.shouldShowSyncSourceChoices() {
+		t.Fatal("shouldShowSyncSourceChoices() = true, want false for remote setup")
+	}
+	if got := syncDialogSummaryText(syncDialogPurposeRemoteSetup, syncSourceRemote, syncDirectionPush); got != "Push this local vault to a WebDAV target and save that target for future sync." {
+		t.Fatalf("syncDialogSummaryText(remote setup) = %q, want setup-specific summary", got)
+	}
+	if got := u.syncSetupMode(); got != appstate.SyncModeAutomaticOnOpenSave {
+		t.Fatalf("syncSetupMode() = %q, want automatic_on_open_save", got)
+	}
+}
+
+func TestUISyncDialogUsesRemoteSettingsCopyForExistingBinding(t *testing.T) {
+	t.Parallel()
+
+	u := newUIWithModel("desktop", vault.Model{
+		Entries: []vault.Entry{{
+			ID:       "remote-creds-1",
+			Title:    "Bellagio WebDAV Sign-In",
+			Username: "linuscaldwell",
+			Password: "bellagio-pass-1",
+			Path:     []string{"Crew", "Internet"},
+		}},
+		RemoteProfiles: []vault.RemoteProfile{{
+			ID:      "family-webdav",
+			Name:    "Family Vault",
+			Backend: vault.RemoteBackendWebDAV,
+			BaseURL: "https://dav.example.invalid/remote.php/dav",
+			Path:    "files/family/keepass.kdbx",
+		}},
+	})
+	u.state.Section = appstate.SectionEntries
+	u.vaultPath.SetText("/vaults/family.kdbx")
+	u.recentRemotes = []recentRemoteRecord{{
+		BaseURL:           "https://dav.example.invalid/remote.php/dav",
+		Path:              "files/family/keepass.kdbx",
+		LocalVaultPath:    "/vaults/family.kdbx",
+		RemoteProfileID:   "family-webdav",
+		CredentialEntryID: "remote-creds-1",
+		SyncMode:          string(appstate.SyncModeManual),
+	}}
+
+	u.openRemoteSyncSetupDialog()
+
+	if got := u.syncDialogTitle(); got != "Remote Sync Settings" {
+		t.Fatalf("syncDialogTitle() = %q, want Remote Sync Settings", got)
+	}
+	if got := u.syncDialogDescription(); got != "Review or change this vault's saved WebDAV target, credentials, and sync mode." {
+		t.Fatalf("syncDialogDescription() = %q, want settings guidance", got)
+	}
+	if got := u.syncDialogConfirmButtonLabel(); got != "Save Remote Sync Settings" {
+		t.Fatalf("syncDialogConfirmButtonLabel() = %q, want Save Remote Sync Settings", got)
+	}
+	if u.syncSetupAutomatic.Value {
+		t.Fatal("syncSetupAutomatic.Value = true, want false for an existing manual binding")
+	}
+}
+
+func TestUISyncDialogUsesAdvancedCopy(t *testing.T) {
+	t.Parallel()
+
+	u := newUIWithSession("desktop", &session.Manager{})
+	u.syncDialogPurpose = syncDialogPurposeAdvanced
+
+	if got := u.syncDialogTitle(); got != "Advanced Sync" {
+		t.Fatalf("syncDialogTitle() = %q, want Advanced Sync", got)
+	}
+	if got := u.syncDialogConfirmButtonLabel(); got != "Synchronize" {
+		t.Fatalf("syncDialogConfirmButtonLabel() = %q, want Synchronize", got)
+	}
+	if !u.shouldShowSyncDirectionChoices() {
+		t.Fatal("shouldShowSyncDirectionChoices() = false, want true for advanced sync")
+	}
+	if !u.shouldShowSyncSourceChoices() {
+		t.Fatal("shouldShowSyncSourceChoices() = false, want true for advanced sync")
+	}
+	if got := syncDialogSummaryText(syncDialogPurposeAdvanced, syncSourceRemote, syncDirectionPush); got != "Push the current vault into another WebDAV-backed vault." {
+		t.Fatalf("syncDialogSummaryText(advanced) = %q, want advanced summary", got)
+	}
+}
+
+func TestUIRemoteSyncSetupPersistsBindingAfterSuccessfulPush(t *testing.T) {
+	t.Parallel()
+
+	key := vault.MasterKey{Password: "correct horse battery staple"}
+	currentPath := filepath.Join(t.TempDir(), "current.kdbx")
+	writeKDBXMainTestFile(t, currentPath, vault.Model{
+		Entries: []vault.Entry{{
+			ID:       "entry-current",
+			Title:    "Vault Console",
+			Username: "dannyocean",
+			Password: "token-current",
+			URL:      "https://vault.crew.example.invalid",
+			Path:     []string{"Root", "Internet"},
+		}},
+	}, key)
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case http.MethodGet:
+			w.WriteHeader(http.StatusNotFound)
+		case http.MethodPut:
+			w.Header().Set("ETag", "\"v1\"")
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			t.Fatalf("unexpected method %s", r.Method)
+		}
+	}))
+	defer server.Close()
+
+	dir := t.TempDir()
+	u := newUIWithSession("desktop", &session.Manager{}, statePaths{
+		DefaultSaveAsPath: filepath.Join(dir, "vault.kdbx"),
+		RecentVaultsPath:  filepath.Join(dir, "recent-vaults.json"),
+		RecentRemotesPath: filepath.Join(dir, "recent-remotes.json"),
+		UIPreferencesPath: filepath.Join(dir, "ui-prefs.json"),
+	})
+	u.masterPassword.SetText(key.Password)
+	u.vaultPath.SetText(currentPath)
+	if err := u.openVaultAction(); err != nil {
+		t.Fatalf("openVaultAction() error = %v", err)
+	}
+
+	u.openRemoteSyncSetupDialog()
+	u.syncRemoteBaseURL.SetText(server.URL)
+	u.syncRemotePath.SetText("vaults/other.kdbx")
+	u.syncRemoteUsername.SetText("linuscaldwell")
+	u.syncRemotePassword.SetText("bellagio-pass-1")
+
+	if err := u.advancedSyncAction(); err != nil {
+		t.Fatalf("advancedSyncAction() error = %v", err)
+	}
+
+	if got := u.selectedVaultRemoteProfileID; got == "" {
+		t.Fatal("selectedVaultRemoteProfileID = empty, want saved binding")
+	}
+	if got := u.selectedVaultRemoteCredentialEntryID; got == "" {
+		t.Fatal("selectedVaultRemoteCredentialEntryID = empty, want saved credential binding")
+	}
+	if got := u.remoteBaseURL.Text(); got != server.URL {
+		t.Fatalf("remoteBaseURL = %q, want %q", got, server.URL)
+	}
+	if got := u.remotePath.Text(); got != "vaults/other.kdbx" {
+		t.Fatalf("remotePath = %q, want vaults/other.kdbx", got)
+	}
+	if got := len(u.recentRemotes); got != 1 {
+		t.Fatalf("len(recentRemotes) = %d, want 1", got)
+	}
+	if got := u.recentRemotes[0].LocalVaultPath; got != currentPath {
+		t.Fatalf("recentRemotes[0].LocalVaultPath = %q, want %q", got, currentPath)
+	}
+	if got := u.selectedVaultRemoteSyncMode; got != appstate.SyncModeAutomaticOnOpenSave {
+		t.Fatalf("selectedVaultRemoteSyncMode = %q, want automatic_on_open_save", got)
+	}
+	if got := u.state.StatusMessage; got != "Remote sync is set up for this vault." {
+		t.Fatalf("StatusMessage = %q, want setup success message", got)
+	}
+	if u.shouldShowRemoteSyncSetupShortcut() {
+		t.Fatal("shouldShowRemoteSyncSetupShortcut() = true after setup, want false")
+	}
+	if !u.shouldShowDirectRemoteSyncShortcut() {
+		t.Fatal("shouldShowDirectRemoteSyncShortcut() = false after setup, want true")
+	}
+
+	var reopened session.Manager
+	if err := reopened.Open(currentPath, key); err != nil {
+		t.Fatalf("reopened.Open(currentPath) error = %v", err)
+	}
+	reopenedModel, err := reopened.Current()
+	if err != nil {
+		t.Fatalf("reopened.Current() error = %v", err)
+	}
+	profiles := reopenedModel.RemoteProfiles
+	if len(profiles) != 1 {
+		t.Fatalf("len(reopened.RemoteProfiles) = %d, want 1 persisted profile", len(profiles))
+	}
+	if profiles[0].BaseURL != server.URL || profiles[0].Path != "vaults/other.kdbx" {
+		t.Fatalf("reopened.RemoteProfiles[0] = %#v, want persisted setup target", profiles[0])
+	}
+	cred, err := reopenedModel.EntryByID(u.selectedVaultRemoteCredentialEntryID)
+	if err != nil {
+		t.Fatalf("reopened.EntryByID(saved credential) error = %v", err)
+	}
+	if cred.Username != "linuscaldwell" || cred.Password != "bellagio-pass-1" {
+		t.Fatalf("reopened saved credential = %#v, want linuscaldwell/bellagio-pass-1", cred)
+	}
+}
+
+func TestUIRemoteSyncSetupCanPersistManualSyncMode(t *testing.T) {
+	t.Parallel()
+
+	key := vault.MasterKey{Password: "correct horse battery staple"}
+	currentPath := filepath.Join(t.TempDir(), "current.kdbx")
+	writeKDBXMainTestFile(t, currentPath, vault.Model{
+		Entries: []vault.Entry{{ID: "entry-current", Title: "Vault Console", Path: []string{"Root", "Internet"}}},
+	}, key)
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case http.MethodGet:
+			w.WriteHeader(http.StatusNotFound)
+		case http.MethodPut:
+			w.Header().Set("ETag", "\"v1\"")
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			t.Fatalf("unexpected method %s", r.Method)
+		}
+	}))
+	defer server.Close()
+
+	dir := t.TempDir()
+	u := newUIWithSession("desktop", &session.Manager{}, statePaths{
+		DefaultSaveAsPath: filepath.Join(dir, "vault.kdbx"),
+		RecentVaultsPath:  filepath.Join(dir, "recent-vaults.json"),
+		RecentRemotesPath: filepath.Join(dir, "recent-remotes.json"),
+		UIPreferencesPath: filepath.Join(dir, "ui-prefs.json"),
+	})
+	u.masterPassword.SetText(key.Password)
+	u.vaultPath.SetText(currentPath)
+	if err := u.openVaultAction(); err != nil {
+		t.Fatalf("openVaultAction() error = %v", err)
+	}
+
+	u.openRemoteSyncSetupDialog()
+	u.syncSetupAutomatic.Value = false
+	u.syncRemoteBaseURL.SetText(server.URL)
+	u.syncRemotePath.SetText("vaults/manual.kdbx")
+	u.syncRemoteUsername.SetText("linuscaldwell")
+	u.syncRemotePassword.SetText("bellagio-pass-1")
+
+	if err := u.advancedSyncAction(); err != nil {
+		t.Fatalf("advancedSyncAction() error = %v", err)
+	}
+
+	if got := u.selectedVaultRemoteSyncMode; got != appstate.SyncModeManual {
+		t.Fatalf("selectedVaultRemoteSyncMode = %q, want manual", got)
+	}
+	if got := u.recentRemotes[0].SyncMode; got != string(appstate.SyncModeManual) {
+		t.Fatalf("recentRemotes[0].SyncMode = %q, want manual", got)
+	}
+}
+
+func TestUIRemoveSelectedRemoteBindingActionClearsVaultBindingAndRecentRefs(t *testing.T) {
+	t.Parallel()
+
+	key := vault.MasterKey{Password: "correct horse battery staple"}
+	currentPath := filepath.Join(t.TempDir(), "current.kdbx")
+	writeKDBXMainTestFile(t, currentPath, vault.Model{
+		Entries: []vault.Entry{{
+			ID:       "remote-creds-1",
+			Title:    "Bellagio WebDAV Sign-In",
+			Username: "linuscaldwell",
+			Password: "bellagio-pass-1",
+			Path:     []string{"Crew", "Internet"},
+		}},
+		RemoteProfiles: []vault.RemoteProfile{{
+			ID:      "family-webdav",
+			Name:    "Family Vault",
+			Backend: vault.RemoteBackendWebDAV,
+			BaseURL: "https://dav.example.invalid/remote.php/dav",
+			Path:    "files/family/keepass.kdbx",
+		}},
+	}, key)
+
+	dir := t.TempDir()
+	u := newUIWithSession("desktop", &session.Manager{}, statePaths{
+		DefaultSaveAsPath: filepath.Join(dir, "vault.kdbx"),
+		RecentVaultsPath:  filepath.Join(dir, "recent-vaults.json"),
+		RecentRemotesPath: filepath.Join(dir, "recent-remotes.json"),
+		UIPreferencesPath: filepath.Join(dir, "ui-prefs.json"),
+	})
+	u.masterPassword.SetText(key.Password)
+	u.vaultPath.SetText(currentPath)
+	u.recentRemotes = []recentRemoteRecord{{
+		BaseURL:           "https://dav.example.invalid/remote.php/dav",
+		Path:              "files/family/keepass.kdbx",
+		LocalVaultPath:    currentPath,
+		RemoteProfileID:   "family-webdav",
+		CredentialEntryID: "remote-creds-1",
+		SyncMode:          string(appstate.SyncModeAutomaticOnOpenSave),
+	}}
+	if err := u.openVaultAction(); err != nil {
+		t.Fatalf("openVaultAction() error = %v", err)
+	}
+
+	if err := u.removeSelectedRemoteBindingAction(); err != nil {
+		t.Fatalf("removeSelectedRemoteBindingAction() error = %v", err)
+	}
+
+	if got := u.selectedVaultRemoteProfileID; got != "" {
+		t.Fatalf("selectedVaultRemoteProfileID = %q, want empty", got)
+	}
+	if got := u.selectedVaultRemoteCredentialEntryID; got != "" {
+		t.Fatalf("selectedVaultRemoteCredentialEntryID = %q, want empty", got)
+	}
+	if got := u.selectedVaultRemoteSyncMode; got != appstate.SyncModeManual {
+		t.Fatalf("selectedVaultRemoteSyncMode = %q, want manual", got)
+	}
+	if got := u.recentRemotes[0].RemoteProfileID; got != "" {
+		t.Fatalf("recentRemotes[0].RemoteProfileID = %q, want empty", got)
+	}
+	if got := u.recentRemotes[0].CredentialEntryID; got != "" {
+		t.Fatalf("recentRemotes[0].CredentialEntryID = %q, want empty", got)
+	}
+	if got := u.recentRemotes[0].SyncMode; got != "" {
+		t.Fatalf("recentRemotes[0].SyncMode = %q, want empty", got)
+	}
+	if got := u.state.StatusMessage; got != "Remote sync is no longer set up for this vault." {
+		t.Fatalf("StatusMessage = %q, want removal status", got)
+	}
+	if u.shouldShowDirectRemoteSyncShortcut() {
+		t.Fatal("shouldShowDirectRemoteSyncShortcut() = true, want false after removing binding")
+	}
+	if !u.shouldShowRemoteSyncSetupShortcut() {
+		t.Fatal("shouldShowRemoteSyncSetupShortcut() = false, want true after removing binding")
+	}
+
+	reopened := newUIWithSession("desktop", &session.Manager{})
+	reopened.masterPassword.SetText(key.Password)
+	reopened.vaultPath.SetText(currentPath)
+	if err := reopened.openVaultAction(); err != nil {
+		t.Fatalf("reopened.openVaultAction() error = %v", err)
+	}
+	if got := len(reopened.availableRemoteProfiles()); got != 0 {
+		t.Fatalf("len(reopened.availableRemoteProfiles()) = %d, want 0", got)
+	}
+	if got := len(reopened.availableRemoteCredentialEntries()); got != 0 {
+		t.Fatalf("len(reopened.availableRemoteCredentialEntries()) = %d, want 0", got)
+	}
+}
+
+func TestUISaveCurrentRemoteBindingActionPersistsBindingIntoVault(t *testing.T) {
+	t.Parallel()
+
+	u := newUIWithModel("desktop", vault.Model{})
+	u.currentPath = []string{"Crew", "Internet"}
+	u.vaultPath.SetText("/tmp/family.kdbx")
+	u.remoteBaseURL.SetText("https://dav.example.invalid/remote.php/dav")
+	u.remotePath.SetText("files/family/keepass.kdbx")
+	u.remoteUsername.SetText("linuscaldwell")
+	u.remotePassword.SetText("bellagio-pass-1")
+
+	if err := u.saveCurrentRemoteBindingAction(); err != nil {
+		t.Fatalf("saveCurrentRemoteBindingAction() error = %v", err)
+	}
+
+	profiles := u.availableRemoteProfiles()
+	if len(profiles) != 1 {
+		t.Fatalf("len(availableRemoteProfiles()) = %d, want 1", len(profiles))
+	}
+	if profiles[0].BaseURL != "https://dav.example.invalid/remote.php/dav" {
+		t.Fatalf("saved profile = %#v, want persisted base URL", profiles[0])
+	}
+
+	entries := u.availableRemoteCredentialEntries()
+	var found bool
+	for _, entry := range entries {
+		if entry.Username == "linuscaldwell" && entry.Password == "bellagio-pass-1" {
+			found = true
+			if !slices.Equal(entry.Path, []string{"Crew", "Internet"}) {
+				t.Fatalf("credential path = %v, want [Crew Internet]", entry.Path)
+			}
+			if entry.URL != "https://dav.example.invalid/remote.php/dav" {
+				t.Fatalf("credential URL = %q, want remote.php/dav URL", entry.URL)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("availableRemoteCredentialEntries() = %#v, want persisted linuscaldwell/bellagio-pass-1 entry", entries)
+	}
+
+	if got := u.selectedVaultRemoteProfileID; got == "" {
+		t.Fatal("selectedVaultRemoteProfileID = empty, want selected saved profile")
+	}
+	if got := u.selectedVaultRemoteCredentialEntryID; got == "" {
+		t.Fatal("selectedVaultRemoteCredentialEntryID = empty, want selected saved credential entry")
+	}
+	if !u.state.Dirty {
+		t.Fatal("state.Dirty = false, want true after saving binding into vault")
+	}
+}
+
+func TestUIAdvancedSyncMatchingRemoteCredentialEntriesUsesBaseURL(t *testing.T) {
+	t.Parallel()
+
+	u := newUIWithModel("desktop", vault.Model{
+		Entries: []vault.Entry{
+			{ID: "entry-1", Title: "Bellagio", Username: "rustyryan", URL: "https://dav.example.invalid/remote.php/dav/", Path: []string{"Crew", "Internet"}},
+			{ID: "entry-2", Title: "Vault Console", Username: "dannyocean", URL: "https://vault.crew.example.invalid", Path: []string{"Crew", "Internet"}},
+			{ID: "entry-3", Title: "Bellagio WebDAV Sign-In", Username: "linuscaldwell", URL: "https://dav.example.invalid/remote.php/dav", Path: []string{"Crew", "Internet"}},
+		},
+	})
+	u.syncSourceMode = syncSourceRemote
+	u.syncRemoteBaseURL.SetText("https://dav.example.invalid/remote.php/dav")
+
+	got := u.matchingAdvancedSyncRemoteCredentialEntries()
+	if len(got) != 2 {
+		t.Fatalf("len(matchingAdvancedSyncRemoteCredentialEntries()) = %d, want 2", len(got))
+	}
+	if got[0].ID != "entry-1" || got[1].ID != "entry-3" {
+		t.Fatalf("matchingAdvancedSyncRemoteCredentialEntries() = %#v, want Bellagio and Bellagio WebDAV Sign-In matches", got)
+	}
+}
+
+func TestUIAdvancedSyncMatchingRemoteCredentialEntriesUsesSavedBindingForCurrentVault(t *testing.T) {
+	t.Parallel()
+
+	localVaultPath := filepath.Join(t.TempDir(), "family.kdbx")
+	u := newUIWithState("desktop", &uiSession{model: vault.Model{
+		Entries: []vault.Entry{
+			{ID: "remote-creds-1", Title: "Bellagio WebDAV Sign-In", Username: "linuscaldwell", Path: []string{"Crew", "Internet"}},
+			{ID: "entry-2", Title: "Vault Console", Username: "dannyocean", URL: "https://vault.crew.example.invalid", Path: []string{"Crew", "Internet"}},
+		},
+		RemoteProfiles: []vault.RemoteProfile{{
+			ID:      "family-webdav",
+			Name:    "Family Vault",
+			Backend: vault.RemoteBackendWebDAV,
+			BaseURL: "https://dav.example.invalid/remote.php/dav",
+			Path:    "files/family/keepass.kdbx",
+		}},
+	}}, statePaths{
+		DefaultSaveAsPath: filepath.Join(t.TempDir(), "default.kdbx"),
+		RecentVaultsPath:  filepath.Join(t.TempDir(), "recent-vaults.json"),
+		RecentRemotesPath: filepath.Join(t.TempDir(), "recent-remotes.json"),
+		UIPreferencesPath: filepath.Join(t.TempDir(), "ui-prefs.json"),
+	})
+	u.vaultPath.SetText(localVaultPath)
+	u.syncSourceMode = syncSourceRemote
+	u.syncRemoteBaseURL.SetText("https://dav.example.invalid/remote.php/dav")
+	u.syncRemotePath.SetText("files/family/keepass.kdbx")
+	u.recentRemotes = []recentRemoteRecord{{
+		BaseURL:           "https://dav.example.invalid/remote.php/dav",
+		Path:              "files/family/keepass.kdbx",
+		LocalVaultPath:    localVaultPath,
+		RemoteProfileID:   "family-webdav",
+		CredentialEntryID: "remote-creds-1",
+	}}
+
+	got := u.matchingAdvancedSyncRemoteCredentialEntries()
+	if len(got) != 1 {
+		t.Fatalf("len(matchingAdvancedSyncRemoteCredentialEntries()) = %d, want 1 from saved binding", len(got))
+	}
+	if got[0].ID != "remote-creds-1" {
+		t.Fatalf("matchingAdvancedSyncRemoteCredentialEntries() = %#v, want remote-creds-1 from saved binding", got)
+	}
+}
+
+func TestUIApplyAdvancedSyncRemoteCredentialEntryFillsCredentials(t *testing.T) {
+	t.Parallel()
+
+	u := newUIWithModel("desktop", vault.Model{})
+	entry := vault.Entry{
+		ID:       "remote-creds-1",
+		Title:    "Bellagio WebDAV Sign-In",
+		Username: "linuscaldwell",
+		Password: "bellagio-pass-1",
+		URL:      "https://dav.example.invalid/remote.php/dav",
+	}
+
+	u.applyAdvancedSyncRemoteCredentialEntry(entry)
+
+	if got := u.syncRemoteUsername.Text(); got != "linuscaldwell" {
+		t.Fatalf("syncRemoteUsername = %q, want linuscaldwell", got)
+	}
+	if got := u.syncRemotePassword.Text(); got != "bellagio-pass-1" {
+		t.Fatalf("syncRemotePassword = %q, want bellagio-pass-1", got)
+	}
+	if got := u.selectedSyncRemoteCredentialEntryID; got != "remote-creds-1" {
+		t.Fatalf("selectedSyncRemoteCredentialEntryID = %q, want remote-creds-1", got)
+	}
+}
+
+func TestUISaveCurrentRemoteBindingActionRequiresCompleteRemoteSignIn(t *testing.T) {
+	t.Parallel()
+
+	u := newUIWithModel("desktop", vault.Model{})
+	u.vaultPath.SetText("/tmp/family.kdbx")
+	u.remoteBaseURL.SetText("https://dav.example.invalid/remote.php/dav")
+	u.remotePath.SetText("files/family/keepass.kdbx")
+
+	if err := u.saveCurrentRemoteBindingAction(); err == nil {
+		t.Fatal("saveCurrentRemoteBindingAction() error = nil, want validation error")
 	}
 }
 
@@ -4469,7 +6687,6 @@ func TestSwitchToLifecycleSelectionResetsLockedLocalSession(t *testing.T) {
 	u.remotePath.SetText("vaults/remote.kdbx")
 	u.remoteUsername.SetText("dannyocean")
 	u.remotePassword.SetText("topsecret")
-	u.rememberRemoteAuth.Value = true
 	u.masterPassword.SetText("correct horse battery staple")
 	u.keyFilePath.SetText("/vaults/keyfile.keyx")
 	u.search.SetText("crew")
@@ -4500,9 +6717,6 @@ func TestSwitchToLifecycleSelectionResetsLockedLocalSession(t *testing.T) {
 	}
 	if got := u.remotePassword.Text(); got != "" {
 		t.Fatalf("remotePassword = %q, want empty", got)
-	}
-	if u.rememberRemoteAuth.Value {
-		t.Fatal("rememberRemoteAuth = true, want false")
 	}
 	if got := u.masterPassword.Text(); got != "" {
 		t.Fatalf("masterPassword = %q, want empty", got)
@@ -4537,7 +6751,6 @@ func TestSwitchToLifecycleSelectionResetsLockedRemoteSession(t *testing.T) {
 	u.remotePath.SetText("vaults/remote.kdbx")
 	u.remoteUsername.SetText("rustyryan")
 	u.remotePassword.SetText("topsecret")
-	u.rememberRemoteAuth.Value = true
 
 	u.switchToLifecycleSelection("remote")
 
@@ -4561,9 +6774,6 @@ func TestSwitchToLifecycleSelectionResetsLockedRemoteSession(t *testing.T) {
 	}
 	if got := u.remotePassword.Text(); got != "" {
 		t.Fatalf("remotePassword = %q, want empty", got)
-	}
-	if u.rememberRemoteAuth.Value {
-		t.Fatal("rememberRemoteAuth = true, want false")
 	}
 }
 
@@ -4644,90 +6854,43 @@ func TestFriendlyRecentRemoteLabelUsesVaultNameBeforeHost(t *testing.T) {
 	}
 }
 
-func TestRecentRemoteStoredAuthSummaryDescribesSavedCredentialState(t *testing.T) {
-	t.Parallel()
-
-	tests := []struct {
-		name   string
-		record recentRemoteRecord
-		want   string
-	}{
-		{
-			name:   "location_only",
-			record: recentRemoteRecord{},
-			want:   "location only",
-		},
-		{
-			name:   "username_only",
-			record: recentRemoteRecord{Username: "alice"},
-			want:   "saved username",
-		},
-		{
-			name:   "password_only",
-			record: recentRemoteRecord{Password: "token-1"},
-			want:   "saved password",
-		},
-		{
-			name:   "full_sign_in",
-			record: recentRemoteRecord{Username: "alice", Password: "token-1"},
-			want:   "saved username and password",
-		},
-	}
-
-	for _, tt := range tests {
-		tt := tt
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-
-			if got := recentRemoteStoredAuthSummary(tt.record); got != tt.want {
-				t.Fatalf("recentRemoteStoredAuthSummary(%+v) = %q, want %q", tt.record, got, tt.want)
-			}
-		})
-	}
-}
-
-func TestUIRemotePreferencesCurrentSummaryExplainsWhatWillBeRemembered(t *testing.T) {
+func TestUIRemotePreferencesCurrentSummaryExplainsVaultBackedCredentialFlow(t *testing.T) {
 	t.Parallel()
 
 	u := newUIWithSession("desktop", &session.Manager{})
 	u.remoteBaseURL.SetText("https://dav.example.com")
 	u.remotePath.SetText("vaults/home.kdbx")
 
-	if got := u.remotePreferencesCurrentSummary(); got != "Current choice: KeePassGO will remember only the WebDAV location for this connection." {
-		t.Fatalf("remotePreferencesCurrentSummary() = %q, want location-only guidance", got)
+	if got := u.remotePreferencesCurrentSummary(); got != "Current choice: KeePassGO remembers this connection's location only. Remote credentials belong in the vault, not device state." {
+		t.Fatalf("remotePreferencesCurrentSummary() = %q, want location-only vault guidance", got)
 	}
 
-	u.rememberRemoteAuth.Value = true
-	if got := u.remotePreferencesCurrentSummary(); got != "Current choice: sign-in retention is enabled, but no username or password is entered yet." {
-		t.Fatalf("remotePreferencesCurrentSummary() = %q, want empty-sign-in guidance", got)
-	}
-
-	u.remoteUsername.SetText("alice")
-	if got := u.remotePreferencesCurrentSummary(); got != "Current choice: a successful open will save the entered sign-in for this connection on this device." {
-		t.Fatalf("remotePreferencesCurrentSummary() = %q, want pending-save guidance", got)
-	}
-
-	u.recentRemotes = []recentRemoteRecord{{
-		BaseURL:  "https://dav.example.com",
-		Path:     "vaults/home.kdbx",
-		Username: "alice",
-		Password: "secret-1",
-	}}
-	if got := u.remotePreferencesCurrentSummary(); got != "Current choice: a successful open will update the saved sign-in for this connection on this device." {
-		t.Fatalf("remotePreferencesCurrentSummary() = %q, want saved-sign-in guidance", got)
+	u.remoteUsername.SetText("debbieocean")
+	if got := u.remotePreferencesCurrentSummary(); got != "Current choice: the entered WebDAV sign-in is used for this open. To persist it, store it in the vault and bind this vault to the remote profile." {
+		t.Fatalf("remotePreferencesCurrentSummary() = %q, want vault-storage guidance", got)
 	}
 }
 
-func TestUIRemotePreferencesHelpExplainsSavedFieldsAndRetention(t *testing.T) {
+func TestUIRemotePreferencesHelpExplainsLocationOnlyRetention(t *testing.T) {
 	t.Parallel()
 
 	u := newUIWithSession("desktop", &session.Manager{})
 
-	if got := u.remotePreferencesAlwaysSavedSummary(); got != "Recent Connections always stores the WebDAV base URL, remote path, and the last group you opened for that connection." {
+	if got := u.remotePreferencesAlwaysSavedSummary(); got != "Recent Connections stores only the WebDAV base URL, remote path, and the last group you opened for that connection." {
 		t.Fatalf("remotePreferencesAlwaysSavedSummary() = %q, want saved-fields guidance", got)
 	}
-	if got := u.remotePreferencesRetentionSummary(); got != "KeePassGO keeps up to six recent connections. Turning off Remember sign-in and reopening rewrites that connection without the saved username or password." {
-		t.Fatalf("remotePreferencesRetentionSummary() = %q, want retention guidance", got)
+	if got := u.remotePreferencesRetentionSummary(); got != "KeePassGO keeps up to six recent connections. Store remote credentials in the vault if this connection should persist across devices or reinstalls." {
+		t.Fatalf("remotePreferencesRetentionSummary() = %q, want vault retention guidance", got)
+	}
+}
+
+func TestUIRemotePreferencesPersistenceSummaryExplainsVaultBindingFlow(t *testing.T) {
+	t.Parallel()
+
+	u := newUIWithSession("desktop", &session.Manager{})
+
+	if got := u.remotePreferencesPersistenceSummary(); got != "After a successful remote open, KeePassGO can keep a local cache vault and store the shared remote target plus this user's credential entry in the vault itself." {
+		t.Fatalf("remotePreferencesPersistenceSummary() = %q, want local-first vault-binding guidance", got)
 	}
 }
 
@@ -4760,13 +6923,171 @@ func TestUIRemoteOpenButtonLabelOffersRetryAfterFailure(t *testing.T) {
 	u := newUIWithSession("desktop", &session.Manager{})
 	u.lifecycleMode = "remote"
 
-	if got := u.remoteOpenButtonLabel(); got != "Open Remote Vault" {
-		t.Fatalf("remoteOpenButtonLabel() = %q, want %q", got, "Open Remote Vault")
+	if got := u.remoteOpenButtonLabel(); got != "Create Local Cache" {
+		t.Fatalf("remoteOpenButtonLabel() = %q, want %q", got, "Create Local Cache")
 	}
 
 	u.state.ErrorMessage = "open remote vault failed: dial tcp timeout"
-	if got := u.remoteOpenButtonLabel(); got != "Retry Remote Vault" {
-		t.Fatalf("remoteOpenButtonLabel() after error = %q, want %q", got, "Retry Remote Vault")
+	if got := u.remoteOpenButtonLabel(); got != "Retry Local Cache Setup" {
+		t.Fatalf("remoteOpenButtonLabel() after error = %q, want %q", got, "Retry Local Cache Setup")
+	}
+
+	u.loadingMessage = "Opening..."
+	u.state.ErrorMessage = ""
+	if got := u.remoteOpenButtonLabel(); got != "Creating Local Cache..." {
+		t.Fatalf("remoteOpenButtonLabel() while busy = %q, want %q", got, "Creating Local Cache...")
+	}
+}
+
+func TestUIRemoteLifecycleMessageUsesLocalCacheLanguageForBoundRemote(t *testing.T) {
+	t.Parallel()
+
+	u := newUIWithSession("desktop", &session.Manager{})
+	u.lifecycleMode = "remote"
+	u.applyRecentRemoteRecord(recentRemoteRecord{
+		BaseURL:           "https://dav.example.invalid",
+		Path:              "vaults/home.kdbx",
+		LocalVaultPath:    "/vaults/cache/home.kdbx",
+		RemoteProfileID:   "remote-profile-1",
+		CredentialEntryID: "remote-creds-1",
+	})
+
+	if got := u.remoteLifecycleMessage(); got != "Open the local cache for this remote vault, then unlock and sync it with the vault-stored remote settings." {
+		t.Fatalf("remoteLifecycleMessage() = %q, want local-cache guidance", got)
+	}
+}
+
+func TestUIRemoteLifecycleMessageUsesLocalFirstSetupLanguageForFirstRemoteOpen(t *testing.T) {
+	t.Parallel()
+
+	u := newUIWithSession("desktop", &session.Manager{})
+	u.lifecycleMode = "remote"
+
+	if got := u.remoteLifecycleMessage(); got != "Open a remote vault to create this device's local cache. After the first open, save the remote in the vault to reuse remote sync directly." {
+		t.Fatalf("remoteLifecycleMessage() = %q, want local-first remote setup guidance", got)
+	}
+}
+
+func TestUIRemoteLifecycleSetupSummaryExplainsCacheAndBindingFlow(t *testing.T) {
+	t.Parallel()
+
+	u := newUIWithSession("desktop", &session.Manager{})
+
+	if got := u.remoteLifecycleSetupSummary(); got != "The first remote open creates a local KDBX cache on this device. Save the remote in the vault afterward to turn that cache into a reusable sync target." {
+		t.Fatalf("remoteLifecycleSetupSummary() = %q, want local-cache bootstrap guidance", got)
+	}
+}
+
+func TestUISaveCurrentRemoteBindingHeadingExplainsVaultBinding(t *testing.T) {
+	t.Parallel()
+
+	u := newUIWithSession("desktop", &session.Manager{})
+
+	if got := u.saveCurrentRemoteBindingHeading(); got != "Bind this local vault to the current remote target" {
+		t.Fatalf("saveCurrentRemoteBindingHeading() = %q, want vault binding guidance", got)
+	}
+}
+
+func TestUISaveCurrentRemoteBindingButtonLabelUsesSyncLanguage(t *testing.T) {
+	t.Parallel()
+
+	u := newUIWithSession("desktop", &session.Manager{})
+
+	if got := u.saveCurrentRemoteBindingButtonLabel(); got != "Save Remote In Vault" {
+		t.Fatalf("saveCurrentRemoteBindingButtonLabel() = %q, want sync-target language", got)
+	}
+}
+
+func TestUIRemoteOpenButtonLabelUsesLocalCacheLanguageForBoundRemote(t *testing.T) {
+	t.Parallel()
+
+	u := newUIWithSession("desktop", &session.Manager{})
+	u.lifecycleMode = "remote"
+	u.applyRecentRemoteRecord(recentRemoteRecord{
+		BaseURL:           "https://dav.example.invalid",
+		Path:              "vaults/home.kdbx",
+		LocalVaultPath:    "/vaults/cache/home.kdbx",
+		RemoteProfileID:   "remote-profile-1",
+		CredentialEntryID: "remote-creds-1",
+	})
+
+	if got := u.remoteOpenButtonLabel(); got != "Open Cached Vault" {
+		t.Fatalf("remoteOpenButtonLabel() = %q, want %q", got, "Open Cached Vault")
+	}
+
+	u.state.ErrorMessage = "open remote vault failed: dial tcp timeout"
+	if got := u.remoteOpenButtonLabel(); got != "Retry Cached Vault" {
+		t.Fatalf("remoteOpenButtonLabel() after error = %q, want %q", got, "Retry Cached Vault")
+	}
+}
+
+func TestUISelectedRemoteCardUsesLocalCacheSummaryForBoundRemote(t *testing.T) {
+	t.Parallel()
+
+	u := newUIWithSession("desktop", &session.Manager{})
+	u.lifecycleMode = "remote"
+	u.applyRecentRemoteRecord(recentRemoteRecord{
+		BaseURL:           "https://dav.example.invalid",
+		Path:              "vaults/home.kdbx",
+		LocalVaultPath:    "/vaults/cache/home.kdbx",
+		RemoteProfileID:   "remote-profile-1",
+		CredentialEntryID: "remote-creds-1",
+	})
+	u.recentRemotes = []recentRemoteRecord{{
+		BaseURL:           "https://dav.example.invalid",
+		Path:              "vaults/home.kdbx",
+		LocalVaultPath:    "/vaults/cache/home.kdbx",
+		RemoteProfileID:   "remote-profile-1",
+		CredentialEntryID: "remote-creds-1",
+		LastGroup:         []string{"Root", "Internet"},
+	}}
+
+	if got := u.selectedRemoteCardHeading(); got != "CACHED VAULT" {
+		t.Fatalf("selectedRemoteCardHeading() = %q, want %q", got, "CACHED VAULT")
+	}
+	if got := u.selectedRemoteCardPrimaryText(); got != "home.kdbx" {
+		t.Fatalf("selectedRemoteCardPrimaryText() = %q, want %q", got, "home.kdbx")
+	}
+	gotDetails := u.selectedRemoteCardDetailLines()
+	wantDetails := []string{
+		"/vaults/cache",
+		"Sync target: home.kdbx · dav.example.invalid",
+		"Last group: Root / Internet",
+	}
+	if !slices.Equal(gotDetails, wantDetails) {
+		t.Fatalf("selectedRemoteCardDetailLines() = %v, want %v", gotDetails, wantDetails)
+	}
+}
+
+func TestUISelectedRemoteCardUsesConnectionSummaryWithoutLocalCache(t *testing.T) {
+	t.Parallel()
+
+	u := newUIWithSession("desktop", &session.Manager{})
+	u.lifecycleMode = "remote"
+	u.applyRecentRemoteRecord(recentRemoteRecord{
+		BaseURL: "https://dav.example.invalid",
+		Path:    "vaults/home.kdbx",
+	})
+	u.recentRemotes = []recentRemoteRecord{{
+		BaseURL:   "https://dav.example.invalid",
+		Path:      "vaults/home.kdbx",
+		LastGroup: []string{"Root", "Internet"},
+	}}
+
+	if got := u.selectedRemoteCardHeading(); got != "SELECTED CONNECTION" {
+		t.Fatalf("selectedRemoteCardHeading() = %q, want %q", got, "SELECTED CONNECTION")
+	}
+	if got := u.selectedRemoteCardPrimaryText(); got != "home.kdbx · dav.example.invalid" {
+		t.Fatalf("selectedRemoteCardPrimaryText() = %q, want %q", got, "home.kdbx · dav.example.invalid")
+	}
+	gotDetails := u.selectedRemoteCardDetailLines()
+	wantDetails := []string{
+		"Path: vaults/home.kdbx",
+		"Server: https://dav.example.invalid",
+		"Last group: Root / Internet",
+	}
+	if !slices.Equal(gotDetails, wantDetails) {
+		t.Fatalf("selectedRemoteCardDetailLines() = %v, want %v", gotDetails, wantDetails)
 	}
 }
 
@@ -4796,9 +7117,14 @@ func TestUIOpenRemoteVaultRestoresLastOpenedGroupForThatConnection(t *testing.T)
 	}))
 	defer server.Close()
 
-	first := newUIWithSession("desktop", &session.Manager{})
-	first.recentRemotesPath = statePath
-	first.recentRemotes = nil
+	paths := statePaths{
+		DefaultSaveAsPath: filepath.Join(dir, "vault.kdbx"),
+		RecentVaultsPath:  filepath.Join(dir, "recent-vaults.json"),
+		RecentRemotesPath: statePath,
+		UIPreferencesPath: filepath.Join(dir, "ui-prefs.json"),
+	}
+
+	first := newUIWithState("desktop", &session.Manager{}, paths)
 	first.lifecycleMode = "remote"
 	first.masterPassword.SetText("correct horse battery staple")
 	first.remoteBaseURL.SetText(server.URL)
@@ -4811,10 +7137,7 @@ func TestUIOpenRemoteVaultRestoresLastOpenedGroupForThatConnection(t *testing.T)
 	first.syncedPath = []string{"Root", "Internet"}
 	first.noteCurrentRemotePath()
 
-	reopened := newUIWithSession("desktop", &session.Manager{})
-	reopened.recentRemotesPath = statePath
-	reopened.recentRemotes = nil
-	reopened.loadRecentRemotes()
+	reopened := newUIWithState("desktop", &session.Manager{}, paths)
 	reopened.lifecycleMode = "remote"
 	reopened.masterPassword.SetText("correct horse battery staple")
 	reopened.remoteBaseURL.SetText(server.URL)
@@ -4825,6 +7148,161 @@ func TestUIOpenRemoteVaultRestoresLastOpenedGroupForThatConnection(t *testing.T)
 
 	if got := reopened.state.CurrentPath; !slices.Equal(got, []string{"Root", "Internet"}) {
 		t.Fatalf("state.CurrentPath after reopen = %v, want [Root Internet]", got)
+	}
+}
+
+func TestUIOpenRemoteActionMaterializesLocalCacheAndBinding(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	cachePath := filepath.Join(dir, "remote-cache.kdbx")
+	paths := statePaths{
+		DefaultSaveAsPath: cachePath,
+		RecentVaultsPath:  filepath.Join(dir, "recent-vaults.json"),
+		RecentRemotesPath: filepath.Join(dir, "recent-remotes.json"),
+		UIPreferencesPath: filepath.Join(dir, "ui-prefs.json"),
+	}
+	key := vault.MasterKey{Password: "correct horse battery staple"}
+
+	var encoded bytes.Buffer
+	if err := vault.SaveKDBXWithKey(&encoded, vault.Model{
+		Entries: []vault.Entry{
+			{ID: "entry-1", Title: "Vault Console", Path: []string{"Root", "Internet"}},
+		},
+	}, key); err != nil {
+		t.Fatalf("SaveKDBXWithKey() error = %v", err)
+	}
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		username, password, ok := r.BasicAuth()
+		if !ok || username != "linuscaldwell" || password != "bellagio-pass-1" {
+			t.Fatalf("BasicAuth() = (%q, %q, %t), want (linuscaldwell, bellagio-pass-1, true)", username, password, ok)
+		}
+		if r.Method != http.MethodGet {
+			t.Fatalf("method = %s, want GET", r.Method)
+		}
+		w.Header().Set("ETag", "\"v1\"")
+		_, _ = w.Write(encoded.Bytes())
+	}))
+	defer server.Close()
+
+	u := newUIWithState("desktop", &session.Manager{}, paths)
+	u.lifecycleMode = "remote"
+	u.masterPassword.SetText(key.Password)
+	u.remoteBaseURL.SetText(server.URL)
+	u.remotePath.SetText("vault.kdbx")
+	u.remoteUsername.SetText("linuscaldwell")
+	u.remotePassword.SetText("bellagio-pass-1")
+
+	if err := u.openRemoteAction(); err != nil {
+		t.Fatalf("openRemoteAction() error = %v", err)
+	}
+
+	if got := u.vaultPath.Text(); got != cachePath {
+		t.Fatalf("vaultPath = %q, want %q", got, cachePath)
+	}
+	if _, err := os.Stat(cachePath); err != nil {
+		t.Fatalf("Stat(cachePath) error = %v", err)
+	}
+	if got := len(u.recentRemotes); got != 1 {
+		t.Fatalf("len(recentRemotes) = %d, want 1", got)
+	}
+	record := u.recentRemotes[0]
+	if record.LocalVaultPath != cachePath {
+		t.Fatalf("recentRemotes[0].LocalVaultPath = %q, want %q", record.LocalVaultPath, cachePath)
+	}
+	if record.RemoteProfileID == "" || record.CredentialEntryID == "" {
+		t.Fatalf("recentRemotes[0] = %#v, want binding ids populated", record)
+	}
+
+	var reopened session.Manager
+	if err := reopened.Open(cachePath, key); err != nil {
+		t.Fatalf("Open(cachePath) error = %v", err)
+	}
+	model, err := reopened.Current()
+	if err != nil {
+		t.Fatalf("Current() error = %v", err)
+	}
+	if got := len(model.RemoteProfiles); got != 1 {
+		t.Fatalf("len(RemoteProfiles) = %d, want 1", got)
+	}
+	if got := model.RemoteProfiles[0].BaseURL; got != server.URL {
+		t.Fatalf("RemoteProfiles[0].BaseURL = %q, want %q", got, server.URL)
+	}
+	entry, err := model.EntryByID(record.CredentialEntryID)
+	if err != nil {
+		t.Fatalf("EntryByID(%q) error = %v", record.CredentialEntryID, err)
+	}
+	if entry.Username != "linuscaldwell" || entry.Password != "bellagio-pass-1" {
+		t.Fatalf("credential entry = %#v, want linuscaldwell/bellagio-pass-1", entry)
+	}
+}
+
+func TestUIStartOpenRemoteActionMaterializesLocalCacheAndBinding(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	cachePath := filepath.Join(dir, "remote-cache.kdbx")
+	paths := statePaths{
+		DefaultSaveAsPath: cachePath,
+		RecentVaultsPath:  filepath.Join(dir, "recent-vaults.json"),
+		RecentRemotesPath: filepath.Join(dir, "recent-remotes.json"),
+		UIPreferencesPath: filepath.Join(dir, "ui-prefs.json"),
+	}
+	key := vault.MasterKey{Password: "correct horse battery staple"}
+
+	var encoded bytes.Buffer
+	if err := vault.SaveKDBXWithKey(&encoded, vault.Model{
+		Entries: []vault.Entry{
+			{ID: "entry-1", Title: "Vault Console", Path: []string{"Root", "Internet"}},
+		},
+	}, key); err != nil {
+		t.Fatalf("SaveKDBXWithKey() error = %v", err)
+	}
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		username, password, ok := r.BasicAuth()
+		if !ok || username != "linuscaldwell" || password != "bellagio-pass-1" {
+			t.Fatalf("BasicAuth() = (%q, %q, %t), want (linuscaldwell, bellagio-pass-1, true)", username, password, ok)
+		}
+		if r.Method != http.MethodGet {
+			t.Fatalf("method = %s, want GET", r.Method)
+		}
+		w.Header().Set("ETag", "\"v1\"")
+		_, _ = w.Write(encoded.Bytes())
+	}))
+	defer server.Close()
+
+	u := newUIWithState("desktop", &session.Manager{}, paths)
+	u.lifecycleMode = "remote"
+	u.masterPassword.SetText(key.Password)
+	u.remoteBaseURL.SetText(server.URL)
+	u.remotePath.SetText("vault.kdbx")
+	u.remoteUsername.SetText("linuscaldwell")
+	u.remotePassword.SetText("bellagio-pass-1")
+
+	u.startOpenRemoteAction()
+	result := waitForBackgroundResult(t, u)
+	u.applyBackgroundResult(result)
+
+	if got := u.state.ErrorMessage; got != "" {
+		t.Fatalf("ErrorMessage after apply = %q, want empty", got)
+	}
+	if got := u.vaultPath.Text(); got != cachePath {
+		t.Fatalf("vaultPath = %q, want %q", got, cachePath)
+	}
+	if _, err := os.Stat(cachePath); err != nil {
+		t.Fatalf("Stat(cachePath) error = %v", err)
+	}
+	if got := len(u.recentRemotes); got != 1 {
+		t.Fatalf("len(recentRemotes) = %d, want 1", got)
+	}
+	record := u.recentRemotes[0]
+	if record.LocalVaultPath != cachePath {
+		t.Fatalf("recentRemotes[0].LocalVaultPath = %q, want %q", record.LocalVaultPath, cachePath)
+	}
+	if record.RemoteProfileID == "" || record.CredentialEntryID == "" {
+		t.Fatalf("recentRemotes[0] = %#v, want binding ids populated", record)
 	}
 }
 
@@ -4851,6 +7329,191 @@ func TestDefaultStatePathsUsesProvidedStateDir(t *testing.T) {
 	}
 	if got := paths.AutofillCachePath; got != filepath.Join(base, "autofill-cache.json") {
 		t.Fatalf("AutofillCachePath = %q, want %q", got, filepath.Join(base, "autofill-cache.json"))
+	}
+	if got := paths.PendingSharedVaultPath; got != filepath.Join(base, "pending-shared-vault.kdbx") {
+		t.Fatalf("PendingSharedVaultPath = %q, want %q", got, filepath.Join(base, "pending-shared-vault.kdbx"))
+	}
+	if got := paths.PendingSharedVaultNamePath; got != filepath.Join(base, "pending-shared-vault-name.txt") {
+		t.Fatalf("PendingSharedVaultNamePath = %q, want %q", got, filepath.Join(base, "pending-shared-vault-name.txt"))
+	}
+}
+
+func TestImportedVaultDestinationUsesIncomingFilenameInsideDefaultDirectory(t *testing.T) {
+	t.Parallel()
+
+	u := newUIWithSession("desktop", &session.Manager{}, statePaths{
+		DefaultSaveAsPath: filepath.Join(t.TempDir(), "vault.kdbx"),
+	})
+
+	got := u.importedVaultDestination("shared-home.kdbx")
+	want := filepath.Join(filepath.Dir(u.defaultSaveAsPath), "shared-home.kdbx")
+	if got != want {
+		t.Fatalf("importedVaultDestination() = %q, want %q", got, want)
+	}
+}
+
+func TestUIImportSharedVaultBytesActionCopiesVaultAndSelectsIt(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	paths := statePaths{
+		DefaultSaveAsPath: filepath.Join(dir, "vault.kdbx"),
+		RecentVaultsPath:  filepath.Join(dir, "recent-vaults.json"),
+		RecentRemotesPath: filepath.Join(dir, "recent-remotes.json"),
+		UIPreferencesPath: filepath.Join(dir, "ui-prefs.json"),
+	}
+	key := vault.MasterKey{Password: "correct horse battery staple"}
+	var encoded bytes.Buffer
+	if err := vault.SaveKDBXWithKey(&encoded, vault.Model{
+		Entries: []vault.Entry{
+			{ID: "entry-1", Title: "Vault Console", Path: []string{"Root", "Internet"}},
+		},
+	}, key); err != nil {
+		t.Fatalf("SaveKDBXWithKey() error = %v", err)
+	}
+
+	u := newUIWithState("phone", &session.Manager{}, paths)
+	u.lifecycleMode = "remote"
+
+	if err := u.importSharedVaultBytesAction("shared-home.kdbx", encoded.Bytes()); err != nil {
+		t.Fatalf("importSharedVaultBytesAction() error = %v", err)
+	}
+
+	wantPath := filepath.Join(dir, "shared-home.kdbx")
+	if got := u.vaultPath.Text(); got != wantPath {
+		t.Fatalf("vaultPath = %q, want %q", got, wantPath)
+	}
+	if got := u.lifecycleMode; got != "local" {
+		t.Fatalf("lifecycleMode = %q, want local", got)
+	}
+	if !u.hasSelectedLifecycleTarget() {
+		t.Fatal("hasSelectedLifecycleTarget() = false, want true after import")
+	}
+	if _, err := os.Stat(wantPath); err != nil {
+		t.Fatalf("Stat(imported vault) error = %v", err)
+	}
+
+	reopened := newUIWithState("phone", &session.Manager{}, paths)
+	reopened.vaultPath.SetText(wantPath)
+	reopened.masterPassword.SetText(key.Password)
+	if err := reopened.openVaultAction(); err != nil {
+		t.Fatalf("openVaultAction(imported) error = %v", err)
+	}
+	reopened.state.NavigateToPath([]string{"Root", "Internet"})
+	reopened.filter()
+	if got := reopened.filteredTitles(); !slices.Equal(got, []string{"Vault Console"}) {
+		t.Fatalf("filteredTitles() = %v, want [Vault Console]", got)
+	}
+}
+
+func TestUIConsumesPendingSharedVaultImportOnStartup(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	paths := statePaths{
+		DefaultSaveAsPath:          filepath.Join(dir, "vault.kdbx"),
+		RecentVaultsPath:           filepath.Join(dir, "recent-vaults.json"),
+		RecentRemotesPath:          filepath.Join(dir, "recent-remotes.json"),
+		UIPreferencesPath:          filepath.Join(dir, "ui-prefs.json"),
+		PendingSharedVaultPath:     filepath.Join(dir, "pending-shared-vault.kdbx"),
+		PendingSharedVaultNamePath: filepath.Join(dir, "pending-shared-vault-name.txt"),
+	}
+	key := vault.MasterKey{Password: "correct horse battery staple"}
+	var encoded bytes.Buffer
+	if err := vault.SaveKDBXWithKey(&encoded, vault.Model{
+		Entries: []vault.Entry{
+			{ID: "entry-1", Title: "Bellagio", Path: []string{"Crew", "Internet"}},
+		},
+	}, key); err != nil {
+		t.Fatalf("SaveKDBXWithKey() error = %v", err)
+	}
+	if err := os.WriteFile(paths.PendingSharedVaultPath, encoded.Bytes(), 0o600); err != nil {
+		t.Fatalf("WriteFile(PendingSharedVaultPath) error = %v", err)
+	}
+	if err := os.WriteFile(paths.PendingSharedVaultNamePath, []byte("crew-shared.kdbx\n"), 0o600); err != nil {
+		t.Fatalf("WriteFile(PendingSharedVaultNamePath) error = %v", err)
+	}
+
+	u := newUIWithState("phone", &session.Manager{}, paths)
+
+	wantPath := filepath.Join(dir, "crew-shared.kdbx")
+	if got := u.vaultPath.Text(); got != wantPath {
+		t.Fatalf("vaultPath = %q, want %q", got, wantPath)
+	}
+	if got := u.lifecycleMode; got != "local" {
+		t.Fatalf("lifecycleMode = %q, want local", got)
+	}
+	if !u.hasSelectedLifecycleTarget() {
+		t.Fatal("hasSelectedLifecycleTarget() = false, want true after pending import")
+	}
+	if _, err := os.Stat(paths.PendingSharedVaultPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("Stat(PendingSharedVaultPath) error = %v, want not exist", err)
+	}
+	if _, err := os.Stat(paths.PendingSharedVaultNamePath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("Stat(PendingSharedVaultNamePath) error = %v, want not exist", err)
+	}
+
+	reopened := newUIWithState("phone", &session.Manager{}, paths)
+	reopened.vaultPath.SetText(wantPath)
+	reopened.masterPassword.SetText(key.Password)
+	if err := reopened.openVaultAction(); err != nil {
+		t.Fatalf("openVaultAction(imported) error = %v", err)
+	}
+	reopened.state.NavigateToPath([]string{"Crew", "Internet"})
+	reopened.filter()
+	if got := reopened.filteredTitles(); !slices.Equal(got, []string{"Bellagio"}) {
+		t.Fatalf("filteredTitles() = %v, want [Bellagio]", got)
+	}
+}
+
+func TestUICurrentShareableVaultPathUsesSelectedVaultPath(t *testing.T) {
+	t.Parallel()
+
+	u := newUIWithSession("phone", &session.Manager{})
+	u.vaultPath.SetText("/vaults/crew-shared.kdbx")
+
+	if got := u.currentShareableVaultPath(); got != "/vaults/crew-shared.kdbx" {
+		t.Fatalf("currentShareableVaultPath() = %q, want %q", got, "/vaults/crew-shared.kdbx")
+	}
+}
+
+func TestUIShareCurrentVaultActionSavesAndSharesCurrentVault(t *testing.T) {
+	t.Parallel()
+
+	session := &saveCaptureSession{}
+	sharer := &captureVaultSharer{}
+	u := newUIWithSession("phone", session)
+	u.vaultSharer = sharer
+	u.vaultPath.SetText("/vaults/crew-shared.kdbx")
+
+	if err := u.shareCurrentVaultAction(); err != nil {
+		t.Fatalf("shareCurrentVaultAction() error = %v", err)
+	}
+	if session.saveCount != 1 {
+		t.Fatalf("shareCurrentVaultAction() saveCount = %d, want 1", session.saveCount)
+	}
+	if got := sharer.path; got != "/vaults/crew-shared.kdbx" {
+		t.Fatalf("ShareVault path = %q, want %q", got, "/vaults/crew-shared.kdbx")
+	}
+	if got := sharer.title; got != "crew-shared.kdbx" {
+		t.Fatalf("ShareVault title = %q, want %q", got, "crew-shared.kdbx")
+	}
+}
+
+func TestUIShareCurrentVaultActionRequiresVaultPath(t *testing.T) {
+	t.Parallel()
+
+	u := newUIWithSession("phone", &saveCaptureSession{}, statePaths{
+		DefaultSaveAsPath: filepath.Join(t.TempDir(), "vault.kdbx"),
+		RecentVaultsPath:  filepath.Join(t.TempDir(), "recent-vaults.json"),
+		RecentRemotesPath: filepath.Join(t.TempDir(), "recent-remotes.json"),
+		UIPreferencesPath: filepath.Join(t.TempDir(), "ui-prefs.json"),
+	})
+	u.vaultSharer = &captureVaultSharer{}
+
+	err := u.shareCurrentVaultAction()
+	if err == nil || err.Error() != errVaultPathRequired {
+		t.Fatalf("shareCurrentVaultAction() error = %v, want %q", err, errVaultPathRequired)
 	}
 }
 
@@ -4966,6 +7629,17 @@ func TestSupportsDesktopFilePicker(t *testing.T) {
 	}
 }
 
+func TestSupportsSharedVaultImport(t *testing.T) {
+	t.Parallel()
+
+	if got := supportsSharedVaultImport("android"); !got {
+		t.Fatal("supportsSharedVaultImport(android) = false, want true")
+	}
+	if got := supportsSharedVaultImport("linux"); got {
+		t.Fatal("supportsSharedVaultImport(linux) = true, want false")
+	}
+}
+
 func TestEnterOnLocalLifecycleScreenDefaultsToOpenVault(t *testing.T) {
 	t.Parallel()
 
@@ -5030,7 +7704,7 @@ func TestMasterPasswordPeekResetsAfterOpeningVault(t *testing.T) {
 	var encoded bytes.Buffer
 	if err := vault.SaveKDBX(&encoded, vault.Model{
 		Entries: []vault.Entry{
-			{ID: "vault-console", Title: "Vault Console", Password: "token-1", Path: []string{"Root", "Internet"}},
+			{ID: "vault-console", Title: "Vault Console", Password: "bellagio-pass-1", Path: []string{"Root", "Internet"}},
 		},
 	}, "correct horse battery staple"); err != nil {
 		t.Fatalf("SaveKDBX() error = %v", err)
@@ -5057,8 +7731,8 @@ func TestPasswordPeekResetsWhenChangingSelectedEntry(t *testing.T) {
 
 	u := newUIWithModel("desktop", vault.Model{
 		Entries: []vault.Entry{
-			{ID: "vault-console", Title: "Vault Console", Password: "token-1", Path: []string{"Root", "Internet"}},
-			{ID: "bellagio", Title: "Bellagio", Password: "token-2", Path: []string{"Root", "Internet"}},
+			{ID: "vault-console", Title: "Vault Console", Password: "bellagio-pass-1", Path: []string{"Root", "Internet"}},
+			{ID: "bellagio", Title: "Bellagio", Password: "bellagio-pass-2", Path: []string{"Root", "Internet"}},
 		},
 	})
 	u.showEntriesSection()
@@ -5143,7 +7817,7 @@ func TestUICopyActionsWriteExpectedClipboardContentsAndSanitizedFeedback(t *test
 				ID:       "vault-console",
 				Title:    "Vault Console",
 				Username: "dannyocean",
-				Password: "token-1",
+				Password: "bellagio-pass-1",
 				URL:      "https://vault.crew.example.invalid",
 				Path:     []string{"Root", "Internet"},
 			},
@@ -5157,7 +7831,7 @@ func TestUICopyActionsWriteExpectedClipboardContentsAndSanitizedFeedback(t *test
 		want   string
 	}{
 		{name: "username", target: clipboard.TargetUsername, label: "copy username", want: "dannyocean"},
-		{name: "password", target: clipboard.TargetPassword, label: "copy password", want: "token-1"},
+		{name: "password", target: clipboard.TargetPassword, label: "copy password", want: "bellagio-pass-1"},
 		{name: "url", target: clipboard.TargetURL, label: "copy URL", want: "https://vault.crew.example.invalid"},
 	}
 
@@ -5198,7 +7872,7 @@ func TestUICopyActionSanitizesClipboardBackendErrors(t *testing.T) {
 				ID:       "vault-console",
 				Title:    "Vault Console",
 				Username: "dannyocean",
-				Password: "token-1",
+				Password: "bellagio-pass-1",
 				URL:      "https://vault.crew.example.invalid",
 				Path:     []string{"Root", "Internet"},
 			},
@@ -5215,7 +7889,7 @@ func TestUICopyActionSanitizesClipboardBackendErrors(t *testing.T) {
 	if u.state.ErrorMessage != clipboard.ErrWriteFailed.Error() {
 		t.Fatalf("state.ErrorMessage = %q, want %q", u.state.ErrorMessage, clipboard.ErrWriteFailed.Error())
 	}
-	if strings.Contains(u.state.ErrorMessage, "token-1") {
+	if strings.Contains(u.state.ErrorMessage, "bellagio-pass-1") {
 		t.Fatalf("state.ErrorMessage = %q, must not contain copied password", u.state.ErrorMessage)
 	}
 	if u.state.StatusMessage != "" {
@@ -5232,7 +7906,7 @@ func TestUIGeneratedPasswordFlowsIntoEditEntryForm(t *testing.T) {
 				ID:       "vault-console",
 				Title:    "Vault Console",
 				Username: "dannyocean",
-				Password: "token-1",
+				Password: "bellagio-pass-1",
 				URL:      "https://vault.crew.example.invalid",
 				Path:     []string{"Root", "Internet"},
 			},
@@ -5250,8 +7924,8 @@ func TestUIGeneratedPasswordFlowsIntoEditEntryForm(t *testing.T) {
 	}
 
 	generated := u.entryPassword.Text()
-	if generated == "token-1" {
-		t.Fatal("entryPassword.Text() = token-1, want a newly generated password")
+	if generated == "bellagio-pass-1" {
+		t.Fatal("entryPassword.Text() = bellagio-pass-1, want a newly generated password")
 	}
 	if len(generated) < passwords.DefaultProfiles()["strong"].Length {
 		t.Fatalf("len(entryPassword.Text()) = %d, want at least %d after generate", len(generated), passwords.DefaultProfiles()["strong"].Length)
@@ -5279,7 +7953,7 @@ func TestUIPasswordRevealTogglesDisplayedPasswordAndLockResetsIt(t *testing.T) {
 				ID:       "vault-console",
 				Title:    "Vault Console",
 				Username: "dannyocean",
-				Password: "token-1",
+				Password: "bellagio-pass-1",
 				Path:     []string{"Root", "Internet"},
 			},
 		},
@@ -5289,13 +7963,13 @@ func TestUIPasswordRevealTogglesDisplayedPasswordAndLockResetsIt(t *testing.T) {
 	u.filter()
 	u.state.SelectedEntryID = "vault-console"
 
-	if got := u.detailPasswordValue(); got != "••••••••" {
-		t.Fatalf("detailPasswordValue() hidden = %q, want %q", got, "••••••••")
+	if got, want := u.detailPasswordValue(), strings.Repeat("•", len("bellagio-pass-1")); got != want {
+		t.Fatalf("detailPasswordValue() hidden = %q, want %q", got, want)
 	}
 
 	u.showPassword = true
-	if got := u.detailPasswordValue(); got != "token-1" {
-		t.Fatalf("detailPasswordValue() revealed = %q, want %q", got, "token-1")
+	if got := u.detailPasswordValue(); got != "bellagio-pass-1" {
+		t.Fatalf("detailPasswordValue() revealed = %q, want %q", got, "bellagio-pass-1")
 	}
 
 	if err := u.lockAction(); err != nil {
@@ -5351,7 +8025,7 @@ func TestUILocalLifecycleActionsUpdateVisibleStatusMessages(t *testing.T) {
 		ID:       "vault-console",
 		Title:    "Vault Console",
 		Username: "dannyocean",
-		Password: "token-1",
+		Password: "bellagio-pass-1",
 		URL:      "https://vault.crew.example.invalid",
 		Path:     []string{"Root", "Internet"},
 	}); err != nil {
@@ -5600,18 +8274,18 @@ func TestUIAPIPolicyTargetActionsUseCurrentContext(t *testing.T) {
 
 	u := newUIWithModel("desktop", vault.Model{
 		Entries: []vault.Entry{
-			{ID: "lights", Title: "Home Assistant", Path: []string{"Crew", "codex"}},
+			{ID: "lights", Title: "Security Office", Path: []string{"Crew", "bashertarr"}},
 		},
 	})
-	u.state.NavigateToPath([]string{"Crew", "codex"})
+	u.state.NavigateToPath([]string{"Crew", "bashertarr"})
 	u.filter()
 	u.state.SelectedEntryID = "lights"
 
 	if err := u.useCurrentGroupForPolicyAction(); err != nil {
 		t.Fatalf("useCurrentGroupForPolicyAction() error = %v", err)
 	}
-	if got := u.apiPolicyPath.Text(); got != "codex" {
-		t.Fatalf("apiPolicyPath.Text() = %q, want %q", got, "codex")
+	if got := u.apiPolicyPath.Text(); got != "bashertarr" {
+		t.Fatalf("apiPolicyPath.Text() = %q, want %q", got, "bashertarr")
 	}
 	if !u.apiPolicyGroupScopeW.Value {
 		t.Fatal("apiPolicyGroupScopeW.Value = false, want true")

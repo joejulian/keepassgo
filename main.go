@@ -1,6 +1,8 @@
 package main
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -135,12 +137,14 @@ type attachmentItem struct {
 }
 
 type statePaths struct {
-	DefaultSaveAsPath string
-	RecentVaultsPath  string
-	RecentRemotesPath string
-	SettingsPath      string
-	UIPreferencesPath string
-	AutofillCachePath string
+	DefaultSaveAsPath          string
+	RecentVaultsPath           string
+	RecentRemotesPath          string
+	SettingsPath               string
+	UIPreferencesPath          string
+	AutofillCachePath          string
+	PendingSharedVaultPath     string
+	PendingSharedVaultNamePath string
 }
 
 type recentVaultRecord struct {
@@ -150,12 +154,17 @@ type recentVaultRecord struct {
 }
 
 type recentRemoteRecord struct {
-	BaseURL   string   `json:"baseUrl"`
-	Path      string   `json:"path"`
-	Username  string   `json:"username,omitempty"`
-	Password  string   `json:"password,omitempty"`
-	LastGroup []string `json:"lastGroup,omitempty"`
-	UsedAt    string   `json:"usedAt,omitempty"`
+	BaseURL           string   `json:"baseUrl"`
+	Path              string   `json:"path"`
+	LocalVaultPath    string   `json:"localVaultPath,omitempty"`
+	RemoteProfileID   string   `json:"remoteProfileId,omitempty"`
+	CredentialEntryID string   `json:"credentialEntryId,omitempty"`
+	SyncMode          string   `json:"syncMode,omitempty"`
+	Username          string   `json:"username,omitempty"`
+	Password          string   `json:"password,omitempty"`
+	LastGroup         []string `json:"lastGroup,omitempty"`
+	UsedAt            string   `json:"usedAt,omitempty"`
+	NeedsMigration    bool     `json:"-"`
 }
 
 type uiPreferences struct {
@@ -208,273 +217,297 @@ const (
 	syncDirectionPush syncDirection = "push"
 )
 
+type syncDialogPurpose string
+
+const (
+	syncDialogPurposeAdvanced    syncDialogPurpose = "advanced"
+	syncDialogPurposeRemoteSetup syncDialogPurpose = "remote-setup"
+)
+
 type ui struct {
-	mode                           string
-	theme                          *material.Theme
-	fileExplorer                   *explorer.Explorer
-	logoHorizontal                 paint.ImageOp
-	splashSquare                   paint.ImageOp
-	search                         widget.Editor
-	vaultPath                      widget.Editor
-	saveAsPath                     widget.Editor
-	remoteBaseURL                  widget.Editor
-	remotePath                     widget.Editor
-	remoteUsername                 widget.Editor
-	remotePassword                 widget.Editor
-	masterPassword                 widget.Editor
-	keyFilePath                    widget.Editor
-	apiTokenName                   widget.Editor
-	apiTokenClientName             widget.Editor
-	apiTokenExpiresAt              widget.Editor
-	apiPolicyOperation             widget.Editor
-	apiPolicyPath                  widget.Editor
-	apiPolicyEntryID               widget.Editor
-	securityCipher                 widget.Editor
-	securityKDF                    widget.Editor
-	entryID                        widget.Editor
-	entryTitle                     widget.Editor
-	entryUsername                  widget.Editor
-	entryPassword                  widget.Editor
-	entryURL                       widget.Editor
-	entryNotes                     widget.Editor
-	entryTags                      widget.Editor
-	entryPath                      widget.Editor
-	entryFields                    widget.Editor
-	customFieldKeys                []widget.Editor
-	customFieldValues              []widget.Editor
-	historyIndex                   widget.Editor
-	groupName                      widget.Editor
-	groupParentPath                widget.Editor
-	passwordProfile                widget.Editor
-	attachmentName                 widget.Editor
-	attachmentPath                 widget.Editor
-	exportAttachmentPath           widget.Editor
-	autofillBrowserAllowlist       widget.Editor
-	autofillAppAllowlist           widget.Editor
-	autofillPackageRules           widget.Editor
-	list                           widget.List
-	groupList                      widget.List
-	detailList                     widget.List
-	apiPolicyList                  widget.List
-	lifecycleList                  widget.List
-	phonePanelList                 widget.List
-	securityDialogList             widget.List
-	remotePrefsDialogList          widget.List
-	recentVaultListState           widget.List
-	recentRemoteListState          widget.List
-	copyUser                       widget.Clickable
-	copyPass                       widget.Clickable
-	copyURL                        widget.Clickable
-	lockVault                      widget.Clickable
-	unlockVault                    widget.Clickable
-	createVault                    widget.Clickable
-	openVault                      widget.Clickable
-	saveVault                      widget.Clickable
-	saveAsVault                    widget.Clickable
-	openRemote                     widget.Clickable
-	changeMasterKey                widget.Clickable
-	synchronizeVault               widget.Clickable
-	toggleSyncMenu                 widget.Clickable
-	toggleMainMenu                 widget.Clickable
-	openAdvancedSync               widget.Clickable
-	openSecuritySettings           widget.Clickable
-	openRemotePrefsHelp            widget.Clickable
-	closeAdvancedSync              widget.Clickable
-	closeSecuritySettings          widget.Clickable
-	closeRemotePrefsHelp           widget.Clickable
-	runAdvancedSync                widget.Clickable
-	saveSecuritySettings           widget.Clickable
-	settingsDensityDense           widget.Clickable
-	settingsDensityComfortable     widget.Clickable
-	settingsContrastStandard       widget.Clickable
-	settingsContrastHigh           widget.Clickable
-	settingsReducedMotionOff       widget.Clickable
-	settingsReducedMotionOn        widget.Clickable
-	settingsKeyboardFocusStandard  widget.Clickable
-	settingsKeyboardFocusProminent widget.Clickable
-	showSettingsSyncLocal          widget.Clickable
-	showSettingsSyncRemote         widget.Clickable
-	showSettingsSyncPull           widget.Clickable
-	showSettingsSyncPush           widget.Clickable
-	editEntry                      widget.Clickable
-	cancelEdit                     widget.Clickable
-	pickVaultPath                  widget.Clickable
-	pickKeyFile                    widget.Clickable
-	pickSyncLocalPath              widget.Clickable
-	clearVaultSelection            widget.Clickable
-	clearRemoteSelection           widget.Clickable
-	dismissBanner                  widget.Clickable
-	addEntry                       widget.Clickable
-	saveEntry                      widget.Clickable
-	duplicateEntry                 widget.Clickable
-	deleteEntry                    widget.Clickable
-	restoreEntry                   widget.Clickable
-	saveTemplate                   widget.Clickable
-	deleteTemplate                 widget.Clickable
-	instantiateTemplate            widget.Clickable
-	addAttachment                  widget.Clickable
-	replaceAttachment              widget.Clickable
-	removeAttachment               widget.Clickable
-	exportAttachment               widget.Clickable
-	restoreHistory                 widget.Clickable
-	generatePassword               widget.Clickable
-	goToRootGroup                  widget.Clickable
-	goToParentGroup                widget.Clickable
-	createGroup                    widget.Clickable
-	moveGroup                      widget.Clickable
-	renameGroup                    widget.Clickable
-	deleteGroup                    widget.Clickable
-	confirmDeleteGroup             widget.Clickable
-	cancelDeleteGroup              widget.Clickable
-	addCustomField                 widget.Clickable
-	toggleGroupControls            widget.Clickable
-	toggleLifecycleAdvanced        widget.Clickable
-	toggleHistory                  widget.Clickable
-	togglePasswordInline           widget.Clickable
-	toggleSyncPassword             widget.Clickable
-	setStatusBannerShort           widget.Clickable
-	setStatusBannerStandard        widget.Clickable
-	setStatusBannerLong            widget.Clickable
-	showAllAutofillNotices         widget.Clickable
-	showApprovalAutofillOnly       widget.Clickable
-	hideAutofillNotices            widget.Clickable
-	showEntries                    widget.Clickable
-	showTemplates                  widget.Clickable
-	showRecycle                    widget.Clickable
-	showAPITokens                  widget.Clickable
-	showAPIAudit                   widget.Clickable
-	showAbout                      widget.Clickable
-	showLocalLifecycle             widget.Clickable
-	showRemoteLifecycle            widget.Clickable
-	showSyncLocal                  widget.Clickable
-	showSyncRemote                 widget.Clickable
-	showSyncPull                   widget.Clickable
-	showSyncPush                   widget.Clickable
-	showAutofillApprovalAsk        widget.Clickable
-	showAutofillApprovalAllow      widget.Clickable
-	showAutofillApprovalBlock      widget.Clickable
-	allowApproval                  widget.Clickable
-	denyApproval                   widget.Clickable
-	cancelApproval                 widget.Clickable
-	cancelLifecycleProgress        widget.Clickable
-	retryLifecycleOpen             widget.Clickable
-	approvalPermanent              widget.Bool
-	rememberRemoteAuth             widget.Bool
-	apiPolicyAllow                 widget.Bool
-	apiPolicyGroupScopeW           widget.Bool
-	apiTokenDisabled               widget.Bool
-	settingsGroupControls          widget.Bool
-	settingsLifecycleAdvanced      widget.Bool
-	settingsHistory                widget.Bool
-	settingsDenseLayout            widget.Bool
-	entryClicks                    []widget.Clickable
-	apiTokenClicks                 []widget.Clickable
-	apiPolicyRemoves               []widget.Clickable
-	apiAuditClicks                 []widget.Clickable
-	apiAuditTokenFilters           []widget.Clickable
-	apiAuditDecisionFilters        []widget.Clickable
-	apiAuditOperationFilters       []widget.Clickable
-	clearAPIAuditFilters           widget.Clickable
-	historyClicks                  []widget.Clickable
-	attachmentClicks               []widget.Clickable
-	breadcrumbs                    []widget.Clickable
-	groupClicks                    []widget.Clickable
-	recentVaultClicks              []widget.Clickable
-	recentRemoteClicks             []widget.Clickable
-	removeCustomFields             []widget.Clickable
-	state                          appstate.State
-	visible                        []entry
-	currentPath                    []string
-	syncedPath                     []string
-	selectedHistoryIndex           int
-	showPassword                   bool
-	generatedPasswordDraft         bool
-	togglePassword                 widget.Clickable
-	copyAPITokenSecret             widget.Clickable
-	issueAPIToken                  widget.Clickable
-	saveAPIToken                   widget.Clickable
-	rotateAPIToken                 widget.Clickable
-	disableAPIToken                widget.Clickable
-	revokeAPIToken                 widget.Clickable
-	deleteAPIToken                 widget.Clickable
-	useCurrentGroupForPolicy       widget.Clickable
-	useSelectedEntryForPolicy      widget.Clickable
-	clearAPIPolicyTarget           widget.Clickable
-	addAPIPolicyRule               widget.Clickable
-	phoneSplit                     widget.Float
-	splitDrag                      gesture.Drag
-	splitBase                      float32
-	splitStartY                    float32
-	phoneSpan                      int
-	phoneGroupBrowserExpanded      bool
-	eyeIcon                        *widget.Icon
-	eyeOffIcon                     *widget.Icon
-	copyIcon                       *widget.Icon
-	expandMoreIcon                 *widget.Icon
-	expandLessIcon                 *widget.Icon
-	chevronRightIcon               *widget.Icon
-	chevronDownIcon                *widget.Icon
-	settingsIcon                   *widget.Icon
-	menuIcon                       *widget.Icon
-	clipboardWriter                clipboard.Writer
-	loadingMessage                 string
-	loadingActionLabel             string
-	lifecycleMode                  string
-	syncSourceMode                 syncSourceMode
-	syncDirection                  syncDirection
-	syncLocalImportName            string
-	syncLocalImportContent         []byte
-	syncLocalPath                  widget.Editor
-	syncRemoteBaseURL              widget.Editor
-	syncRemotePath                 widget.Editor
-	syncRemoteUsername             widget.Editor
-	syncRemotePassword             widget.Editor
-	syncDialogOpen                 bool
-	syncMenuOpen                   bool
-	mainMenuOpen                   bool
-	selectedRemoteConnection       bool
-	securityDialogOpen             bool
-	remotePrefsDialogOpen          bool
-	showSyncPassword               bool
-	keyboardFocus                  focusID
-	defaultSaveAsPath              string
-	recentVaultsPath               string
-	settingsPath                   string
-	uiPreferencesPath              string
-	recentRemotesPath              string
-	autofillCachePath              string
-	editingEntry                   bool
-	syncDefaultSourceMode          syncSourceMode
-	syncDefaultDirection           syncDirection
-	groupControlsHidden            bool
-	lifecycleAdvancedHidden        bool
-	historyHidden                  bool
-	denseLayout                    bool
-	statusBannerTTL                time.Duration
-	autofillNoticePreference       autofillNoticeMode
-	autofillFirstFillApprovalMode  autofillFirstFillApprovalMode
-	accessibilityPrefs             accessibilityPreferences
-	settingsDraft                  settingsDraft
-	recentVaults                   []string
-	recentRemotes                  []recentRemoteRecord
-	recentVaultGroups              map[string][]string
-	recentVaultUsedAt              map[string]time.Time
-	entriesState                   entriesSectionState
-	deleteGroupPath                []string
-	apiPolicyGroupScope            bool
-	apiTokenSecret                 string
-	selectedAuditIndex             int
-	statusExpiresAt                time.Time
-	now                            func() time.Time
-	apiHost                        *api.Host
-	auditLog                       *apiaudit.Log
-	grpcAddress                    string
-	backgroundResults              chan backgroundActionResult
-	backgroundActionSerial         int
-	activeBackgroundAction         int
-	lastLifecycleAction            string
-	requestMasterPassFocus         bool
-	invalidate                     func()
+	mode                                 string
+	theme                                *material.Theme
+	fileExplorer                         *explorer.Explorer
+	logoHorizontal                       paint.ImageOp
+	splashSquare                         paint.ImageOp
+	search                               widget.Editor
+	vaultPath                            widget.Editor
+	saveAsPath                           widget.Editor
+	remoteBaseURL                        widget.Editor
+	remotePath                           widget.Editor
+	remoteUsername                       widget.Editor
+	remotePassword                       widget.Editor
+	masterPassword                       widget.Editor
+	keyFilePath                          widget.Editor
+	apiTokenName                         widget.Editor
+	apiTokenClientName                   widget.Editor
+	apiTokenExpiresAt                    widget.Editor
+	apiPolicyOperation                   widget.Editor
+	apiPolicyPath                        widget.Editor
+	apiPolicyEntryID                     widget.Editor
+	securityCipher                       widget.Editor
+	securityKDF                          widget.Editor
+	entryID                              widget.Editor
+	entryTitle                           widget.Editor
+	entryUsername                        widget.Editor
+	entryPassword                        widget.Editor
+	entryURL                             widget.Editor
+	entryNotes                           widget.Editor
+	entryTags                            widget.Editor
+	entryPath                            widget.Editor
+	entryFields                          widget.Editor
+	customFieldKeys                      []widget.Editor
+	customFieldValues                    []widget.Editor
+	historyIndex                         widget.Editor
+	groupName                            widget.Editor
+	groupParentPath                      widget.Editor
+	passwordProfile                      widget.Editor
+	attachmentName                       widget.Editor
+	attachmentPath                       widget.Editor
+	exportAttachmentPath                 widget.Editor
+	autofillBrowserAllowlist             widget.Editor
+	autofillAppAllowlist                 widget.Editor
+	autofillPackageRules                 widget.Editor
+	list                                 widget.List
+	groupList                            widget.List
+	detailList                           widget.List
+	apiPolicyList                        widget.List
+	lifecycleList                        widget.List
+	phonePanelList                       widget.List
+	securityDialogList                   widget.List
+	remotePrefsDialogList                widget.List
+	recentVaultListState                 widget.List
+	recentRemoteListState                widget.List
+	copyUser                             widget.Clickable
+	copyPass                             widget.Clickable
+	copyURL                              widget.Clickable
+	lockVault                            widget.Clickable
+	unlockVault                          widget.Clickable
+	createVault                          widget.Clickable
+	openVault                            widget.Clickable
+	saveVault                            widget.Clickable
+	saveAsVault                          widget.Clickable
+	openRemote                           widget.Clickable
+	changeMasterKey                      widget.Clickable
+	synchronizeVault                     widget.Clickable
+	toggleSyncMenu                       widget.Clickable
+	toggleMainMenu                       widget.Clickable
+	openAdvancedSync                     widget.Clickable
+	useSavedAdvancedSyncRemote           widget.Clickable
+	openSelectedVaultRemote              widget.Clickable
+	saveCurrentRemoteBinding             widget.Clickable
+	removeSelectedRemoteBinding          widget.Clickable
+	openSecuritySettings                 widget.Clickable
+	openRemotePrefsHelp                  widget.Clickable
+	closeAdvancedSync                    widget.Clickable
+	closeSecuritySettings                widget.Clickable
+	closeRemotePrefsHelp                 widget.Clickable
+	runAdvancedSync                      widget.Clickable
+	saveSecuritySettings                 widget.Clickable
+	settingsDensityDense                 widget.Clickable
+	settingsDensityComfortable           widget.Clickable
+	settingsContrastStandard             widget.Clickable
+	settingsContrastHigh                 widget.Clickable
+	settingsReducedMotionOff             widget.Clickable
+	settingsReducedMotionOn              widget.Clickable
+	settingsKeyboardFocusStandard        widget.Clickable
+	settingsKeyboardFocusProminent       widget.Clickable
+	showSettingsSyncLocal                widget.Clickable
+	showSettingsSyncRemote               widget.Clickable
+	showSettingsSyncPull                 widget.Clickable
+	showSettingsSyncPush                 widget.Clickable
+	editEntry                            widget.Clickable
+	cancelEdit                           widget.Clickable
+	pickVaultPath                        widget.Clickable
+	importSharedVault                    widget.Clickable
+	shareCurrentVault                    widget.Clickable
+	pickKeyFile                          widget.Clickable
+	pickSyncLocalPath                    widget.Clickable
+	clearVaultSelection                  widget.Clickable
+	clearRemoteSelection                 widget.Clickable
+	dismissBanner                        widget.Clickable
+	addEntry                             widget.Clickable
+	saveEntry                            widget.Clickable
+	duplicateEntry                       widget.Clickable
+	deleteEntry                          widget.Clickable
+	restoreEntry                         widget.Clickable
+	saveTemplate                         widget.Clickable
+	deleteTemplate                       widget.Clickable
+	instantiateTemplate                  widget.Clickable
+	addAttachment                        widget.Clickable
+	replaceAttachment                    widget.Clickable
+	removeAttachment                     widget.Clickable
+	exportAttachment                     widget.Clickable
+	restoreHistory                       widget.Clickable
+	generatePassword                     widget.Clickable
+	goToRootGroup                        widget.Clickable
+	goToParentGroup                      widget.Clickable
+	createGroup                          widget.Clickable
+	moveGroup                            widget.Clickable
+	renameGroup                          widget.Clickable
+	deleteGroup                          widget.Clickable
+	confirmDeleteGroup                   widget.Clickable
+	cancelDeleteGroup                    widget.Clickable
+	addCustomField                       widget.Clickable
+	toggleGroupControls                  widget.Clickable
+	toggleLifecycleAdvanced              widget.Clickable
+	toggleHistory                        widget.Clickable
+	togglePasswordInline                 widget.Clickable
+	toggleSyncPassword                   widget.Clickable
+	setStatusBannerShort                 widget.Clickable
+	setStatusBannerStandard              widget.Clickable
+	setStatusBannerLong                  widget.Clickable
+	showAllAutofillNotices               widget.Clickable
+	showApprovalAutofillOnly             widget.Clickable
+	hideAutofillNotices                  widget.Clickable
+	showEntries                          widget.Clickable
+	showTemplates                        widget.Clickable
+	showRecycle                          widget.Clickable
+	showAPITokens                        widget.Clickable
+	showAPIAudit                         widget.Clickable
+	showAbout                            widget.Clickable
+	showLocalLifecycle                   widget.Clickable
+	showRemoteLifecycle                  widget.Clickable
+	showSyncLocal                        widget.Clickable
+	showSyncRemote                       widget.Clickable
+	showSyncPull                         widget.Clickable
+	showSyncPush                         widget.Clickable
+	showAutofillApprovalAsk              widget.Clickable
+	showAutofillApprovalAllow            widget.Clickable
+	showAutofillApprovalBlock            widget.Clickable
+	allowApproval                        widget.Clickable
+	denyApproval                         widget.Clickable
+	cancelApproval                       widget.Clickable
+	cancelLifecycleProgress              widget.Clickable
+	retryLifecycleOpen                   widget.Clickable
+	approvalPermanent                    widget.Bool
+	syncSetupAutomatic                   widget.Bool
+	apiPolicyAllow                       widget.Bool
+	apiPolicyGroupScopeW                 widget.Bool
+	apiTokenDisabled                     widget.Bool
+	settingsGroupControls                widget.Bool
+	settingsLifecycleAdvanced            widget.Bool
+	settingsHistory                      widget.Bool
+	settingsDenseLayout                  widget.Bool
+	entryClicks                          []widget.Clickable
+	apiTokenClicks                       []widget.Clickable
+	apiPolicyRemoves                     []widget.Clickable
+	apiAuditClicks                       []widget.Clickable
+	apiAuditTokenFilters                 []widget.Clickable
+	apiAuditDecisionFilters              []widget.Clickable
+	apiAuditOperationFilters             []widget.Clickable
+	clearAPIAuditFilters                 widget.Clickable
+	historyClicks                        []widget.Clickable
+	attachmentClicks                     []widget.Clickable
+	breadcrumbs                          []widget.Clickable
+	groupClicks                          []widget.Clickable
+	recentVaultClicks                    []widget.Clickable
+	recentRemoteClicks                   []widget.Clickable
+	vaultRemoteProfileClicks             []widget.Clickable
+	vaultRemoteCredentialClicks          []widget.Clickable
+	syncRemoteCredentialClicks           []widget.Clickable
+	removeCustomFields                   []widget.Clickable
+	state                                appstate.State
+	visible                              []entry
+	currentPath                          []string
+	syncedPath                           []string
+	selectedHistoryIndex                 int
+	showPassword                         bool
+	generatedPasswordDraft               bool
+	togglePassword                       widget.Clickable
+	copyAPITokenSecret                   widget.Clickable
+	issueAPIToken                        widget.Clickable
+	saveAPIToken                         widget.Clickable
+	rotateAPIToken                       widget.Clickable
+	disableAPIToken                      widget.Clickable
+	revokeAPIToken                       widget.Clickable
+	deleteAPIToken                       widget.Clickable
+	useCurrentGroupForPolicy             widget.Clickable
+	useSelectedEntryForPolicy            widget.Clickable
+	clearAPIPolicyTarget                 widget.Clickable
+	addAPIPolicyRule                     widget.Clickable
+	phoneSplit                           widget.Float
+	splitDrag                            gesture.Drag
+	splitBase                            float32
+	splitStartY                          float32
+	phoneSpan                            int
+	phoneGroupBrowserExpanded            bool
+	eyeIcon                              *widget.Icon
+	eyeOffIcon                           *widget.Icon
+	copyIcon                             *widget.Icon
+	expandMoreIcon                       *widget.Icon
+	expandLessIcon                       *widget.Icon
+	chevronRightIcon                     *widget.Icon
+	chevronDownIcon                      *widget.Icon
+	settingsIcon                         *widget.Icon
+	menuIcon                             *widget.Icon
+	clipboardWriter                      clipboard.Writer
+	vaultSharer                          vaultSharer
+	loadingMessage                       string
+	loadingActionLabel                   string
+	lifecycleMode                        string
+	syncSourceMode                       syncSourceMode
+	syncDirection                        syncDirection
+	syncLocalImportName                  string
+	syncLocalImportContent               []byte
+	syncLocalPath                        widget.Editor
+	syncRemoteBaseURL                    widget.Editor
+	syncRemotePath                       widget.Editor
+	syncRemoteUsername                   widget.Editor
+	syncRemotePassword                   widget.Editor
+	selectedSyncRemoteCredentialEntryID  string
+	syncDialogPurpose                    syncDialogPurpose
+	syncDialogOpen                       bool
+	syncMenuOpen                         bool
+	mainMenuOpen                         bool
+	selectedRemoteConnection             bool
+	selectedVaultRemoteProfileID         string
+	selectedVaultRemoteCredentialEntryID string
+	selectedVaultRemoteSyncMode          appstate.SyncMode
+	securityDialogOpen                   bool
+	remotePrefsDialogOpen                bool
+	showSyncPassword                     bool
+	keyboardFocus                        focusID
+	defaultSaveAsPath                    string
+	recentVaultsPath                     string
+	settingsPath                         string
+	uiPreferencesPath                    string
+	recentRemotesPath                    string
+	autofillCachePath                    string
+	pendingSharedVaultPath               string
+	pendingSharedVaultNamePath           string
+	editingEntry                         bool
+	syncDefaultSourceMode                syncSourceMode
+	syncDefaultDirection                 syncDirection
+	groupControlsHidden                  bool
+	lifecycleAdvancedHidden              bool
+	historyHidden                        bool
+	denseLayout                          bool
+	statusBannerTTL                      time.Duration
+	autofillNoticePreference             autofillNoticeMode
+	autofillFirstFillApprovalMode        autofillFirstFillApprovalMode
+	accessibilityPrefs                   accessibilityPreferences
+	settingsDraft                        settingsDraft
+	recentVaults                         []string
+	recentRemotes                        []recentRemoteRecord
+	recentVaultGroups                    map[string][]string
+	recentVaultUsedAt                    map[string]time.Time
+	entriesState                         entriesSectionState
+	deleteGroupPath                      []string
+	apiPolicyGroupScope                  bool
+	apiTokenSecret                       string
+	selectedAuditIndex                   int
+	statusExpiresAt                      time.Time
+	now                                  func() time.Time
+	apiHost                              *api.Host
+	auditLog                             *apiaudit.Log
+	grpcAddress                          string
+	backgroundResults                    chan backgroundActionResult
+	backgroundActionSerial               int
+	activeBackgroundAction               int
+	lastLifecycleAction                  string
+	requestMasterPassFocus               bool
+	invalidate                           func()
 }
 
 type backgroundActionResult struct {
@@ -482,6 +515,10 @@ type backgroundActionResult struct {
 	apply func() error
 	err   error
 	id    int
+}
+
+type vaultSharer interface {
+	ShareVault(path, title string) error
 }
 
 var (
@@ -606,6 +643,8 @@ func newUIWithState(mode string, sess appstate.CurrentSession, paths statePaths)
 		uiPreferencesPath:             paths.UIPreferencesPath,
 		recentRemotesPath:             paths.RecentRemotesPath,
 		autofillCachePath:             paths.AutofillCachePath,
+		pendingSharedVaultPath:        paths.PendingSharedVaultPath,
+		pendingSharedVaultNamePath:    paths.PendingSharedVaultNamePath,
 		recentVaultGroups:             map[string][]string{},
 		recentVaultUsedAt:             map[string]time.Time{},
 		lifecycleAdvancedHidden:       true,
@@ -620,6 +659,7 @@ func newUIWithState(mode string, sess appstate.CurrentSession, paths statePaths)
 		syncDefaultDirection:          syncDirectionPull,
 		apiPolicyGroupScope:           true,
 		autofillNoticePreference:      autofillNoticeAll,
+		vaultSharer:                   newPlatformVaultSharer(runtime.GOOS),
 		backgroundResults:             make(chan backgroundActionResult, 8),
 		phoneGroupBrowserExpanded:     true,
 	}
@@ -646,6 +686,10 @@ func newUIWithState(mode string, sess appstate.CurrentSession, paths statePaths)
 	u.setCustomFieldRows(nil)
 	u.loadRecentVaults()
 	u.loadRecentRemotes()
+	if u.hasLegacyRecentRemoteCredentialMigration() {
+		u.showStatusMessage("Some saved remote sign-ins came from an older KeePassGO build. Reopen those remotes and save them in the vault to migrate them.")
+	}
+	u.consumePendingSharedVaultImport()
 	u.restoreStartupLifecycleTarget()
 	u.requestMasterPassFocus = u.hasSelectedLifecycleTarget()
 	u.loadUIPreferences()
@@ -716,12 +760,14 @@ func defaultStatePaths(stateDir string) statePaths {
 		baseDir = filepath.Join(configDir, "keepassgo")
 	}
 	return statePaths{
-		DefaultSaveAsPath: filepath.Join(baseDir, "vault.kdbx"),
-		RecentVaultsPath:  filepath.Join(baseDir, "recent-vaults.json"),
-		RecentRemotesPath: filepath.Join(baseDir, "recent-remotes.json"),
-		SettingsPath:      filepath.Join(baseDir, "settings.json"),
-		UIPreferencesPath: filepath.Join(baseDir, "ui-prefs.json"),
-		AutofillCachePath: filepath.Join(baseDir, "autofill-cache.json"),
+		DefaultSaveAsPath:          filepath.Join(baseDir, "vault.kdbx"),
+		RecentVaultsPath:           filepath.Join(baseDir, "recent-vaults.json"),
+		RecentRemotesPath:          filepath.Join(baseDir, "recent-remotes.json"),
+		SettingsPath:               filepath.Join(baseDir, "settings.json"),
+		UIPreferencesPath:          filepath.Join(baseDir, "ui-prefs.json"),
+		AutofillCachePath:          filepath.Join(baseDir, "autofill-cache.json"),
+		PendingSharedVaultPath:     filepath.Join(baseDir, "pending-shared-vault.kdbx"),
+		PendingSharedVaultNamePath: filepath.Join(baseDir, "pending-shared-vault-name.txt"),
 	}
 }
 
@@ -748,6 +794,14 @@ func shouldUsePreviewWindowSize(mode, goos string) bool {
 
 func supportsDesktopFilePicker(goos string) bool {
 	return !strings.EqualFold(strings.TrimSpace(goos), "android")
+}
+
+func supportsSharedVaultImport(goos string) bool {
+	return strings.EqualFold(strings.TrimSpace(goos), "android")
+}
+
+func supportsVaultShare(goos string) bool {
+	return strings.EqualFold(strings.TrimSpace(goos), "android")
 }
 
 func (u *ui) selectedAttachmentItems() []attachmentItem {
@@ -971,6 +1025,13 @@ func (u *ui) createVaultAction() error {
 		return err
 	}
 	if u.lifecycleMode == "local" {
+		u.selectedVaultRemoteProfileID = ""
+		u.selectedVaultRemoteCredentialEntryID = ""
+		u.selectedVaultRemoteSyncMode = appstate.SyncModeManual
+		u.remoteBaseURL.SetText("")
+		u.remotePath.SetText("")
+		u.remoteUsername.SetText("")
+		u.remotePassword.SetText("")
 		if err := u.state.SaveAs(u.saveAsTargetPath()); err != nil {
 			return err
 		}
@@ -1002,6 +1063,10 @@ func (u *ui) openVaultAction() error {
 	u.resetPasswordPeek()
 	u.currentPath = append([]string(nil), u.state.CurrentPath...)
 	u.restoreRecentVaultGroup(path)
+	u.syncSavedRemoteBindingSelection()
+	if err := u.synchronizeSelectedRemoteBindingOnOpen(); err != nil {
+		u.showStatusMessage("Remote sync on open failed: " + err.Error())
+	}
 	u.loadSecuritySettingsFromSession()
 	u.editingEntry = false
 	u.filter()
@@ -1039,6 +1104,10 @@ func (u *ui) startOpenVaultAction() {
 			u.resetPasswordPeek()
 			u.currentPath = append([]string(nil), u.state.CurrentPath...)
 			u.restoreRecentVaultGroup(path)
+			u.syncSavedRemoteBindingSelection()
+			if err := u.synchronizeSelectedRemoteBindingOnOpen(); err != nil {
+				u.showStatusMessage("Remote sync on open failed: " + err.Error())
+			}
 			u.loadSecuritySettingsFromSession()
 			u.editingEntry = false
 			u.filter()
@@ -1049,6 +1118,9 @@ func (u *ui) startOpenVaultAction() {
 
 func (u *ui) saveAction() error {
 	if err := u.state.Save(); err != nil {
+		return err
+	}
+	if err := u.synchronizeSelectedRemoteBindingOnSave(); err != nil {
 		return err
 	}
 	u.filter()
@@ -1072,6 +1144,22 @@ func (u *ui) openRemoteAction() error {
 	if err != nil {
 		return err
 	}
+	if binding, resolved, ok, err := u.bootstrapSelectedVaultRemoteBinding(key); err != nil {
+		return err
+	} else if ok {
+		if err := u.state.OpenBoundRemoteVault(binding, key); err != nil {
+			return err
+		}
+		u.remoteBaseURL.SetText(resolved.Profile.BaseURL)
+		u.remotePath.SetText(resolved.Profile.Path)
+		u.noteRecentRemote(resolved.Profile.BaseURL, resolved.Profile.Path)
+		u.resetPasswordPeek()
+		u.restoreRecentRemoteGroup(resolved.Profile.BaseURL, resolved.Profile.Path)
+		u.loadSecuritySettingsFromSession()
+		u.editingEntry = false
+		u.filter()
+		return nil
+	}
 	client := webdav.Client{
 		BaseURL:  strings.TrimSpace(u.remoteBaseURL.Text()),
 		Username: strings.TrimSpace(u.remoteUsername.Text()),
@@ -1080,12 +1168,12 @@ func (u *ui) openRemoteAction() error {
 	if err := u.state.OpenRemoteVault(client, strings.TrimSpace(u.remotePath.Text()), key); err != nil {
 		return err
 	}
+	if err := u.materializeCurrentRemoteCache(); err != nil {
+		return err
+	}
 	u.noteRecentRemote(
 		strings.TrimSpace(u.remoteBaseURL.Text()),
 		strings.TrimSpace(u.remotePath.Text()),
-		strings.TrimSpace(u.remoteUsername.Text()),
-		u.remotePassword.Text(),
-		u.rememberRemoteAuth.Value,
 	)
 	u.resetPasswordPeek()
 	u.restoreRecentRemoteGroup(strings.TrimSpace(u.remoteBaseURL.Text()), strings.TrimSpace(u.remotePath.Text()))
@@ -1116,18 +1204,67 @@ func (u *ui) startOpenRemoteAction() {
 	remotePath := strings.TrimSpace(u.remotePath.Text())
 	u.lastLifecycleAction = "open remote vault"
 	u.runBackgroundAction("open remote vault", func() (func() error, error) {
+		binding, bindingOK := u.selectedVaultRemoteBinding()
+		if bindingOK && !u.hasOpenVault() && strings.TrimSpace(binding.LocalVaultPath) != "" {
+			preparedLocal, err := session.PrepareLocalOpen(binding.LocalVaultPath, key)
+			if err != nil {
+				return nil, err
+			}
+			resolved, err := binding.Resolve(preparedLocal.Model)
+			if err != nil {
+				return nil, err
+			}
+			preparedRemote, err := session.PrepareRemoteOpen(webdav.Client{
+				BaseURL:  resolved.Profile.BaseURL,
+				Username: resolved.Credentials.Username,
+				Password: resolved.Credentials.Password,
+			}, resolved.Profile.Path, key)
+			if err != nil {
+				return nil, err
+			}
+			return func() error {
+				manager.ApplyPreparedLocalOpen(preparedLocal)
+				u.vaultPath.SetText(binding.LocalVaultPath)
+				u.noteRecentVault(binding.LocalVaultPath)
+				u.restoreRecentVaultGroup(binding.LocalVaultPath)
+				manager.ApplyPreparedRemoteOpen(preparedRemote)
+				u.remoteBaseURL.SetText(resolved.Profile.BaseURL)
+				u.remotePath.SetText(resolved.Profile.Path)
+				u.noteRecentRemote(resolved.Profile.BaseURL, resolved.Profile.Path)
+				u.resetPasswordPeek()
+				u.restoreRecentRemoteGroup(resolved.Profile.BaseURL, resolved.Profile.Path)
+				u.loadSecuritySettingsFromSession()
+				u.editingEntry = false
+				u.filter()
+				return nil
+			}, nil
+		}
+		if u.hasOpenVault() {
+			if _, resolved, ok, err := u.resolvedSelectedVaultRemoteBinding(); err != nil {
+				return nil, err
+			} else if ok {
+				client = webdav.Client{
+					BaseURL:  resolved.Profile.BaseURL,
+					Username: resolved.Credentials.Username,
+					Password: resolved.Credentials.Password,
+				}
+				remotePath = resolved.Profile.Path
+				u.remoteBaseURL.SetText(resolved.Profile.BaseURL)
+				u.remotePath.SetText(resolved.Profile.Path)
+			}
+		}
 		prepared, err := session.PrepareRemoteOpen(client, remotePath, key)
 		if err != nil {
 			return nil, err
 		}
 		return func() error {
 			manager.ApplyPreparedRemoteOpen(prepared)
+			if err := u.materializeCurrentRemoteCache(); err != nil {
+				return err
+			}
 			u.noteRecentRemote(
 				strings.TrimSpace(u.remoteBaseURL.Text()),
 				remotePath,
-				strings.TrimSpace(u.remoteUsername.Text()),
-				u.remotePassword.Text(),
-				u.rememberRemoteAuth.Value,
 			)
 			u.resetPasswordPeek()
 			u.restoreRecentRemoteGroup(strings.TrimSpace(u.remoteBaseURL.Text()), remotePath)
@@ -1235,10 +1372,31 @@ func (u *ui) openAdvancedSyncDialog() {
 	u.syncDialogOpen = true
 	u.syncMenuOpen = false
 	u.showSyncPassword = false
+	u.syncDialogPurpose = syncDialogPurposeAdvanced
 	u.syncSourceMode = u.syncDefaultSourceMode
 	u.syncDirection = u.syncDefaultDirection
 	if strings.TrimSpace(u.syncLocalPath.Text()) == "" {
 		u.syncLocalPath.SetText(strings.TrimSpace(u.vaultPath.Text()))
+	}
+	u.syncSavedRemoteBindingSelection()
+	u.prefillAdvancedSyncRemoteFromSavedBinding()
+}
+
+func (u *ui) openRemoteSyncSetupDialog() {
+	u.syncDialogOpen = true
+	u.syncMenuOpen = false
+	u.showSyncPassword = false
+	u.syncDialogPurpose = syncDialogPurposeRemoteSetup
+	u.syncSourceMode = syncSourceRemote
+	u.syncDirection = syncDirectionPush
+	u.syncSetupAutomatic.Value = true
+	if strings.TrimSpace(u.syncLocalPath.Text()) == "" {
+		u.syncLocalPath.SetText(strings.TrimSpace(u.vaultPath.Text()))
+	}
+	u.syncSavedRemoteBindingSelection()
+	u.prefillAdvancedSyncRemoteFromSavedBinding()
+	if _, ok := u.selectedVaultRemoteBinding(); ok && u.selectedVaultRemoteSyncMode == appstate.SyncModeManual {
+		u.syncSetupAutomatic.Value = false
 	}
 }
 
@@ -1345,16 +1503,47 @@ func (u *ui) startChooseSyncLocalSourceAction() {
 	})
 }
 
+func (u *ui) startImportSharedVaultAction() {
+	if !supportsSharedVaultImport(runtime.GOOS) || u.fileExplorer == nil {
+		return
+	}
+	u.runBackgroundAction("import shared vault", func() (func() error, error) {
+		file, err := u.fileExplorer.ChooseFile(".kdbx")
+		if err != nil {
+			if errors.Is(err, explorer.ErrUserDecline) {
+				return func() error { return nil }, nil
+			}
+			return nil, err
+		}
+		defer file.Close()
+		content, err := io.ReadAll(file)
+		if err != nil {
+			return nil, err
+		}
+		return func() error {
+			return u.importSharedVaultBytesAction("shared-vault.kdbx", content)
+		}, nil
+	})
+}
+
 func (u *ui) advancedSyncToAction() error {
 	switch u.syncSourceMode {
 	case syncSourceRemote:
+		baseURL := strings.TrimSpace(u.syncRemoteBaseURL.Text())
+		remotePath := strings.TrimSpace(u.syncRemotePath.Text())
 		client := webdav.Client{
-			BaseURL:  strings.TrimSpace(u.syncRemoteBaseURL.Text()),
+			BaseURL:  baseURL,
 			Username: strings.TrimSpace(u.syncRemoteUsername.Text()),
 			Password: u.syncRemotePassword.Text(),
 		}
-		if err := u.state.SynchronizeToRemote(client, strings.TrimSpace(u.syncRemotePath.Text())); err != nil {
+		if err := u.state.SynchronizeToRemote(client, remotePath); err != nil {
 			return err
+		}
+		if u.syncDialogPurpose == syncDialogPurposeRemoteSetup {
+			if err := u.persistSyncDialogRemoteBinding(baseURL, remotePath); err != nil {
+				return err
+			}
+			u.showStatusMessage("Remote sync is set up for this vault.")
 		}
 	default:
 		path := strings.TrimSpace(u.syncLocalPath.Text())
@@ -1371,12 +1560,134 @@ func (u *ui) advancedSyncToAction() error {
 	return nil
 }
 
+func (u *ui) persistSyncDialogRemoteBinding(baseURL, remotePath string) error {
+	baseURL = strings.TrimSpace(baseURL)
+	remotePath = strings.TrimSpace(remotePath)
+	if baseURL == "" || remotePath == "" {
+		return fmt.Errorf("remote setup requires base URL and path")
+	}
+	input := appstate.RemoteBindingInput{
+		LocalVaultPath:    strings.TrimSpace(u.vaultPath.Text()),
+		RemoteProfileID:   "remote-profile-" + remoteBindingSuffix(baseURL, remotePath, strings.TrimSpace(u.syncRemoteUsername.Text())),
+		RemoteProfileName: friendlyRecentRemoteLabel(recentRemoteRecord{BaseURL: baseURL, Path: remotePath}),
+		BaseURL:           baseURL,
+		RemotePath:        remotePath,
+		CredentialEntryID: "remote-credential-" + remoteBindingSuffix(baseURL, remotePath, strings.TrimSpace(u.syncRemoteUsername.Text())),
+		CredentialTitle: "WebDAV Sign-In" + func() string {
+			if user := strings.TrimSpace(u.syncRemoteUsername.Text()); user != "" {
+				return " · " + user
+			}
+			return ""
+		}(),
+		Username:       strings.TrimSpace(u.syncRemoteUsername.Text()),
+		Password:       u.syncRemotePassword.Text(),
+		CredentialPath: append([]string(nil), u.currentPath...),
+		SyncMode:       u.syncSetupMode(),
+	}
+	binding, err := u.state.ConfigureRemoteBinding(input)
+	if err != nil {
+		return err
+	}
+	if err := u.state.Save(); err != nil {
+		return err
+	}
+	u.selectedVaultRemoteProfileID = binding.RemoteProfileID
+	u.selectedVaultRemoteCredentialEntryID = binding.CredentialEntryID
+	u.selectedVaultRemoteSyncMode = binding.SyncMode
+	u.remoteBaseURL.SetText(baseURL)
+	u.remotePath.SetText(remotePath)
+	u.remoteUsername.SetText(strings.TrimSpace(u.syncRemoteUsername.Text()))
+	u.remotePassword.SetText(u.syncRemotePassword.Text())
+	u.noteRecentRemote(baseURL, remotePath)
+	return nil
+}
+
 func (u *ui) saveAsTargetPath() string {
 	path := strings.TrimSpace(u.saveAsPath.Text())
 	if path != "" {
 		return path
 	}
 	return u.defaultSaveAsPath
+}
+
+func (u *ui) importedVaultDestination(name string) string {
+	baseTarget := u.saveAsTargetPath()
+	baseDir := filepath.Dir(baseTarget)
+	baseName := filepath.Base(strings.TrimSpace(name))
+	switch {
+	case baseName == "" || baseName == "." || baseName == string(filepath.Separator):
+		return baseTarget
+	case strings.HasSuffix(strings.ToLower(baseName), ".kdbx"):
+		return filepath.Join(baseDir, baseName)
+	default:
+		return baseTarget
+	}
+}
+
+func (u *ui) consumePendingSharedVaultImport() {
+	path := strings.TrimSpace(u.pendingSharedVaultPath)
+	if path == "" {
+		return
+	}
+	content, err := os.ReadFile(path)
+	if err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			u.state.ErrorMessage = fmt.Sprintf("import shared vault: %v", err)
+		}
+		return
+	}
+	name := "shared-vault.kdbx"
+	if namePath := strings.TrimSpace(u.pendingSharedVaultNamePath); namePath != "" {
+		if rawName, err := os.ReadFile(namePath); err == nil {
+			if trimmed := strings.TrimSpace(string(rawName)); trimmed != "" {
+				name = trimmed
+			}
+		}
+	}
+	if err := u.importSharedVaultBytesAction(name, content); err != nil {
+		u.state.ErrorMessage = fmt.Sprintf("import shared vault: %v", err)
+		return
+	}
+	_ = os.Remove(path)
+	if namePath := strings.TrimSpace(u.pendingSharedVaultNamePath); namePath != "" {
+		_ = os.Remove(namePath)
+	}
+}
+
+func (u *ui) importSharedVaultBytesAction(name string, content []byte) error {
+	target := u.importedVaultDestination(name)
+	if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
+		return err
+	}
+	if err := os.WriteFile(target, append([]byte(nil), content...), 0o600); err != nil {
+		return err
+	}
+	u.lifecycleMode = "local"
+	u.vaultPath.SetText(target)
+	u.noteRecentVault(target)
+	u.state.ErrorMessage = ""
+	u.state.StatusMessage = ""
+	u.requestMasterPassFocus = true
+	u.filter()
+	return nil
+}
+
+func (u *ui) currentShareableVaultPath() string {
+	return strings.TrimSpace(u.vaultPath.Text())
+}
+
+func (u *ui) shareCurrentVaultAction() error {
+	if u.vaultSharer == nil {
+		return fmt.Errorf("vault sharing is not available on this platform")
+	}
+	path := u.currentShareableVaultPath()
+	if path == "" {
+		return errors.New(errVaultPathRequired)
+	}
+	if err := u.state.Save(); err != nil {
+		return err
+	}
+	return u.vaultSharer.ShareVault(path, friendlyRecentVaultLabel(path))
 }
 
 func (u *ui) noteRecentVault(path string) {
@@ -1489,8 +1800,19 @@ func (u *ui) loadRecentRemotes() {
 	for _, record := range records {
 		record.BaseURL = strings.TrimSpace(record.BaseURL)
 		record.Path = strings.TrimSpace(record.Path)
+		record.LocalVaultPath = strings.TrimSpace(record.LocalVaultPath)
+		record.RemoteProfileID = strings.TrimSpace(record.RemoteProfileID)
+		record.CredentialEntryID = strings.TrimSpace(record.CredentialEntryID)
+		record.SyncMode = strings.TrimSpace(record.SyncMode)
+		record.Username = strings.TrimSpace(record.Username)
+		record.Password = strings.TrimSpace(record.Password)
 		if record.BaseURL == "" || record.Path == "" {
 			continue
+		}
+		if record.Username != "" || record.Password != "" {
+			record.NeedsMigration = true
+			record.Username = ""
+			record.Password = ""
 		}
 		key := record.BaseURL + "|" + record.Path
 		if seen[key] {
@@ -1507,6 +1829,15 @@ func (u *ui) loadRecentRemotes() {
 	if len(u.recentRemoteClicks) < len(u.recentRemotes) {
 		u.recentRemoteClicks = make([]widget.Clickable, len(u.recentRemotes))
 	}
+}
+
+func (u *ui) hasLegacyRecentRemoteCredentialMigration() bool {
+	for _, record := range u.recentRemotes {
+		if record.NeedsMigration {
+			return true
+		}
+	}
+	return false
 }
 
 func (u *ui) saveRecentVaults() {
@@ -1709,7 +2040,7 @@ func (u *ui) setAutofillNoticePreference(value autofillNoticeMode) {
 	u.saveUIPreferences()
 }
 
-func (u *ui) noteRecentRemote(baseURL, path, username, password string, rememberAuth bool) {
+func (u *ui) noteRecentRemote(baseURL, path string) {
 	baseURL = strings.TrimSpace(baseURL)
 	path = strings.TrimSpace(path)
 	if baseURL == "" || path == "" {
@@ -1721,12 +2052,14 @@ func (u *ui) noteRecentRemote(baseURL, path, username, password string, remember
 		LastGroup: append([]string(nil), u.currentPath...),
 		UsedAt:    u.now().Format(time.RFC3339Nano),
 	}
+	if binding, ok := u.selectedVaultRemoteBinding(); ok {
+		record.LocalVaultPath = binding.LocalVaultPath
+		record.RemoteProfileID = binding.RemoteProfileID
+		record.CredentialEntryID = binding.CredentialEntryID
+		record.SyncMode = string(binding.SyncMode)
+	}
 	if len(record.LastGroup) == 0 {
 		record.LastGroup = u.recentRemoteGroup(baseURL, path)
-	}
-	if rememberAuth {
-		record.Username = strings.TrimSpace(username)
-		record.Password = password
 	}
 	next := []recentRemoteRecord{record}
 	for _, existing := range u.recentRemotes {
@@ -1761,12 +2094,15 @@ func (u *ui) restoreStartupLifecycleTarget() {
 	remoteRecord, hasRemote, remoteUsedAt := u.latestRecentRemote()
 
 	switch {
-	case hasRemote && (localPath == "" || remoteUsedAt.After(localUsedAt)):
-		u.lifecycleMode = "remote"
-		u.applyRecentRemoteRecord(remoteRecord)
+	case hasRemote && strings.TrimSpace(remoteRecord.LocalVaultPath) != "" && (localPath == "" || remoteUsedAt.After(localUsedAt)):
+		u.lifecycleMode = "local"
+		u.vaultPath.SetText(strings.TrimSpace(remoteRecord.LocalVaultPath))
 	case localPath != "":
 		u.lifecycleMode = "local"
 		u.vaultPath.SetText(localPath)
+	case hasRemote:
+		u.lifecycleMode = "remote"
+		u.applyRecentRemoteRecord(remoteRecord)
 	}
 }
 
@@ -1830,7 +2166,6 @@ func (u *ui) switchToLifecycleSelection(mode string) {
 		u.remotePath.SetText("")
 		u.remoteUsername.SetText("")
 		u.remotePassword.SetText("")
-		u.rememberRemoteAuth.Value = false
 		u.selectedRemoteConnection = false
 	default:
 		u.vaultPath.SetText("")
@@ -1838,7 +2173,6 @@ func (u *ui) switchToLifecycleSelection(mode string) {
 		u.remotePath.SetText("")
 		u.remoteUsername.SetText("")
 		u.remotePassword.SetText("")
-		u.rememberRemoteAuth.Value = false
 		u.selectedRemoteConnection = false
 	}
 	u.requestMasterPassFocus = u.hasSelectedLifecycleTarget()
@@ -1861,10 +2195,8 @@ func (u *ui) latestRecentRemote() (recentRemoteRecord, bool, time.Time) {
 
 func (u *ui) currentRemoteRecord() recentRemoteRecord {
 	return recentRemoteRecord{
-		BaseURL:  strings.TrimSpace(u.remoteBaseURL.Text()),
-		Path:     strings.TrimSpace(u.remotePath.Text()),
-		Username: strings.TrimSpace(u.remoteUsername.Text()),
-		Password: u.remotePassword.Text(),
+		BaseURL: strings.TrimSpace(u.remoteBaseURL.Text()),
+		Path:    strings.TrimSpace(u.remotePath.Text()),
 	}
 }
 
@@ -1884,33 +2216,651 @@ func (u *ui) selectedRecentRemoteRecord() (recentRemoteRecord, bool) {
 func (u *ui) applyRecentRemoteRecord(record recentRemoteRecord) {
 	u.remoteBaseURL.SetText(record.BaseURL)
 	u.remotePath.SetText(record.Path)
-	u.remoteUsername.SetText(record.Username)
-	u.remotePassword.SetText(record.Password)
+	u.vaultPath.SetText(strings.TrimSpace(record.LocalVaultPath))
+	u.selectedVaultRemoteProfileID = strings.TrimSpace(record.RemoteProfileID)
+	u.selectedVaultRemoteCredentialEntryID = strings.TrimSpace(record.CredentialEntryID)
+	u.selectedVaultRemoteSyncMode = normalizeUISyncMode(appstate.SyncMode(record.SyncMode))
 	u.remotePassword.Mask = '•'
-	u.rememberRemoteAuth.Value = strings.TrimSpace(record.Username) != "" || record.Password != ""
 	u.selectedRemoteConnection = true
+	if record.NeedsMigration && strings.TrimSpace(record.RemoteProfileID) == "" && strings.TrimSpace(record.CredentialEntryID) == "" {
+		u.showStatusMessage("This saved remote came from an older local-sign-in format. Open it again, then save the remote in the vault to migrate it.")
+	}
 }
 
 func (u *ui) remotePreferencesCurrentSummary() string {
-	selected, hasSelected := u.selectedRecentRemoteRecord()
 	switch {
-	case !u.rememberRemoteAuth.Value:
-		return "Current choice: KeePassGO will remember only the WebDAV location for this connection."
-	case hasSelected && (strings.TrimSpace(selected.Username) != "" || selected.Password != ""):
-		return "Current choice: a successful open will update the saved sign-in for this connection on this device."
 	case strings.TrimSpace(u.remoteUsername.Text()) != "" || u.remotePassword.Text() != "":
-		return "Current choice: a successful open will save the entered sign-in for this connection on this device."
+		return "Current choice: the entered WebDAV sign-in is used for this open. To persist it, store it in the vault and bind this vault to the remote profile."
 	default:
-		return "Current choice: sign-in retention is enabled, but no username or password is entered yet."
+		return "Current choice: KeePassGO remembers this connection's location only. Remote credentials belong in the vault, not device state."
 	}
 }
 
 func (u *ui) remotePreferencesAlwaysSavedSummary() string {
-	return "Recent Connections always stores the WebDAV base URL, remote path, and the last group you opened for that connection."
+	return "Recent Connections stores only the WebDAV base URL, remote path, and the last group you opened for that connection."
 }
 
 func (u *ui) remotePreferencesRetentionSummary() string {
-	return "KeePassGO keeps up to six recent connections. Turning off Remember sign-in and reopening rewrites that connection without the saved username or password."
+	return "KeePassGO keeps up to six recent connections. Store remote credentials in the vault if this connection should persist across devices or reinstalls."
+}
+
+func (u *ui) remotePreferencesPersistenceSummary() string {
+	return "After a successful remote open, KeePassGO can keep a local cache vault and store the shared remote target plus this user's credential entry in the vault itself."
+}
+
+func (u *ui) availableRemoteProfiles() []vault.RemoteProfile {
+	profiles, err := u.state.RemoteProfiles()
+	if err != nil {
+		return nil
+	}
+	return profiles
+}
+
+func (u *ui) availableRemoteCredentialEntries() []vault.Entry {
+	entries, err := u.state.RemoteCredentialEntries()
+	if err != nil {
+		return nil
+	}
+	return entries
+}
+
+func normalizeRemoteCredentialURL(raw string) string {
+	raw = strings.TrimSpace(raw)
+	raw = strings.TrimRight(raw, "/")
+	return raw
+}
+
+func (u *ui) matchingAdvancedSyncRemoteCredentialEntries() []vault.Entry {
+	if sanitizeSyncSourceMode(u.syncSourceMode) != syncSourceRemote {
+		return nil
+	}
+	baseURL := normalizeRemoteCredentialURL(u.syncRemoteBaseURL.Text())
+	if baseURL == "" {
+		return nil
+	}
+	remotePath := strings.TrimSpace(u.syncRemotePath.Text())
+	entries := u.availableRemoteCredentialEntries()
+	byID := make(map[string]vault.Entry, len(entries))
+	for _, entry := range entries {
+		byID[entry.ID] = entry
+	}
+	matches := make([]vault.Entry, 0, len(entries))
+	seen := make(map[string]struct{}, len(entries))
+	appendMatch := func(entry vault.Entry) {
+		if strings.TrimSpace(entry.ID) == "" {
+			return
+		}
+		if _, ok := seen[entry.ID]; ok {
+			return
+		}
+		seen[entry.ID] = struct{}{}
+		matches = append(matches, entry)
+	}
+	for _, entry := range entries {
+		if normalizeRemoteCredentialURL(entry.URL) != baseURL {
+			continue
+		}
+		appendMatch(entry)
+	}
+	profilesByID := make(map[string]vault.RemoteProfile)
+	for _, profile := range u.availableRemoteProfiles() {
+		profilesByID[profile.ID] = profile
+	}
+	localVaultPath := strings.TrimSpace(u.vaultPath.Text())
+	for _, record := range u.recentRemotes {
+		if localVaultPath != "" && strings.TrimSpace(record.LocalVaultPath) != localVaultPath {
+			continue
+		}
+		profile, ok := profilesByID[strings.TrimSpace(record.RemoteProfileID)]
+		if !ok {
+			continue
+		}
+		if normalizeRemoteCredentialURL(profile.BaseURL) != baseURL {
+			continue
+		}
+		if remotePath != "" && strings.TrimSpace(profile.Path) != remotePath && strings.TrimSpace(record.Path) != remotePath {
+			continue
+		}
+		entry, ok := byID[strings.TrimSpace(record.CredentialEntryID)]
+		if !ok {
+			continue
+		}
+		appendMatch(entry)
+	}
+	return matches
+}
+
+func (u *ui) applyAdvancedSyncRemoteCredentialEntry(entry vault.Entry) {
+	u.selectedSyncRemoteCredentialEntryID = strings.TrimSpace(entry.ID)
+	u.syncRemoteUsername.SetText(strings.TrimSpace(entry.Username))
+	u.syncRemotePassword.SetText(entry.Password)
+}
+
+func (u *ui) savedAdvancedSyncRemoteBinding() (appstate.ResolvedRemoteBinding, bool) {
+	if !u.hasOpenVault() {
+		return appstate.ResolvedRemoteBinding{}, false
+	}
+	_, resolved, ok, err := u.resolvedSelectedVaultRemoteBinding()
+	if err != nil || !ok {
+		return appstate.ResolvedRemoteBinding{}, false
+	}
+	return resolved, true
+}
+
+func (u *ui) prefillAdvancedSyncRemoteFromSavedBinding() {
+	resolved, ok := u.savedAdvancedSyncRemoteBinding()
+	if !ok {
+		return
+	}
+	u.syncRemoteBaseURL.SetText(resolved.Profile.BaseURL)
+	u.syncRemotePath.SetText(resolved.Profile.Path)
+	u.applyAdvancedSyncRemoteCredentialEntry(resolved.Credentials)
+}
+
+func (u *ui) syncDialogTitle() string {
+	if u.syncDialogPurpose == syncDialogPurposeRemoteSetup {
+		if _, ok := u.selectedVaultRemoteBinding(); ok {
+			return "Remote Sync Settings"
+		}
+		return "Set Up Remote Sync"
+	}
+	return "Advanced Sync"
+}
+
+func (u *ui) syncDialogDescription() string {
+	if u.syncDialogPurpose == syncDialogPurposeRemoteSetup {
+		if _, ok := u.selectedVaultRemoteBinding(); ok {
+			return "Review or change this vault's saved WebDAV target, credentials, and sync mode."
+		}
+		return "Send this local vault to a WebDAV target, then use that target for future sync."
+	}
+	return "Pick direction, choose the other vault, and then run the merge. Saved source and direction defaults now live in Settings."
+}
+
+func (u *ui) syncDialogConfirmButtonLabel() string {
+	if u.syncDialogPurpose == syncDialogPurposeRemoteSetup {
+		if _, ok := u.selectedVaultRemoteBinding(); ok {
+			return "Save Remote Sync Settings"
+		}
+		return "Set Up Remote Sync"
+	}
+	return "Synchronize"
+}
+
+func (u *ui) shouldShowSyncDirectionChoices() bool {
+	return u.syncDialogPurpose != syncDialogPurposeRemoteSetup
+}
+
+func (u *ui) shouldShowSyncSourceChoices() bool {
+	return u.syncDialogPurpose != syncDialogPurposeRemoteSetup
+}
+
+func (u *ui) syncSetupMode() appstate.SyncMode {
+	if u.syncSetupAutomatic.Value {
+		return appstate.SyncModeAutomaticOnOpenSave
+	}
+	return appstate.SyncModeManual
+}
+
+func (u *ui) selectVaultRemoteProfile(id string) {
+	id = strings.TrimSpace(id)
+	u.selectedVaultRemoteProfileID = id
+	for _, profile := range u.availableRemoteProfiles() {
+		if profile.ID != id {
+			continue
+		}
+		u.remoteBaseURL.SetText(profile.BaseURL)
+		u.remotePath.SetText(profile.Path)
+		return
+	}
+}
+
+func (u *ui) selectVaultRemoteCredentialEntry(id string) {
+	u.selectedVaultRemoteCredentialEntryID = strings.TrimSpace(id)
+}
+
+func (u *ui) selectedVaultRemoteProfile() (vault.RemoteProfile, bool) {
+	selectedID := strings.TrimSpace(u.selectedVaultRemoteProfileID)
+	profiles := u.availableRemoteProfiles()
+	for _, profile := range profiles {
+		if profile.ID == selectedID {
+			return profile, true
+		}
+	}
+	if selectedID == "" && len(profiles) == 1 {
+		return profiles[0], true
+	}
+	return vault.RemoteProfile{}, false
+}
+
+func (u *ui) selectedVaultRemoteCredentialEntry() (vault.Entry, bool) {
+	selectedID := strings.TrimSpace(u.selectedVaultRemoteCredentialEntryID)
+	entries := u.availableRemoteCredentialEntries()
+	for _, entry := range entries {
+		if entry.ID == selectedID {
+			return entry, true
+		}
+	}
+	if selectedID == "" && len(entries) == 1 {
+		return entries[0], true
+	}
+	return vault.Entry{}, false
+}
+
+func (u *ui) selectedVaultRemoteBinding() (appstate.RemoteBinding, bool) {
+	profileID := strings.TrimSpace(u.selectedVaultRemoteProfileID)
+	entryID := strings.TrimSpace(u.selectedVaultRemoteCredentialEntryID)
+	if profileID != "" && entryID != "" {
+		return appstate.RemoteBinding{
+			LocalVaultPath:    strings.TrimSpace(u.vaultPath.Text()),
+			RemoteProfileID:   profileID,
+			CredentialEntryID: entryID,
+			SyncMode:          normalizeUISyncMode(u.selectedVaultRemoteSyncMode),
+		}, true
+	}
+	profile, ok := u.selectedVaultRemoteProfile()
+	if !ok {
+		return appstate.RemoteBinding{}, false
+	}
+	entry, ok := u.selectedVaultRemoteCredentialEntry()
+	if !ok {
+		return appstate.RemoteBinding{}, false
+	}
+	return appstate.RemoteBinding{
+		LocalVaultPath:    strings.TrimSpace(u.vaultPath.Text()),
+		RemoteProfileID:   profile.ID,
+		CredentialEntryID: entry.ID,
+		SyncMode:          normalizeUISyncMode(u.selectedVaultRemoteSyncMode),
+	}, true
+}
+
+func normalizeUISyncMode(mode appstate.SyncMode) appstate.SyncMode {
+	switch mode {
+	case appstate.SyncModeAutomaticOnOpenSave:
+		return appstate.SyncModeAutomaticOnOpenSave
+	default:
+		return appstate.SyncModeManual
+	}
+}
+
+func (u *ui) newRemoteBindingSyncMode() appstate.SyncMode {
+	if normalizeUISyncMode(u.selectedVaultRemoteSyncMode) == appstate.SyncModeAutomaticOnOpenSave {
+		return appstate.SyncModeAutomaticOnOpenSave
+	}
+	if u.selectedVaultRemoteSyncMode == "" {
+		return appstate.SyncModeAutomaticOnOpenSave
+	}
+	return appstate.SyncModeManual
+}
+
+func (u *ui) syncSavedRemoteBindingSelection() {
+	profiles := u.availableRemoteProfiles()
+	entries := u.availableRemoteCredentialEntries()
+
+	profileID := strings.TrimSpace(u.selectedVaultRemoteProfileID)
+	if profileID != "" {
+		var found bool
+		for _, profile := range profiles {
+			if profile.ID == profileID {
+				found = true
+				break
+			}
+		}
+		if !found {
+			u.selectedVaultRemoteProfileID = ""
+		}
+	}
+	if strings.TrimSpace(u.selectedVaultRemoteProfileID) == "" && len(profiles) == 1 {
+		u.selectedVaultRemoteProfileID = profiles[0].ID
+	}
+	if profile, ok := u.selectedVaultRemoteProfile(); ok {
+		u.remoteBaseURL.SetText(profile.BaseURL)
+		u.remotePath.SetText(profile.Path)
+	}
+
+	entryID := strings.TrimSpace(u.selectedVaultRemoteCredentialEntryID)
+	if entryID != "" {
+		var found bool
+		for _, entry := range entries {
+			if entry.ID == entryID {
+				found = true
+				break
+			}
+		}
+		if !found {
+			u.selectedVaultRemoteCredentialEntryID = ""
+		}
+	}
+	if strings.TrimSpace(u.selectedVaultRemoteCredentialEntryID) == "" && len(entries) == 1 {
+		u.selectedVaultRemoteCredentialEntryID = entries[0].ID
+	}
+	if strings.TrimSpace(u.selectedVaultRemoteProfileID) == "" || strings.TrimSpace(u.selectedVaultRemoteCredentialEntryID) == "" {
+		if record, ok := u.boundRecentRemoteForLocalVault(strings.TrimSpace(u.vaultPath.Text())); ok {
+			u.selectedVaultRemoteProfileID = strings.TrimSpace(record.RemoteProfileID)
+			u.selectedVaultRemoteCredentialEntryID = strings.TrimSpace(record.CredentialEntryID)
+			u.selectedVaultRemoteSyncMode = normalizeUISyncMode(appstate.SyncMode(record.SyncMode))
+			if profile, ok := u.selectedVaultRemoteProfile(); ok {
+				u.remoteBaseURL.SetText(profile.BaseURL)
+				u.remotePath.SetText(profile.Path)
+			}
+		}
+	}
+	if binding, ok := u.selectedVaultRemoteBinding(); ok {
+		for _, record := range u.recentRemotes {
+			if strings.TrimSpace(record.LocalVaultPath) != strings.TrimSpace(binding.LocalVaultPath) {
+				continue
+			}
+			if strings.TrimSpace(record.RemoteProfileID) != strings.TrimSpace(binding.RemoteProfileID) {
+				continue
+			}
+			if strings.TrimSpace(record.CredentialEntryID) != strings.TrimSpace(binding.CredentialEntryID) {
+				continue
+			}
+			u.selectedVaultRemoteSyncMode = normalizeUISyncMode(appstate.SyncMode(record.SyncMode))
+			return
+		}
+	}
+	u.selectedVaultRemoteSyncMode = appstate.SyncModeManual
+}
+
+func (u *ui) boundRecentRemoteForLocalVault(path string) (recentRemoteRecord, bool) {
+	path = strings.TrimSpace(path)
+	if path == "" {
+		return recentRemoteRecord{}, false
+	}
+	var matches []recentRemoteRecord
+	for _, record := range u.recentRemotes {
+		if strings.TrimSpace(record.LocalVaultPath) != path {
+			continue
+		}
+		if strings.TrimSpace(record.RemoteProfileID) == "" || strings.TrimSpace(record.CredentialEntryID) == "" {
+			continue
+		}
+		matches = append(matches, record)
+	}
+	if len(matches) != 1 {
+		return recentRemoteRecord{}, false
+	}
+	return matches[0], true
+}
+
+func (u *ui) shouldShowSavedRemoteBindingSelectors() bool {
+	profiles := u.availableRemoteProfiles()
+	entries := u.availableRemoteCredentialEntries()
+	if len(profiles) == 0 || len(entries) == 0 {
+		return false
+	}
+	return len(profiles) > 1 || len(entries) > 1
+}
+
+func (u *ui) savedRemoteBindingSummary() (profileLabel, credentialLabel, syncLabel string, ok bool) {
+	profile, ok := u.selectedVaultRemoteProfile()
+	if !ok {
+		return "", "", "", false
+	}
+	entry, ok := u.selectedVaultRemoteCredentialEntry()
+	if !ok {
+		return "", "", "", false
+	}
+	credentialLabel = entry.Title
+	if strings.TrimSpace(entry.Username) != "" {
+		credentialLabel += " · " + strings.TrimSpace(entry.Username)
+	}
+	syncLabel = "Sync manually when you choose Use Remote Sync."
+	if normalizeUISyncMode(u.selectedVaultRemoteSyncMode) == appstate.SyncModeAutomaticOnOpenSave {
+		syncLabel = "Syncs automatically on open and save."
+	}
+	return profile.Name, credentialLabel, syncLabel, true
+}
+
+func (u *ui) savedRemoteBindingHeading() string {
+	if !u.shouldShowSavedRemoteBindingSelectors() {
+		return "Use this vault's saved remote sync target"
+	}
+	return "Use a saved remote profile from this vault"
+}
+
+func (u *ui) openSelectedVaultRemoteButtonLabel() string {
+	if !u.shouldShowSavedRemoteBindingSelectors() {
+		return "Use Remote Sync"
+	}
+	return "Open Saved Remote"
+}
+
+func (u *ui) shouldShowDirectRemoteSyncShortcut() bool {
+	if !u.hasOpenVault() || u.isVaultLocked() || u.state.Section != appstate.SectionEntries {
+		return false
+	}
+	_, ok := u.selectedVaultRemoteBinding()
+	return ok
+}
+
+func (u *ui) directRemoteSyncShortcutLabel() string {
+	return "Use Remote Sync"
+}
+
+func (u *ui) shouldShowRemoteSyncSettingsShortcut() bool {
+	if !u.hasOpenVault() || u.isVaultLocked() || u.state.Section != appstate.SectionEntries {
+		return false
+	}
+	_, ok := u.selectedVaultRemoteBinding()
+	return ok
+}
+
+func (u *ui) remoteSyncSettingsShortcutLabel() string {
+	return "Remote Sync Settings"
+}
+
+func (u *ui) shouldShowRemoveRemoteSyncShortcut() bool {
+	return u.shouldShowRemoteSyncSettingsShortcut()
+}
+
+func (u *ui) removeRemoteSyncShortcutLabel() string {
+	return "Stop Using Remote Sync"
+}
+
+func (u *ui) shouldShowRemoteSyncSetupShortcut() bool {
+	if !u.hasOpenVault() || u.isVaultLocked() || u.state.Section != appstate.SectionEntries {
+		return false
+	}
+	_, ok := u.selectedVaultRemoteBinding()
+	return !ok
+}
+
+func (u *ui) remoteSyncSetupShortcutLabel() string {
+	return "Set Up Remote Sync"
+}
+
+func remoteBindingSuffix(baseURL, path, username string) string {
+	sum := sha256.Sum256([]byte(strings.TrimSpace(baseURL) + "\n" + strings.TrimSpace(path) + "\n" + strings.TrimSpace(username)))
+	return hex.EncodeToString(sum[:8])
+}
+
+func (u *ui) currentRemoteBindingInput() (appstate.RemoteBindingInput, error) {
+	baseURL := strings.TrimSpace(u.remoteBaseURL.Text())
+	remotePath := strings.TrimSpace(u.remotePath.Text())
+	username := strings.TrimSpace(u.remoteUsername.Text())
+	password := u.remotePassword.Text()
+	localVaultPath := strings.TrimSpace(u.vaultPath.Text())
+
+	switch {
+	case localVaultPath == "":
+		return appstate.RemoteBindingInput{}, fmt.Errorf("local vault path is required")
+	case baseURL == "":
+		return appstate.RemoteBindingInput{}, fmt.Errorf("remote base URL is required")
+	case remotePath == "":
+		return appstate.RemoteBindingInput{}, fmt.Errorf("remote path is required")
+	case username == "":
+		return appstate.RemoteBindingInput{}, fmt.Errorf("remote username is required")
+	case password == "":
+		return appstate.RemoteBindingInput{}, fmt.Errorf("remote password is required")
+	}
+
+	suffix := remoteBindingSuffix(baseURL, remotePath, username)
+	credentialTitle := "WebDAV Sign-In"
+	if username != "" {
+		credentialTitle += " · " + username
+	}
+
+	return appstate.RemoteBindingInput{
+		LocalVaultPath:    localVaultPath,
+		RemoteProfileID:   "remote-profile-" + suffix,
+		RemoteProfileName: friendlyRecentRemoteLabel(recentRemoteRecord{BaseURL: baseURL, Path: remotePath}),
+		BaseURL:           baseURL,
+		RemotePath:        remotePath,
+		CredentialEntryID: "remote-credential-" + suffix,
+		CredentialTitle:   credentialTitle,
+		Username:          username,
+		Password:          password,
+		CredentialPath:    append([]string(nil), u.currentPath...),
+		SyncMode:          u.newRemoteBindingSyncMode(),
+	}, nil
+}
+
+func (u *ui) saveCurrentRemoteBindingAction() error {
+	input, err := u.currentRemoteBindingInput()
+	if err != nil {
+		return err
+	}
+	binding, err := u.state.ConfigureRemoteBinding(input)
+	if err != nil {
+		return err
+	}
+	u.selectedVaultRemoteProfileID = binding.RemoteProfileID
+	u.selectedVaultRemoteCredentialEntryID = binding.CredentialEntryID
+	u.selectedVaultRemoteSyncMode = binding.SyncMode
+	return nil
+}
+
+func (u *ui) stripRecentRemoteBinding(binding appstate.RemoteBinding) {
+	localPath := strings.TrimSpace(binding.LocalVaultPath)
+	profileID := strings.TrimSpace(binding.RemoteProfileID)
+	credentialID := strings.TrimSpace(binding.CredentialEntryID)
+	for i := range u.recentRemotes {
+		record := &u.recentRemotes[i]
+		if strings.TrimSpace(record.LocalVaultPath) != localPath {
+			continue
+		}
+		if strings.TrimSpace(record.RemoteProfileID) != profileID {
+			continue
+		}
+		if strings.TrimSpace(record.CredentialEntryID) != credentialID {
+			continue
+		}
+		record.LocalVaultPath = ""
+		record.RemoteProfileID = ""
+		record.CredentialEntryID = ""
+		record.SyncMode = ""
+	}
+}
+
+func (u *ui) removeSelectedRemoteBindingAction() error {
+	binding, ok := u.selectedVaultRemoteBinding()
+	if !ok {
+		return fmt.Errorf("no saved remote sync target is selected")
+	}
+	if err := u.state.RemoveRemoteBinding(binding); err != nil {
+		return err
+	}
+	if err := u.state.Save(); err != nil {
+		return err
+	}
+	u.stripRecentRemoteBinding(binding)
+	u.selectedVaultRemoteProfileID = ""
+	u.selectedVaultRemoteCredentialEntryID = ""
+	u.selectedVaultRemoteSyncMode = appstate.SyncModeManual
+	u.remoteUsername.SetText("")
+	u.remotePassword.SetText("")
+	u.showStatusMessage("Remote sync is no longer set up for this vault.")
+	return nil
+}
+
+func (u *ui) saveCurrentRemoteBindingHeading() string {
+	return "Bind this local vault to the current remote target"
+}
+
+func (u *ui) saveCurrentRemoteBindingButtonLabel() string {
+	return "Save Remote In Vault"
+}
+
+func (u *ui) materializeCurrentRemoteCache() error {
+	cachePath := strings.TrimSpace(u.vaultPath.Text())
+	if cachePath == "" {
+		cachePath = u.saveAsTargetPath()
+	}
+	if cachePath == "" {
+		return nil
+	}
+	u.vaultPath.SetText(cachePath)
+	if err := u.state.SaveAs(cachePath); err != nil {
+		return err
+	}
+	u.noteRecentVault(cachePath)
+
+	username := strings.TrimSpace(u.remoteUsername.Text())
+	password := u.remotePassword.Text()
+	if username == "" && password == "" {
+		return nil
+	}
+
+	input, err := u.currentRemoteBindingInput()
+	if err != nil {
+		return err
+	}
+	binding, err := u.state.ConfigureRemoteBinding(input)
+	if err != nil {
+		return err
+	}
+	if err := u.state.SaveAs(cachePath); err != nil {
+		return err
+	}
+	u.selectedVaultRemoteProfileID = binding.RemoteProfileID
+	u.selectedVaultRemoteCredentialEntryID = binding.CredentialEntryID
+	u.selectedVaultRemoteSyncMode = binding.SyncMode
+	return nil
+}
+
+func (u *ui) bootstrapSelectedVaultRemoteBinding(key vault.MasterKey) (appstate.RemoteBinding, appstate.ResolvedRemoteBinding, bool, error) {
+	if u.hasOpenVault() {
+		return u.resolvedSelectedVaultRemoteBinding()
+	}
+
+	binding, ok := u.selectedVaultRemoteBinding()
+	if !ok || strings.TrimSpace(binding.LocalVaultPath) == "" {
+		return appstate.RemoteBinding{}, appstate.ResolvedRemoteBinding{}, false, nil
+	}
+	if err := u.state.OpenVault(binding.LocalVaultPath, key); err != nil {
+		return appstate.RemoteBinding{}, appstate.ResolvedRemoteBinding{}, false, err
+	}
+	u.vaultPath.SetText(binding.LocalVaultPath)
+	u.noteRecentVault(binding.LocalVaultPath)
+	u.restoreRecentVaultGroup(binding.LocalVaultPath)
+
+	model, err := u.state.Session.Current()
+	if err != nil {
+		return appstate.RemoteBinding{}, appstate.ResolvedRemoteBinding{}, false, err
+	}
+	resolved, err := binding.Resolve(model)
+	if err != nil {
+		return appstate.RemoteBinding{}, appstate.ResolvedRemoteBinding{}, false, err
+	}
+	return binding, resolved, true, nil
+}
+
+func (u *ui) resolvedSelectedVaultRemoteBinding() (appstate.RemoteBinding, appstate.ResolvedRemoteBinding, bool, error) {
+	binding, ok := u.selectedVaultRemoteBinding()
+	if !ok {
+		return appstate.RemoteBinding{}, appstate.ResolvedRemoteBinding{}, false, nil
+	}
+	model, err := u.state.Session.Current()
+	if err != nil {
+		return appstate.RemoteBinding{}, appstate.ResolvedRemoteBinding{}, false, err
+	}
+	resolved, err := binding.Resolve(model)
+	if err != nil {
+		return appstate.RemoteBinding{}, appstate.ResolvedRemoteBinding{}, false, err
+	}
+	return binding, resolved, true, nil
 }
 
 func (u *ui) noteCurrentRemotePath() {
@@ -2333,15 +3283,139 @@ func (u *ui) remoteOpenRetryAvailable() bool {
 	return u.lifecycleMode == "remote" && strings.HasPrefix(strings.TrimSpace(u.state.ErrorMessage), "open remote vault failed:")
 }
 
+func (u *ui) selectedRemoteUsesLocalCache() bool {
+	return u.hasSelectedRemoteTarget() &&
+		strings.TrimSpace(u.vaultPath.Text()) != "" &&
+		strings.TrimSpace(u.selectedVaultRemoteProfileID) != "" &&
+		strings.TrimSpace(u.selectedVaultRemoteCredentialEntryID) != ""
+}
+
+func (u *ui) currentSessionIsRemote() bool {
+	session, ok := u.state.Session.(interface{ IsRemote() bool })
+	return ok && session.IsRemote()
+}
+
+func (u *ui) resolvedSelectedVaultRemoteBindingForAutoSync() (appstate.RemoteBinding, appstate.ResolvedRemoteBinding, bool, error) {
+	binding, resolved, ok, err := u.resolvedSelectedVaultRemoteBinding()
+	if err == nil || !ok {
+		return binding, resolved, ok, err
+	}
+	message := err.Error()
+	if strings.Contains(message, "resolve remote profile:") || strings.Contains(message, "resolve remote credentials:") {
+		u.selectedVaultRemoteProfileID = ""
+		u.selectedVaultRemoteCredentialEntryID = ""
+		u.selectedVaultRemoteSyncMode = appstate.SyncModeManual
+		return appstate.RemoteBinding{}, appstate.ResolvedRemoteBinding{}, false, nil
+	}
+	return appstate.RemoteBinding{}, appstate.ResolvedRemoteBinding{}, false, err
+}
+
+func (u *ui) synchronizeSelectedRemoteBindingOnOpen() error {
+	if u.currentSessionIsRemote() {
+		return nil
+	}
+	binding, resolved, ok, err := u.resolvedSelectedVaultRemoteBindingForAutoSync()
+	if err != nil || !ok {
+		return err
+	}
+	if binding.SyncMode != appstate.SyncModeAutomaticOnOpenSave {
+		return nil
+	}
+	client := webdav.Client{
+		BaseURL:  resolved.Profile.BaseURL,
+		Username: resolved.Credentials.Username,
+		Password: resolved.Credentials.Password,
+	}
+	if err := u.state.SynchronizeFromRemote(client, resolved.Profile.Path); err != nil {
+		return err
+	}
+	if err := u.reapplyResolvedRemoteBinding(binding, resolved); err != nil {
+		return err
+	}
+	u.noteRecentRemote(resolved.Profile.BaseURL, resolved.Profile.Path)
+	u.restoreRecentRemoteGroup(resolved.Profile.BaseURL, resolved.Profile.Path)
+	return nil
+}
+
+func (u *ui) synchronizeSelectedRemoteBindingOnSave() error {
+	if u.currentSessionIsRemote() {
+		return nil
+	}
+	binding, resolved, ok, err := u.resolvedSelectedVaultRemoteBindingForAutoSync()
+	if err != nil || !ok {
+		return err
+	}
+	if binding.SyncMode != appstate.SyncModeAutomaticOnOpenSave {
+		return nil
+	}
+	client := webdav.Client{
+		BaseURL:  resolved.Profile.BaseURL,
+		Username: resolved.Credentials.Username,
+		Password: resolved.Credentials.Password,
+	}
+	if err := u.state.SynchronizeToRemote(client, resolved.Profile.Path); err != nil {
+		return err
+	}
+	if err := u.reapplyResolvedRemoteBinding(binding, resolved); err != nil {
+		return err
+	}
+	if err := u.state.Save(); err != nil {
+		return err
+	}
+	u.noteRecentRemote(resolved.Profile.BaseURL, resolved.Profile.Path)
+	return nil
+}
+
+func (u *ui) reapplyResolvedRemoteBinding(binding appstate.RemoteBinding, resolved appstate.ResolvedRemoteBinding) error {
+	_, err := u.state.ConfigureRemoteBinding(appstate.RemoteBindingInput{
+		LocalVaultPath:    binding.LocalVaultPath,
+		RemoteProfileID:   resolved.Profile.ID,
+		RemoteProfileName: resolved.Profile.Name,
+		BaseURL:           resolved.Profile.BaseURL,
+		RemotePath:        resolved.Profile.Path,
+		CredentialEntryID: resolved.Credentials.ID,
+		CredentialTitle:   resolved.Credentials.Title,
+		Username:          resolved.Credentials.Username,
+		Password:          resolved.Credentials.Password,
+		CredentialPath:    append([]string(nil), resolved.Credentials.Path...),
+		SyncMode:          binding.SyncMode,
+	})
+	if err != nil {
+		return err
+	}
+	u.selectedVaultRemoteSyncMode = binding.SyncMode
+	return nil
+}
+
+func (u *ui) remoteLifecycleMessage() string {
+	if u.selectedRemoteUsesLocalCache() {
+		return "Open the local cache for this remote vault, then unlock and sync it with the vault-stored remote settings."
+	}
+	return "Open a remote vault to create this device's local cache. After the first open, save the remote in the vault to reuse remote sync directly."
+}
+
 func (u *ui) remoteOpenButtonLabel() string {
 	switch {
 	case u.lifecycleBusy():
-		return "Opening Remote Vault..."
+		if u.selectedRemoteUsesLocalCache() {
+			return "Opening Cached Vault..."
+		}
+		return "Creating Local Cache..."
 	case u.remoteOpenRetryAvailable():
-		return "Retry Remote Vault"
+		if u.selectedRemoteUsesLocalCache() {
+			return "Retry Cached Vault"
+		}
+		return "Retry Local Cache Setup"
 	default:
-		return "Open Remote Vault"
+		if u.selectedRemoteUsesLocalCache() {
+			return "Open Cached Vault"
+		}
+		return "Create Local Cache"
 	}
+}
+
+func (u *ui) remoteLifecycleSetupSummary() string {
+	return "The first remote open creates a local KDBX cache on this device. Save the remote in the vault afterward to turn that cache into a reusable sync target."
 }
 
 func (u *ui) bannerSurface() uiBanner {
@@ -3198,6 +4272,12 @@ func (u *ui) layout(gtx layout.Context) layout.Dimensions {
 		}
 		u.runAction("choose vault path", func() error { return u.chooseExistingFileAction(&u.vaultPath) })
 	}
+	for u.importSharedVault.Clicked(gtx) {
+		if u.lifecycleBusy() {
+			continue
+		}
+		u.startImportSharedVaultAction()
+	}
 	for u.pickKeyFile.Clicked(gtx) {
 		if u.lifecycleBusy() {
 			continue
@@ -3231,6 +4311,48 @@ func (u *ui) layout(gtx layout.Context) layout.Dimensions {
 			}
 		}
 	}
+	for i := range u.vaultRemoteProfileClicks {
+		for u.vaultRemoteProfileClicks[i].Clicked(gtx) {
+			profiles := u.availableRemoteProfiles()
+			if i < len(profiles) {
+				u.selectVaultRemoteProfile(profiles[i].ID)
+			}
+		}
+	}
+	for i := range u.vaultRemoteCredentialClicks {
+		for u.vaultRemoteCredentialClicks[i].Clicked(gtx) {
+			entries := u.availableRemoteCredentialEntries()
+			if i < len(entries) {
+				u.selectVaultRemoteCredentialEntry(entries[i].ID)
+			}
+		}
+	}
+	for i := range u.syncRemoteCredentialClicks {
+		for u.syncRemoteCredentialClicks[i].Clicked(gtx) {
+			entries := u.matchingAdvancedSyncRemoteCredentialEntries()
+			if i < len(entries) {
+				u.applyAdvancedSyncRemoteCredentialEntry(entries[i])
+			}
+		}
+	}
+	for u.useSavedAdvancedSyncRemote.Clicked(gtx) {
+		u.openRemoteSyncSetupDialog()
+	}
+	for u.openSelectedVaultRemote.Clicked(gtx) {
+		if u.lifecycleBusy() {
+			continue
+		}
+		u.startOpenRemoteAction()
+	}
+	for u.saveCurrentRemoteBinding.Clicked(gtx) {
+		u.runAction("save remote binding", u.saveCurrentRemoteBindingAction)
+	}
+	for u.removeSelectedRemoteBinding.Clicked(gtx) {
+		u.runAction("remove remote sync binding", u.removeSelectedRemoteBindingAction)
+	}
+	for u.shareCurrentVault.Clicked(gtx) {
+		u.runAction("share vault", u.shareCurrentVaultAction)
+	}
 	for u.clearVaultSelection.Clicked(gtx) {
 		if u.lifecycleBusy() {
 			continue
@@ -3257,7 +4379,6 @@ func (u *ui) layout(gtx layout.Context) layout.Dimensions {
 		u.remotePath.SetText("")
 		u.remoteUsername.SetText("")
 		u.remotePassword.SetText("")
-		u.rememberRemoteAuth.Value = false
 		u.state.ErrorMessage = ""
 		u.state.StatusMessage = ""
 		u.requestMasterPassFocus = true
@@ -3708,7 +4829,7 @@ func (u *ui) securityDialogContent(gtx layout.Context) layout.Dimensions {
 		},
 		layout.Spacer{Height: unit.Dp(8)}.Layout,
 		func(gtx layout.Context) layout.Dimensions {
-			return syncDialogSummaryCard(gtx, u.theme, u.settingsDraft.Sync.SourceDefault, u.settingsDraft.Sync.DirectionDefault)
+			return syncDialogSummaryCard(gtx, u.theme, syncDialogPurposeAdvanced, u.settingsDraft.Sync.SourceDefault, u.settingsDraft.Sync.DirectionDefault)
 		},
 		layout.Spacer{Height: unit.Dp(8)}.Layout,
 		func(gtx layout.Context) layout.Dimensions {
@@ -3875,7 +4996,7 @@ func (u *ui) remotePrefsDialogContent(gtx layout.Context) layout.Dimensions {
 		},
 		layout.Spacer{Height: unit.Dp(8)}.Layout,
 		func(gtx layout.Context) layout.Dimensions {
-			return approvalFact(u.theme, "When Sign-in Saves", "Username and password or app token are only stored after a successful remote open when Remember sign-in is enabled.", "")(gtx)
+			return approvalFact(u.theme, "How Persistence Works", u.remotePreferencesPersistenceSummary(), "")(gtx)
 		},
 		layout.Spacer{Height: unit.Dp(14)}.Layout,
 		func(gtx layout.Context) layout.Dimensions {
@@ -3963,55 +5084,83 @@ func (u *ui) approvalDialogContent(gtx layout.Context) layout.Dimensions {
 }
 
 func (u *ui) syncDialogContent(gtx layout.Context) layout.Dimensions {
+	matchingCredentials := u.matchingAdvancedSyncRemoteCredentialEntries()
+	if len(u.syncRemoteCredentialClicks) < len(matchingCredentials) {
+		u.syncRemoteCredentialClicks = make([]widget.Clickable, len(matchingCredentials))
+	}
 	return material.List(u.theme, &u.lifecycleList).Layout(gtx, 1, func(gtx layout.Context, _ int) layout.Dimensions {
 		return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-				lbl := material.Label(u.theme, unit.Sp(20), "Advanced Sync")
+				lbl := material.Label(u.theme, unit.Sp(20), u.syncDialogTitle())
 				lbl.Color = accentColor
 				return lbl.Layout(gtx)
 			}),
 			layout.Rigid(layout.Spacer{Height: unit.Dp(8)}.Layout),
 			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-				lbl := material.Label(u.theme, unit.Sp(14), "Pick direction, choose the other vault, and then run the merge. Saved source and direction defaults now live in Settings.")
+				lbl := material.Label(u.theme, unit.Sp(14), u.syncDialogDescription())
 				lbl.Color = mutedColor
 				return lbl.Layout(gtx)
 			}),
 			layout.Rigid(layout.Spacer{Height: unit.Dp(12)}.Layout),
-			layout.Rigid(syncDialogSectionLabel(u.theme, "Direction")),
-			layout.Rigid(layout.Spacer{Height: unit.Dp(6)}.Layout),
 			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-				return layout.Flex{Spacing: layout.SpaceStart}.Layout(gtx,
+				if !u.shouldShowSyncDirectionChoices() {
+					return layout.Dimensions{}
+				}
+				return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+					layout.Rigid(syncDialogSectionLabel(u.theme, "Direction")),
+					layout.Rigid(layout.Spacer{Height: unit.Dp(6)}.Layout),
 					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-						return syncChoiceButton(gtx, u.theme, &u.showSyncPull, "Pull Into Current Vault", u.syncDirection == syncDirectionPull)
-					}),
-					layout.Rigid(layout.Spacer{Width: unit.Dp(6)}.Layout),
-					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-						return syncChoiceButton(gtx, u.theme, &u.showSyncPush, "Push Current Vault Out", u.syncDirection == syncDirectionPush)
+						return layout.Flex{Spacing: layout.SpaceStart}.Layout(gtx,
+							layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+								return syncChoiceButton(gtx, u.theme, &u.showSyncPull, "Pull Into Current Vault", u.syncDirection == syncDirectionPull)
+							}),
+							layout.Rigid(layout.Spacer{Width: unit.Dp(6)}.Layout),
+							layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+								return syncChoiceButton(gtx, u.theme, &u.showSyncPush, "Push Current Vault Out", u.syncDirection == syncDirectionPush)
+							}),
+						)
 					}),
 				)
 			}),
-			layout.Rigid(layout.Spacer{Height: unit.Dp(12)}.Layout),
-			layout.Rigid(syncDialogSectionLabel(u.theme, "Other Source")),
-			layout.Rigid(layout.Spacer{Height: unit.Dp(6)}.Layout),
 			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-				return layout.Flex{Spacing: layout.SpaceStart}.Layout(gtx,
+				if !u.shouldShowSyncDirectionChoices() {
+					return layout.Dimensions{}
+				}
+				return layout.Spacer{Height: unit.Dp(12)}.Layout(gtx)
+			}),
+			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+				if !u.shouldShowSyncSourceChoices() {
+					return layout.Dimensions{}
+				}
+				return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+					layout.Rigid(syncDialogSectionLabel(u.theme, "Other Source")),
+					layout.Rigid(layout.Spacer{Height: unit.Dp(6)}.Layout),
 					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-						return syncChoiceButton(gtx, u.theme, &u.showSyncLocal, "Local File", u.syncSourceMode == syncSourceLocal)
-					}),
-					layout.Rigid(layout.Spacer{Width: unit.Dp(6)}.Layout),
-					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-						return syncChoiceButton(gtx, u.theme, &u.showSyncRemote, "Remote WebDAV", u.syncSourceMode == syncSourceRemote)
+						return layout.Flex{Spacing: layout.SpaceStart}.Layout(gtx,
+							layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+								return syncChoiceButton(gtx, u.theme, &u.showSyncLocal, "Local File", u.syncSourceMode == syncSourceLocal)
+							}),
+							layout.Rigid(layout.Spacer{Width: unit.Dp(6)}.Layout),
+							layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+								return syncChoiceButton(gtx, u.theme, &u.showSyncRemote, "Remote WebDAV", u.syncSourceMode == syncSourceRemote)
+							}),
+						)
 					}),
 				)
 			}),
-			layout.Rigid(layout.Spacer{Height: unit.Dp(12)}.Layout),
 			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-				return syncDialogSummaryCard(gtx, u.theme, u.syncSourceMode, u.syncDirection)
+				if !u.shouldShowSyncSourceChoices() {
+					return layout.Dimensions{}
+				}
+				return layout.Spacer{Height: unit.Dp(12)}.Layout(gtx)
+			}),
+			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+				return syncDialogSummaryCard(gtx, u.theme, u.syncDialogPurpose, u.syncSourceMode, u.syncDirection)
 			}),
 			layout.Rigid(layout.Spacer{Height: unit.Dp(12)}.Layout),
 			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 				if u.syncSourceMode == syncSourceRemote {
-					return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+					children := []layout.FlexChild{
 						layout.Rigid(labeledEditorHelp(u.theme, "Remote Base URL", "WebDAV base URL for the other source.", &u.syncRemoteBaseURL, false)),
 						layout.Rigid(layout.Spacer{Height: unit.Dp(6)}.Layout),
 						layout.Rigid(labeledEditorHelp(u.theme, "Remote Path", "Path to the other remote .kdbx file.", &u.syncRemotePath, false)),
@@ -4021,6 +5170,50 @@ func (u *ui) syncDialogContent(gtx layout.Context) layout.Dimensions {
 						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 							return u.syncPasswordField(gtx)
 						}),
+					}
+					if u.syncDialogPurpose == syncDialogPurposeRemoteSetup {
+						children = append(children,
+							layout.Rigid(layout.Spacer{Height: unit.Dp(8)}.Layout),
+							layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+								check := material.CheckBox(u.theme, &u.syncSetupAutomatic, "Sync automatically on open and save")
+								check.Color = accentColor
+								return check.Layout(gtx)
+							}),
+						)
+					}
+					if len(matchingCredentials) > 0 {
+						children = append(children,
+							layout.Rigid(layout.Spacer{Height: unit.Dp(8)}.Layout),
+							layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+								lbl := material.Label(u.theme, unit.Sp(11), "Matching vault credentials")
+								lbl.Color = mutedColor
+								return lbl.Layout(gtx)
+							}),
+						)
+						for i, entry := range matchingCredentials {
+							i := i
+							entry := entry
+							children = append(children,
+								layout.Rigid(layout.Spacer{Height: unit.Dp(4)}.Layout),
+								layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+									label := entry.Title
+									if strings.TrimSpace(entry.Username) != "" {
+										label += " · " + strings.TrimSpace(entry.Username)
+									}
+									selected := strings.TrimSpace(u.selectedSyncRemoteCredentialEntryID) == entry.ID
+									return recentSelectionCard(gtx, selected, func(gtx layout.Context) layout.Dimensions {
+										return u.syncRemoteCredentialClicks[i].Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+											lbl := material.Label(u.theme, unit.Sp(13), label)
+											lbl.Color = accentColor
+											return lbl.Layout(gtx)
+										})
+									})
+								}),
+							)
+						}
+					}
+					return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+						children...,
 					)
 				}
 				if supportsDesktopFilePicker(runtime.GOOS) {
@@ -4032,7 +5225,7 @@ func (u *ui) syncDialogContent(gtx layout.Context) layout.Dimensions {
 			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 				return layout.Flex{Spacing: layout.SpaceStart}.Layout(gtx,
 					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-						return tonedButton(gtx, u.theme, &u.runAdvancedSync, "Synchronize")
+						return tonedButton(gtx, u.theme, &u.runAdvancedSync, u.syncDialogConfirmButtonLabel())
 					}),
 					layout.Rigid(layout.Spacer{Width: unit.Dp(6)}.Layout),
 					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
@@ -4340,8 +5533,16 @@ func (u *ui) syncMenuToggle(gtx layout.Context) layout.Dimensions {
 }
 
 func (u *ui) syncMenu(gtx layout.Context) layout.Dimensions {
+	profiles := u.availableRemoteProfiles()
+	credentials := u.availableRemoteCredentialEntries()
+	if len(u.vaultRemoteProfileClicks) < len(profiles) {
+		u.vaultRemoteProfileClicks = make([]widget.Clickable, len(profiles))
+	}
+	if len(u.vaultRemoteCredentialClicks) < len(credentials) {
+		u.vaultRemoteCredentialClicks = make([]widget.Clickable, len(credentials))
+	}
 	return compactCard(gtx, func(gtx layout.Context) layout.Dimensions {
-		return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+		rows := []layout.FlexChild{
 			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 				lbl := material.Label(u.theme, unit.Sp(11), "Need another source or direction?")
 				lbl.Color = mutedColor
@@ -4349,9 +5550,137 @@ func (u *ui) syncMenu(gtx layout.Context) layout.Dimensions {
 			}),
 			layout.Rigid(layout.Spacer{Height: unit.Dp(6)}.Layout),
 			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+				if !supportsVaultShare(runtime.GOOS) || u.vaultSharer == nil || strings.TrimSpace(u.currentShareableVaultPath()) == "" {
+					return layout.Dimensions{}
+				}
+				return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+						return tonedButton(gtx, u.theme, &u.shareCurrentVault, "Share Vault")
+					}),
+					layout.Rigid(layout.Spacer{Height: unit.Dp(6)}.Layout),
+				)
+			}),
+			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 				return tonedButton(gtx, u.theme, &u.openAdvancedSync, "Open Advanced Sync")
 			}),
-		)
+		}
+		if u.hasOpenVault() && len(profiles) > 0 && len(credentials) > 0 {
+			rows = append(rows,
+				layout.Rigid(layout.Spacer{Height: unit.Dp(10)}.Layout),
+				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+					lbl := material.Label(u.theme, unit.Sp(11), u.savedRemoteBindingHeading())
+					lbl.Color = mutedColor
+					return lbl.Layout(gtx)
+				}),
+				layout.Rigid(layout.Spacer{Height: unit.Dp(6)}.Layout),
+			)
+			if !u.shouldShowSavedRemoteBindingSelectors() {
+				rows = append(rows,
+					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+						profileLabel, credentialLabel, syncLabel, ok := u.savedRemoteBindingSummary()
+						if !ok {
+							return layout.Dimensions{}
+						}
+						return layout.Background{}.Layout(gtx, fill(color.NRGBA{R: 242, G: 245, B: 240, A: 255}), func(gtx layout.Context) layout.Dimensions {
+							return layout.UniformInset(unit.Dp(10)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+								return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+									layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+										lbl := material.Label(u.theme, unit.Sp(13), profileLabel)
+										lbl.Color = accentColor
+										return lbl.Layout(gtx)
+									}),
+									layout.Rigid(layout.Spacer{Height: unit.Dp(2)}.Layout),
+									layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+										lbl := material.Label(u.theme, unit.Sp(12), "Credential: "+credentialLabel)
+										lbl.Color = mutedColor
+										return lbl.Layout(gtx)
+									}),
+									layout.Rigid(layout.Spacer{Height: unit.Dp(2)}.Layout),
+									layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+										lbl := material.Label(u.theme, unit.Sp(12), syncLabel)
+										lbl.Color = mutedColor
+										return lbl.Layout(gtx)
+									}),
+								)
+							})
+						})
+					}),
+				)
+			} else {
+				for i, profile := range profiles {
+					i := i
+					profile := profile
+					rows = append(rows,
+						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+							selected := strings.TrimSpace(u.selectedVaultRemoteProfileID) == profile.ID
+							return layout.Inset{Bottom: unit.Dp(4)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+								return recentSelectionCard(gtx, selected, func(gtx layout.Context) layout.Dimensions {
+									return u.vaultRemoteProfileClicks[i].Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+										lbl := material.Label(u.theme, unit.Sp(13), profile.Name)
+										lbl.Color = accentColor
+										return lbl.Layout(gtx)
+									})
+								})
+							})
+						}),
+					)
+				}
+				rows = append(rows, layout.Rigid(layout.Spacer{Height: unit.Dp(6)}.Layout))
+				for i, entry := range credentials {
+					i := i
+					entry := entry
+					rows = append(rows,
+						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+							selected := strings.TrimSpace(u.selectedVaultRemoteCredentialEntryID) == entry.ID
+							label := entry.Title
+							if strings.TrimSpace(entry.Username) != "" {
+								label += " · " + strings.TrimSpace(entry.Username)
+							}
+							return layout.Inset{Bottom: unit.Dp(4)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+								return recentSelectionCard(gtx, selected, func(gtx layout.Context) layout.Dimensions {
+									return u.vaultRemoteCredentialClicks[i].Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+										lbl := material.Label(u.theme, unit.Sp(13), label)
+										lbl.Color = accentColor
+										return lbl.Layout(gtx)
+									})
+								})
+							})
+						}),
+					)
+				}
+			}
+			if _, ok := u.selectedVaultRemoteProfile(); ok {
+				if _, ok := u.selectedVaultRemoteCredentialEntry(); ok {
+					rows = append(rows,
+						layout.Rigid(layout.Spacer{Height: unit.Dp(6)}.Layout),
+						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+							return tonedButton(gtx, u.theme, &u.openSelectedVaultRemote, u.openSelectedVaultRemoteButtonLabel())
+						}),
+					)
+				}
+			}
+		}
+		if u.hasOpenVault() {
+			baseURL := strings.TrimSpace(u.remoteBaseURL.Text())
+			remotePath := strings.TrimSpace(u.remotePath.Text())
+			username := strings.TrimSpace(u.remoteUsername.Text())
+			password := u.remotePassword.Text()
+			if baseURL != "" && remotePath != "" && username != "" && password != "" {
+				rows = append(rows,
+					layout.Rigid(layout.Spacer{Height: unit.Dp(10)}.Layout),
+					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+						lbl := material.Label(u.theme, unit.Sp(11), u.saveCurrentRemoteBindingHeading())
+						lbl.Color = mutedColor
+						return lbl.Layout(gtx)
+					}),
+					layout.Rigid(layout.Spacer{Height: unit.Dp(6)}.Layout),
+					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+						return tonedButton(gtx, u.theme, &u.saveCurrentRemoteBinding, u.saveCurrentRemoteBindingButtonLabel())
+					}),
+				)
+			}
+		}
+		return layout.Flex{Axis: layout.Vertical}.Layout(gtx, rows...)
 	})
 }
 
@@ -5541,56 +6870,95 @@ func (u *ui) pathBar(gtx layout.Context) layout.Dimensions {
 		pathSource = append([]string{}, u.currentPath...)
 	}
 	crumbs, indices := u.visibleBreadcrumbs(pathSource)
-	return layout.Flex{Alignment: layout.Middle}.Layout(gtx, func() []layout.FlexChild {
-		children := make([]layout.FlexChild, 0, len(crumbs)*2)
-		for i, name := range crumbs {
-			index := i
-			label := name
-			children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-				for u.breadcrumbs[index].Clicked(gtx) {
-					target := indices[index]
-					if target == 0 {
-						root := u.hiddenVaultRoot()
-						if root == "" {
-							u.setCurrentPath(nil)
-						} else {
-							u.setCurrentPath([]string{root})
-						}
-					} else {
-						nextPath := pathSource[:target]
-						root := u.hiddenVaultRoot()
-						if root != "" {
-							nextPath = append([]string{root}, nextPath...)
-						}
-						u.setCurrentPath(nextPath)
-					}
-					u.filter()
-				}
-				btn := material.Button(u.theme, &u.breadcrumbs[index], label)
-				btn.Background, btn.Color = buttonFocusColors(u.accessibilityPrefs, u.isFocused(breadcrumbFocusID(index)))
-				btn.TextSize = unit.Sp(11)
-				if u.mode == "phone" {
-					btn.TextSize = unit.Sp(9)
-					btn.Inset = layout.Inset{Top: 3, Bottom: 3, Left: 6, Right: 6}
-				} else {
-					btn.Inset = layout.Inset{Top: 5, Bottom: 5, Left: 9, Right: 9}
-				}
-				return btn.Layout(gtx)
-			}))
-			if i < len(crumbs)-1 {
+	crumbBar := func(gtx layout.Context) layout.Dimensions {
+		return layout.Flex{Alignment: layout.Middle}.Layout(gtx, func() []layout.FlexChild {
+			children := make([]layout.FlexChild, 0, len(crumbs)*2)
+			for i, name := range crumbs {
+				index := i
+				label := name
 				children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-					lbl := material.Label(u.theme, unit.Sp(12), "/")
-					lbl.Color = mutedColor
-					inset := unit.Dp(6)
-					if u.mode == "phone" {
-						inset = unit.Dp(4)
+					for u.breadcrumbs[index].Clicked(gtx) {
+						target := indices[index]
+						if target == 0 {
+							root := u.hiddenVaultRoot()
+							if root == "" {
+								u.setCurrentPath(nil)
+							} else {
+								u.setCurrentPath([]string{root})
+							}
+						} else {
+							nextPath := pathSource[:target]
+							root := u.hiddenVaultRoot()
+							if root != "" {
+								nextPath = append([]string{root}, nextPath...)
+							}
+							u.setCurrentPath(nextPath)
+						}
+						u.filter()
 					}
-					return layout.UniformInset(inset).Layout(gtx, lbl.Layout)
+					btn := material.Button(u.theme, &u.breadcrumbs[index], label)
+					btn.Background, btn.Color = buttonFocusColors(u.accessibilityPrefs, u.isFocused(breadcrumbFocusID(index)))
+					btn.TextSize = unit.Sp(11)
+					if u.mode == "phone" {
+						btn.TextSize = unit.Sp(9)
+						btn.Inset = layout.Inset{Top: 3, Bottom: 3, Left: 6, Right: 6}
+					} else {
+						btn.Inset = layout.Inset{Top: 5, Bottom: 5, Left: 9, Right: 9}
+					}
+					return btn.Layout(gtx)
 				}))
+				if i < len(crumbs)-1 {
+					children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+						lbl := material.Label(u.theme, unit.Sp(12), "/")
+						lbl.Color = mutedColor
+						inset := unit.Dp(6)
+						if u.mode == "phone" {
+							inset = unit.Dp(4)
+						}
+						return layout.UniformInset(inset).Layout(gtx, lbl.Layout)
+					}))
+				}
 			}
+			return children
+		}()...)
+	}
+	if !u.shouldShowDirectRemoteSyncShortcut() && !u.shouldShowRemoteSyncSetupShortcut() && !u.shouldShowRemoteSyncSettingsShortcut() && !u.shouldShowRemoveRemoteSyncShortcut() {
+		return crumbBar(gtx)
+	}
+	children := []layout.FlexChild{
+		layout.Rigid(crumbBar),
+		layout.Rigid(layout.Spacer{Height: unit.Dp(6)}.Layout),
+	}
+	if u.shouldShowDirectRemoteSyncShortcut() {
+		children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+			return tonedButton(gtx, u.theme, &u.openSelectedVaultRemote, u.directRemoteSyncShortcutLabel())
+		}))
+	}
+	if u.shouldShowRemoteSyncSetupShortcut() {
+		if u.shouldShowDirectRemoteSyncShortcut() {
+			children = append(children, layout.Rigid(layout.Spacer{Height: unit.Dp(6)}.Layout))
 		}
-		return children
-	}()...)
+		children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+			return tonedButton(gtx, u.theme, &u.useSavedAdvancedSyncRemote, u.remoteSyncSetupShortcutLabel())
+		}))
+	}
+	if u.shouldShowRemoteSyncSettingsShortcut() {
+		if u.shouldShowDirectRemoteSyncShortcut() || u.shouldShowRemoteSyncSetupShortcut() {
+			children = append(children, layout.Rigid(layout.Spacer{Height: unit.Dp(6)}.Layout))
+		}
+		children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+			return tonedButton(gtx, u.theme, &u.useSavedAdvancedSyncRemote, u.remoteSyncSettingsShortcutLabel())
+		}))
+	}
+	if u.shouldShowRemoveRemoteSyncShortcut() {
+		if u.shouldShowDirectRemoteSyncShortcut() || u.shouldShowRemoteSyncSetupShortcut() || u.shouldShowRemoteSyncSettingsShortcut() {
+			children = append(children, layout.Rigid(layout.Spacer{Height: unit.Dp(6)}.Layout))
+		}
+		children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+			return tonedButton(gtx, u.theme, &u.removeSelectedRemoteBinding, u.removeRemoteSyncShortcutLabel())
+		}))
+	}
+	return layout.Flex{Axis: layout.Vertical}.Layout(gtx, children...)
 }
 
 func (u *ui) visibleBreadcrumbs(displayPath []string) ([]string, []int) {
@@ -5921,7 +7289,10 @@ func syncDialogSectionLabel(th *material.Theme, text string) layout.Widget {
 	}
 }
 
-func syncDialogSummaryCard(gtx layout.Context, th *material.Theme, source syncSourceMode, direction syncDirection) layout.Dimensions {
+func syncDialogSummaryText(purpose syncDialogPurpose, source syncSourceMode, direction syncDirection) string {
+	if purpose == syncDialogPurposeRemoteSetup {
+		return "Push this local vault to a WebDAV target and save that target for future sync."
+	}
 	sourceLabel := "another local vault file"
 	if source == syncSourceRemote {
 		sourceLabel = "another WebDAV-backed vault"
@@ -5930,6 +7301,10 @@ func syncDialogSummaryCard(gtx layout.Context, th *material.Theme, source syncSo
 	if direction == syncDirectionPush {
 		action = "Push the current vault into"
 	}
+	return action + " " + sourceLabel + "."
+}
+
+func syncDialogSummaryCard(gtx layout.Context, th *material.Theme, purpose syncDialogPurpose, source syncSourceMode, direction syncDirection) layout.Dimensions {
 	return layout.Background{}.Layout(gtx, fill(color.NRGBA{R: 242, G: 245, B: 240, A: 255}), func(gtx layout.Context) layout.Dimensions {
 		return layout.UniformInset(unit.Dp(10)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 			return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
@@ -5940,7 +7315,7 @@ func syncDialogSummaryCard(gtx layout.Context, th *material.Theme, source syncSo
 				}),
 				layout.Rigid(layout.Spacer{Height: unit.Dp(2)}.Layout),
 				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-					lbl := material.Label(th, unit.Sp(14), action+" "+sourceLabel+".")
+					lbl := material.Label(th, unit.Sp(14), syncDialogSummaryText(purpose, source, direction))
 					lbl.Color = th.Palette.Fg
 					return lbl.Layout(gtx)
 				}),
@@ -6181,5 +7556,19 @@ func runFilePicker(name string, args ...string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return strings.TrimSpace(string(output)), nil
+	return parsePickedFilePath(output)
+}
+
+func parsePickedFilePath(output []byte) (string, error) {
+	lines := strings.Split(strings.ReplaceAll(string(output), "\r\n", "\n"), "\n")
+	for i := len(lines) - 1; i >= 0; i-- {
+		line := strings.TrimSpace(lines[i])
+		if line == "" {
+			continue
+		}
+		if strings.HasPrefix(line, "/") || strings.HasPrefix(line, "~/") {
+			return line, nil
+		}
+	}
+	return "", fmt.Errorf("file picker did not return a path")
 }
