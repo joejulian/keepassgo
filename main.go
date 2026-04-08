@@ -6348,6 +6348,11 @@ func (u *ui) detailPanel(gtx layout.Context) layout.Dimensions {
 						layout.Rigid(u.syncButtonGroup),
 						layout.Rigid(layout.Spacer{Width: unit.Dp(8)}.Layout),
 						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+							btn := material.Button(u.theme, &u.lockVault, "Lock")
+							return btn.Layout(gtx)
+						}),
+						layout.Rigid(layout.Spacer{Width: unit.Dp(8)}.Layout),
+						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 							icon := u.menuIcon
 							if icon == nil {
 								icon = u.settingsIcon
@@ -6364,11 +6369,6 @@ func (u *ui) detailPanel(gtx layout.Context) layout.Dimensions {
 								return layout.Dimensions{}
 							}
 							return layout.Inset{Left: unit.Dp(6)}.Layout(gtx, u.mainMenu)
-						}),
-						layout.Rigid(layout.Spacer{Width: unit.Dp(8)}.Layout),
-						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-							btn := material.Button(u.theme, &u.lockVault, "Lock")
-							return btn.Layout(gtx)
 						}),
 					)
 				}),
@@ -7126,11 +7126,9 @@ func (u *ui) groupBar(gtx layout.Context) layout.Dimensions {
 	if len(u.groupClicks) < len(groups) {
 		u.groupClicks = make([]widget.Clickable, len(groups))
 	}
-	displayPath := u.displayPath()
-	atRoot := len(displayPath) == 0
 	return compactCard(gtx, func(gtx layout.Context) layout.Dimensions {
 		if u.mode == "phone" {
-			if atRoot {
+			if len(u.displayPath()) == 0 {
 				u.phoneGroupBrowserExpanded = true
 			}
 			children := make([]layout.FlexChild, 0, len(groups))
@@ -7151,39 +7149,6 @@ func (u *ui) groupBar(gtx layout.Context) layout.Dimensions {
 			return layout.Flex{Axis: layout.Vertical}.Layout(gtx, children...)
 		}
 		return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
-			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-				if atRoot {
-					return layout.Dimensions{}
-				}
-				return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
-					layout.Rigid(layout.Spacer{Height: unit.Dp(8)}.Layout),
-					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-						return layout.Flex{Spacing: layout.SpaceStart}.Layout(gtx,
-							layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-								for u.goToRootGroup.Clicked(gtx) {
-									root := u.hiddenVaultRoot()
-									if root == "" {
-										u.setCurrentPath(nil)
-									} else {
-										u.setCurrentPath([]string{root})
-									}
-									u.filter()
-								}
-								return tonedButton(gtx, u.theme, &u.goToRootGroup, "Back to Root")
-							}),
-							layout.Rigid(layout.Spacer{Width: unit.Dp(6)}.Layout),
-							layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-								for u.goToParentGroup.Clicked(gtx) {
-									u.setCurrentPath(u.currentPath[:len(u.currentPath)-1])
-									u.filter()
-								}
-								return tonedButton(gtx, u.theme, &u.goToParentGroup, "Up One Group")
-							}),
-						)
-					}),
-				)
-			}),
-			layout.Rigid(layout.Spacer{Height: unit.Dp(10)}.Layout),
 			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 				if len(groups) == 0 {
 					return layout.Dimensions{}
@@ -7214,6 +7179,17 @@ func (u *ui) groupBar(gtx layout.Context) layout.Dimensions {
 			}),
 		)
 	})
+}
+
+func (u *ui) groupBarShowsExplicitNavigationButtons() bool {
+	return false
+}
+
+func (u *ui) topRightActionOrder() []string {
+	if u.isVaultLocked() {
+		return nil
+	}
+	return []string{"Sync", "Lock", "Menu"}
 }
 
 func detailLine(th *material.Theme, label, value string) layout.Widget {
