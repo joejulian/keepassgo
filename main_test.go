@@ -356,6 +356,17 @@ func TestUIMainMenuAnchorsMatchAcrossModes(t *testing.T) {
 	}
 }
 
+func TestAnchoredMenuXAllowsWiderMenusToExtendLeft(t *testing.T) {
+	t.Parallel()
+
+	if got := anchoredMenuX(48, 160); got != -112 {
+		t.Fatalf("anchoredMenuX(48, 160) = %d, want -112", got)
+	}
+	if got := anchoredMenuX(160, 48); got != 112 {
+		t.Fatalf("anchoredMenuX(160, 48) = %d, want 112", got)
+	}
+}
+
 func TestUICurrentVaultSummary(t *testing.T) {
 	t.Parallel()
 
