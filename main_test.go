@@ -367,6 +367,17 @@ func TestAnchoredMenuXAllowsWiderMenusToExtendLeft(t *testing.T) {
 	}
 }
 
+func TestAnchoredMenuOriginXClampsToVisibleContainer(t *testing.T) {
+	t.Parallel()
+
+	if got := anchoredMenuOriginX(360, 312, 360, 140); got != 220 {
+		t.Fatalf("anchoredMenuOriginX should keep a right-aligned menu visible, got %d want 220", got)
+	}
+	if got := anchoredMenuOriginX(360, 0, 44, 160); got != 0 {
+		t.Fatalf("anchoredMenuOriginX should clamp oversized left overflow to zero, got %d want 0", got)
+	}
+}
+
 func TestUICurrentVaultSummary(t *testing.T) {
 	t.Parallel()
 
