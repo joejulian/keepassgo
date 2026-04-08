@@ -6103,33 +6103,25 @@ func (u *ui) listPanel(gtx layout.Context) layout.Dimensions {
 }
 
 func (u *ui) navigationHeader(gtx layout.Context) layout.Dimensions {
-	if u.mode == "phone" {
-		if u.state.Section != appstate.SectionEntries && u.state.Section != appstate.SectionAbout {
-			return layout.Dimensions{}
-		}
-		if u.state.Section == appstate.SectionAbout {
-			lbl := material.Label(u.theme, unit.Sp(18), "About")
-			lbl.Color = accentColor
-			return lbl.Layout(gtx)
-		}
-		return u.groupControlsDisclosure(gtx)
+	if u.state.Section != appstate.SectionEntries && u.state.Section != appstate.SectionAbout {
+		return layout.Dimensions{}
 	}
-	return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
-		layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
-			if u.state.Section == appstate.SectionAbout {
-				lbl := material.Label(u.theme, unit.Sp(18), "About")
-				lbl.Color = accentColor
-				return lbl.Layout(gtx)
-			}
-			return u.sectionBar(gtx)
-		}),
-		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-			if u.state.Section != appstate.SectionEntries {
-				return layout.Dimensions{}
-			}
-			return u.groupControlsDisclosure(gtx)
-		}),
-	)
+	if u.state.Section == appstate.SectionAbout {
+		lbl := material.Label(u.theme, unit.Sp(18), "About")
+		lbl.Color = accentColor
+		return lbl.Layout(gtx)
+	}
+	return u.groupControlsDisclosure(gtx)
+}
+
+func (u *ui) navigationHeaderLabel() string {
+	if u.state.Section != appstate.SectionEntries && u.state.Section != appstate.SectionAbout {
+		return ""
+	}
+	if u.state.Section == appstate.SectionAbout {
+		return "About"
+	}
+	return "Group Tools"
 }
 
 func (u *ui) sectionBar(gtx layout.Context) layout.Dimensions {
