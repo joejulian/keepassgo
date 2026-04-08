@@ -7320,18 +7320,20 @@ func (u *ui) passwordLine(label, value string) layout.Widget {
 }
 
 func (u *ui) inlinePasswordToggle(gtx layout.Context, click *widget.Clickable, showing bool) layout.Dimensions {
-	icon := u.eyeIcon
-	desc := "Show password"
-	if showing {
-		icon = u.eyeOffIcon
-		desc = "Hide password"
-	}
+	icon, desc := u.passwordTogglePresentation(showing)
 	btn := material.IconButton(u.theme, click, icon, desc)
 	btn.Background = color.NRGBA{R: 239, G: 236, B: 229, A: 255}
 	btn.Color = accentColor
 	btn.Size = unit.Dp(18)
 	btn.Inset = layout.UniformInset(unit.Dp(8))
 	return btn.Layout(gtx)
+}
+
+func (u *ui) passwordTogglePresentation(showing bool) (*widget.Icon, string) {
+	if showing {
+		return u.eyeIcon, "Hide password"
+	}
+	return u.eyeOffIcon, "Show password"
 }
 
 func (u *ui) detailPasswordValue() string {
