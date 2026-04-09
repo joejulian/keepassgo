@@ -1,4 +1,4 @@
-package main
+package keepassgo
 
 import (
 	"crypto/sha256"
@@ -6917,7 +6917,7 @@ func fill(c color.NRGBA) layout.Widget {
 	}
 }
 
-func main() {
+func Main() {
 	mode := flag.String("mode", "", "window mode: desktop or phone")
 	stateDir := flag.String("state-dir", "", "directory for KeePassGO state such as recent-vault history and default save targets")
 	grpcAddr := flag.String("grpc-addr", "", "address for the local gRPC API listener; use 'off' to disable")

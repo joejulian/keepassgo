@@ -1,6 +1,6 @@
 build/
 *.apk
-keepassgo
+/keepassgo
 android/keepassgo-android.jar
 packaging/archlinux/keepassgo-git/*.pkg.tar.zst
 packaging/archlinux/keepassgo-git/PKGBUILD
