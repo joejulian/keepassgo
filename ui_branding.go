@@ -10,14 +10,14 @@ import (
 )
 
 func (u *ui) lifecycleBranding(gtx layout.Context) layout.Dimensions {
-	if u.mode != "phone" {
+	if !u.usesCompactViewport() {
 		return layout.Dimensions{}
 	}
 	return layout.Dimensions{}
 }
 
 func (u *ui) brandMark(gtx layout.Context, widthDP, heightDP float32) layout.Dimensions {
-	if u.mode == "phone" {
+	if u.usesCompactViewport() {
 		return u.brandImage(gtx, u.splashSquare, widthDP, heightDP)
 	}
 	return u.brandImage(gtx, u.logoHorizontal, widthDP, heightDP)

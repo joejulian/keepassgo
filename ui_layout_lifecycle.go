@@ -8,7 +8,7 @@ import (
 
 func (u *ui) lifecycleScreen(gtx layout.Context) layout.Dimensions {
 	panel := card
-	if u.mode == "phone" {
+	if u.usesCompactViewport() {
 		panel = compactCard
 	}
 	return panel(gtx, func(gtx layout.Context) layout.Dimensions {
