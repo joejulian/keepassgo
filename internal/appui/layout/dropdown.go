@@ -1,4 +1,4 @@
-package appui
+package layout
 
 import (
 	"image"
@@ -8,47 +8,62 @@ import (
 	"gioui.org/unit"
 )
 
-type dropdownAnchor struct {
+func AnchoredMenuX(triggerWidth, menuWidth int) int {
+	return triggerWidth - menuWidth
+}
+
+func AnchoredMenuOriginX(containerWidth, rowOriginX, triggerRightX, menuWidth int) int {
+	x := rowOriginX + triggerRightX - menuWidth
+	if x < 0 {
+		return 0
+	}
+	if x+menuWidth > containerWidth {
+		return max(0, containerWidth-menuWidth)
+	}
+	return x
+}
+
+type DropdownAnchor struct {
 	TriggerRightX  int
 	TriggerBottomY int
 }
 
-func (a dropdownAnchor) point() image.Point {
+func (a DropdownAnchor) Point() image.Point {
 	return image.Pt(a.TriggerRightX, a.TriggerBottomY)
 }
 
-type dropdownSurface struct {
+type DropdownSurface struct {
 	ContainerWidth int
 	LeftInset      int
 	TopInset       int
 }
 
-func (s dropdownSurface) menuConstraints(gtx layout.Context) layout.Context {
+func (s DropdownSurface) MenuConstraints(gtx layout.Context) layout.Context {
 	menuGTX := gtx
 	menuGTX.Constraints.Min = image.Point{}
 	menuGTX.Constraints.Max.X = max(0, s.ContainerWidth)
 	return menuGTX
 }
 
-func (s dropdownSurface) origin(anchor dropdownAnchor, menuWidth int) image.Point {
-	x := s.LeftInset + anchoredMenuOriginX(s.ContainerWidth, 0, anchor.TriggerRightX, menuWidth)
+func (s DropdownSurface) Origin(anchor DropdownAnchor, menuWidth int) image.Point {
+	x := s.LeftInset + AnchoredMenuOriginX(s.ContainerWidth, 0, anchor.TriggerRightX, menuWidth)
 	y := s.TopInset + anchor.TriggerBottomY
 	return image.Pt(x, y)
 }
 
-func (s dropdownSurface) draw(gtx layout.Context, anchor dropdownAnchor, menu layout.Widget) layout.Dimensions {
-	menuGTX := s.menuConstraints(gtx)
+func (s DropdownSurface) Draw(gtx layout.Context, anchor DropdownAnchor, menu layout.Widget) layout.Dimensions {
+	menuGTX := s.MenuConstraints(gtx)
 	menuOps := op.Record(gtx.Ops)
 	menuDims := layout.Inset{Top: unit.Dp(6)}.Layout(menuGTX, menu)
 	menuCall := menuOps.Stop()
-	menuOrigin := s.origin(anchor, menuDims.Size.X)
+	menuOrigin := s.Origin(anchor, menuDims.Size.X)
 	stack := op.Offset(menuOrigin).Push(gtx.Ops)
 	menuCall.Add(gtx.Ops)
 	stack.Pop()
 	return layout.Dimensions{Size: gtx.Constraints.Max}
 }
 
-type headerActionMetrics struct {
+type HeaderActionMetrics struct {
 	RowOriginX int
 	Spacing    int
 	RowDims    layout.Dimensions
@@ -57,16 +72,16 @@ type headerActionMetrics struct {
 	MainDims   layout.Dimensions
 }
 
-func (m headerActionMetrics) syncAnchor() dropdownAnchor {
-	return dropdownAnchor{
+func (m HeaderActionMetrics) SyncAnchor() DropdownAnchor {
+	return DropdownAnchor{
 		TriggerRightX:  m.RowOriginX + m.SyncDims.Size.X,
 		TriggerBottomY: m.RowDims.Size.Y,
 	}
 }
 
-func (m headerActionMetrics) mainAnchor() dropdownAnchor {
+func (m HeaderActionMetrics) MainAnchor() DropdownAnchor {
 	triggerRightX := m.SyncDims.Size.X + m.Spacing + m.LockDims.Size.X + m.Spacing + m.MainDims.Size.X
-	return dropdownAnchor{
+	return DropdownAnchor{
 		TriggerRightX:  m.RowOriginX + triggerRightX,
 		TriggerBottomY: m.RowDims.Size.Y,
 	}
