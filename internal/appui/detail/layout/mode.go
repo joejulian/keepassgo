@@ -1,4 +1,4 @@
-package detail
+package layout
 
 type Mode string
 

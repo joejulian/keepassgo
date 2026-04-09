@@ -1,4 +1,4 @@
-package header
+package layout
 
 import (
 	"image"
