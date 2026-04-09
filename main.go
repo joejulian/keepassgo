@@ -5512,36 +5512,8 @@ func (u *ui) header(gtx layout.Context) layout.Dimensions {
 		if u.shouldShowLifecycleSetup() || u.isVaultLocked() {
 			return layout.Dimensions{}
 		}
-		return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
-			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-				gtx.Constraints.Min.X = gtx.Constraints.Max.X
-				return u.headerActions(gtx)
-			}),
-			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-				if !u.syncMenuOpen && !u.mainMenuOpen {
-					return layout.Dimensions{}
-				}
-				return layout.Inset{Top: unit.Dp(6), Left: unit.Dp(16), Right: unit.Dp(16)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-					return layout.E.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-						var menu layout.Widget
-						if u.syncMenuOpen {
-							menu = u.syncMenu
-						} else {
-							menu = u.mainMenu
-						}
-						measureGTX := gtx
-						measureGTX.Constraints.Min = image.Point{}
-						measureGTX.Constraints.Max.X = gtx.Constraints.Max.X
-						macro := op.Record(gtx.Ops)
-						dims := menu(measureGTX)
-						_ = macro.Stop()
-						gtx.Constraints.Min.X = dims.Size.X
-						gtx.Constraints.Max.X = dims.Size.X
-						return menu(gtx)
-					})
-				})
-			}),
-		)
+		gtx.Constraints.Min.X = gtx.Constraints.Max.X
+		return u.headerActions(gtx)
 	}
 	if u.shouldShowDesktopWorkingHeader() {
 		return layout.Dimensions{}
@@ -7348,22 +7320,29 @@ func (u *ui) phoneHeaderMenus(gtx layout.Context) layout.Dimensions {
 		return layout.Dimensions{}
 	}
 	gtx.Constraints.Min = gtx.Constraints.Max
+	contentInsetPx := gtx.Dp(unit.Dp(16))
+	contentWidth := max(0, gtx.Constraints.Max.X-(contentInsetPx*2))
 
 	drawMenu := func(anchor image.Point, menu layout.Widget) layout.Dimensions {
-		_ = anchor
-		return layout.NE.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-			return layout.Inset{
-				Top:   unit.Dp(56),
-				Right: unit.Dp(16),
-			}.Layout(gtx, menu)
-		})
+		menuGTX := gtx
+		menuGTX.Constraints.Min = image.Point{}
+		menuGTX.Constraints.Max.X = contentWidth
+		menuOps := op.Record(gtx.Ops)
+		menuDims := layout.Inset{Top: unit.Dp(6)}.Layout(menuGTX, menu)
+		menuCall := menuOps.Stop()
+		menuX := contentInsetPx + anchoredMenuOriginX(contentWidth, 0, anchor.X, menuDims.Size.X)
+		menuY := contentInsetPx + anchor.Y
+		stack := op.Offset(image.Pt(menuX, menuY)).Push(gtx.Ops)
+		menuCall.Add(gtx.Ops)
+		stack.Pop()
+		return layout.Dimensions{Size: gtx.Constraints.Max}
 	}
 
 	if u.syncMenuVisibleOnPhone() {
-		drawMenu(u.phoneSyncMenuAnchor, u.syncMenu)
+		_ = drawMenu(u.phoneSyncMenuAnchor, u.syncMenu)
 	}
 	if u.mainMenuVisibleOnPhone() {
-		drawMenu(u.phoneMainMenuAnchor, u.mainMenu)
+		_ = drawMenu(u.phoneMainMenuAnchor, u.mainMenu)
 	}
 	return layout.Dimensions{Size: gtx.Constraints.Max}
 }
@@ -7381,6 +7360,10 @@ func (u *ui) syncMenuDropsBelowTrigger() bool {
 }
 
 func (u *ui) syncMenuRightAlignsToTrigger() bool {
+	return true
+}
+
+func (u *ui) headerMenusUseOverlayModel() bool {
 	return true
 }
 
