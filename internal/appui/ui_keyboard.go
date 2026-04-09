@@ -6,7 +6,7 @@ import (
 	"strings"
 
 	"gioui.org/io/key"
-	"git.julianfamily.org/keepassgo/appstate"
+	"git.julianfamily.org/keepassgo/internal/appstate"
 )
 
 type focusID string

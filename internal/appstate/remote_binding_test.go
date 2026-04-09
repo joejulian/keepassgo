@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"git.julianfamily.org/keepassgo/vault"
+	"git.julianfamily.org/keepassgo/internal/vault"
 )
 
 func TestRemoteBindingResolveUsesVaultProfileAndCredentialEntry(t *testing.T) {

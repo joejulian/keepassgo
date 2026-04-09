@@ -34,7 +34,7 @@ go tool gogio -target android ./cmd/keepassgo ...
 
 The Android build uses the branded icon asset at:
 
-- `assets/keepassgo-icon.png`
+- `internal/assets/keepassgo-icon.png`
 
 Note:
 

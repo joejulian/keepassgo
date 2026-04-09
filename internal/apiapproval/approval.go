@@ -9,7 +9,7 @@ import (
 	"sync"
 	"time"
 
-	"git.julianfamily.org/keepassgo/apitokens"
+	"git.julianfamily.org/keepassgo/internal/apitokens"
 )
 
 var (
@@ -22,20 +22,20 @@ var (
 type Outcome string
 
 const (
-	OutcomeAllowOnce        Outcome = "allow-once"
-	OutcomeDenyOnce         Outcome = "deny-once"
-	OutcomeAllowPermanent   Outcome = "allow-permanent"
-	OutcomeDenyPermanent    Outcome = "deny-permanent"
-	OutcomeCancel           Outcome = "cancel"
+	OutcomeAllowOnce      Outcome = "allow-once"
+	OutcomeDenyOnce       Outcome = "deny-once"
+	OutcomeAllowPermanent Outcome = "allow-permanent"
+	OutcomeDenyPermanent  Outcome = "deny-permanent"
+	OutcomeCancel         Outcome = "cancel"
 )
 
 type Request struct {
-	ID         string
-	TokenID    string
-	TokenName  string
-	ClientName string
-	Operation  apitokens.Operation
-	Resource   apitokens.Resource
+	ID          string
+	TokenID     string
+	TokenName   string
+	ClientName  string
+	Operation   apitokens.Operation
+	Resource    apitokens.Resource
 	RequestedAt time.Time
 }
 

@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"strings"
 
-	"git.julianfamily.org/keepassgo/vault"
+	"git.julianfamily.org/keepassgo/internal/vault"
 )
 
 type SyncMode string

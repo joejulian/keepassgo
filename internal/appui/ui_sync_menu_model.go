@@ -4,7 +4,7 @@ import (
 	"runtime"
 	"strings"
 
-	"git.julianfamily.org/keepassgo/appstate"
+	"git.julianfamily.org/keepassgo/internal/appstate"
 )
 
 type syncMenuModel struct {

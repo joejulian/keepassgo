@@ -7,7 +7,7 @@ import (
 	"gioui.org/io/key"
 	"gioui.org/layout"
 
-	"git.julianfamily.org/keepassgo/clipboard"
+	"git.julianfamily.org/keepassgo/internal/clipboard"
 )
 
 const (

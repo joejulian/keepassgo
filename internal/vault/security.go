@@ -13,10 +13,10 @@ type SecuritySettings struct {
 }
 
 const (
-	CipherAES256  = "aes256"
+	CipherAES256   = "aes256"
 	CipherChaCha20 = "chacha20"
-	KDFAES        = "aes-kdf"
-	KDFArgon2     = "argon2"
+	KDFAES         = "aes-kdf"
+	KDFArgon2      = "argon2"
 )
 
 func SupportedSecuritySettings() (ciphers []string, kdfs []string) {
