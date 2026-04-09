@@ -1,4 +1,4 @@
-package keepassgo
+package appui
 
 import (
 	"strings"

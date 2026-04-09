@@ -1,6 +1,6 @@
 //go:build !android
 
-package keepassgo
+package appui
 
 func newPlatformVaultSharer(goos string) vaultSharer {
 	return nil

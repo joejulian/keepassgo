@@ -45,7 +45,7 @@ By default, build outputs stamp the app version from `git describe --tags --alwa
 You can override the version shown in KeePassGO with:
 
 ```bash
-go build -ldflags "-X git.julianfamily.org/keepassgo.appVersion=v0.0.1" ./cmd/keepassgo
+go build -ldflags "-X git.julianfamily.org/keepassgo/internal/appui.appVersion=v0.0.1" ./cmd/keepassgo
 ```
 
 ## Arch Linux Package

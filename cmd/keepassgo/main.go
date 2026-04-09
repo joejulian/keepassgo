@@ -1,7 +1,7 @@
 package main
 
-import keepassgo "git.julianfamily.org/keepassgo"
+import "git.julianfamily.org/keepassgo/internal/appui"
 
 func main() {
-	keepassgo.Main()
+	appui.Main()
 }

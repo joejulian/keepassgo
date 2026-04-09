@@ -1,6 +1,6 @@
 //go:build android
 
-package keepassgo
+package appui
 
 /*
 #cgo CFLAGS: -Werror
