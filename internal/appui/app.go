@@ -692,6 +692,9 @@ func newUIWithState(mode string, sess appstate.CurrentSession, paths statePaths)
 	u.requestMasterPassFocus = u.hasSelectedLifecycleTarget()
 	u.loadUIPreferences()
 	u.loadSettings()
+	if u.debugLogHeaderBounds {
+		platform.LogInfo("KeePassGO", "keepassgo header-bounds logging enabled")
+	}
 	u.loadSettingsFormFromPreferences()
 	u.loadSettingsDraft()
 	u.requestMasterPassFocus = u.hasSelectedLifecycleTarget()
