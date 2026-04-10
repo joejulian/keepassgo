@@ -1,4 +1,4 @@
-package appui
+package layout
 
 import (
 	"image"
@@ -8,7 +8,7 @@ import (
 	"gioui.org/unit"
 )
 
-func intrinsicCompactCard(gtx layout.Context, w layout.Widget) layout.Dimensions {
+func IntrinsicCompactCard(gtx layout.Context, w layout.Widget, card func(layout.Context, layout.Widget) layout.Dimensions) layout.Dimensions {
 	measureGTX := gtx
 	measureGTX.Constraints.Min = image.Point{}
 	measureGTX.Constraints.Max.X = gtx.Constraints.Max.X
@@ -24,10 +24,10 @@ func intrinsicCompactCard(gtx layout.Context, w layout.Widget) layout.Dimensions
 		gtx.Constraints.Min.X = width
 		gtx.Constraints.Max.X = width
 	}
-	return compactCard(gtx, w)
+	return card(gtx, w)
 }
 
-func menuActionWidth(gtx layout.Context, rows []layout.Widget) int {
+func MenuActionWidth(gtx layout.Context, rows []layout.Widget) int {
 	width := 0
 	for _, row := range rows {
 		measureGTX := gtx
@@ -42,7 +42,7 @@ func menuActionWidth(gtx layout.Context, rows []layout.Widget) int {
 	return width
 }
 
-func rightAlignedMenuAction(gtx layout.Context, width int, child layout.Widget) layout.Dimensions {
+func RightAlignedAction(gtx layout.Context, width int, child layout.Widget) layout.Dimensions {
 	if width <= 0 {
 		return child(gtx)
 	}
