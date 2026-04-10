@@ -58,6 +58,13 @@ func (u *ui) syncMenuToggle(gtx layout.Context) layout.Dimensions {
 	return btn.Layout(gtx)
 }
 
+func (u *ui) syncMenuWidget() layout.Widget {
+	if !u.syncMenuOpen {
+		return nil
+	}
+	return u.syncMenu
+}
+
 func (u *ui) syncMenu(gtx layout.Context) layout.Dimensions {
 	model := u.buildSyncMenuModel()
 	profiles := u.availableRemoteProfiles()
