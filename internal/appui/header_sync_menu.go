@@ -15,19 +15,29 @@ import (
 )
 
 func (u *ui) syncButtonGroup(gtx layout.Context) layout.Dimensions {
+	group, _, _ := u.syncButtonGroupWithMetrics(gtx)
+	return group
+}
+
+func (u *ui) syncButtonGroupWithMetrics(gtx layout.Context) (layout.Dimensions, layout.Dimensions, layout.Dimensions) {
 	spacing := unit.Dp(4)
 	if u.usesCompactViewport() {
 		spacing = unit.Dp(3)
 	}
-	return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
+	var primaryDims layout.Dimensions
+	var toggleDims layout.Dimensions
+	groupDims := layout.Flex{Alignment: layout.Middle}.Layout(gtx,
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-			return syncPrimaryButton(gtx, u.theme, &u.synchronizeVault, "Sync", u.usesCompactViewport())
+			primaryDims = syncPrimaryButton(gtx, u.theme, &u.synchronizeVault, "Sync", u.usesCompactViewport())
+			return primaryDims
 		}),
 		layout.Rigid(layout.Spacer{Width: spacing}.Layout),
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-			return u.syncMenuToggle(gtx)
+			toggleDims = u.syncMenuToggle(gtx)
+			return toggleDims
 		}),
 	)
+	return groupDims, primaryDims, toggleDims
 }
 
 func (u *ui) syncMenuToggle(gtx layout.Context) layout.Dimensions {
