@@ -679,12 +679,14 @@ func (u *ui) handleHeaderActionClicks(gtx layout.Context) {
 		if u.syncMenuOpen {
 			u.mainMenuOpen = false
 		}
+		u.maybeLogHeaderMenuToggle("sync", u.syncMenuOpen)
 	}
 	for u.toggleMainMenu.Clicked(gtx) {
 		u.mainMenuOpen = !u.mainMenuOpen
 		if u.mainMenuOpen {
 			u.syncMenuOpen = false
 		}
+		u.maybeLogHeaderMenuToggle("main", u.mainMenuOpen)
 	}
 	for u.openAdvancedSync.Clicked(gtx) {
 		u.openAdvancedSyncDialog()

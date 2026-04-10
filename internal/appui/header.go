@@ -54,19 +54,29 @@ func (u *ui) headerActions(gtx layout.Context) layout.Dimensions {
 		if u.syncMenuOpen {
 			u.phoneSyncMenuVisible = true
 			u.phoneSyncMenuAnchor = cluster.Metrics.SyncAnchor().Point()
+			u.maybeLogHeaderMenuToggle("sync-visible", true)
 		}
 		if u.mainMenuOpen {
 			u.phoneMainMenuVisible = true
 			u.phoneMainMenuAnchor = cluster.Metrics.MainAnchor().Point()
+			u.maybeLogHeaderMenuToggle("main-visible", true)
 		}
 		return layout.Dimensions{Size: image.Pt(gtx.Constraints.Max.X, rowDims.Size.Y)}
 	}
 
 	if cluster.ShowSyncMenu() {
-		surface.Draw(gtx, cluster.Metrics.SyncAnchor(), cluster.SyncMenu)
+		placement, menuCall := surface.Place(gtx, cluster.Metrics.SyncAnchor(), cluster.SyncMenu)
+		u.maybeLogHeaderMenuPlacement("sync", surface, placement)
+		stack := op.Offset(placement.Origin).Push(gtx.Ops)
+		menuCall.Add(gtx.Ops)
+		stack.Pop()
 	}
 	if cluster.ShowMainMenu() {
-		surface.Draw(gtx, cluster.Metrics.MainAnchor(), cluster.MainMenu)
+		placement, menuCall := surface.Place(gtx, cluster.Metrics.MainAnchor(), cluster.MainMenu)
+		u.maybeLogHeaderMenuPlacement("main", surface, placement)
+		stack := op.Offset(placement.Origin).Push(gtx.Ops)
+		menuCall.Add(gtx.Ops)
+		stack.Pop()
 	}
 
 	return rowDims
@@ -171,10 +181,18 @@ func (u *ui) phoneHeaderMenus(gtx layout.Context) layout.Dimensions {
 	}
 
 	if u.syncMenuVisibleOnPhone() {
-		surface.Draw(gtx, headerlayout.DropdownAnchor{TriggerRightX: u.phoneSyncMenuAnchor.X, TriggerBottomY: u.phoneSyncMenuAnchor.Y}, u.syncMenu)
+		placement, menuCall := surface.Place(gtx, headerlayout.DropdownAnchor{TriggerRightX: u.phoneSyncMenuAnchor.X, TriggerBottomY: u.phoneSyncMenuAnchor.Y}, u.syncMenu)
+		u.maybeLogHeaderMenuPlacement("sync-phone", surface, placement)
+		stack := op.Offset(placement.Origin).Push(gtx.Ops)
+		menuCall.Add(gtx.Ops)
+		stack.Pop()
 	}
 	if u.mainMenuVisibleOnPhone() {
-		surface.Draw(gtx, headerlayout.DropdownAnchor{TriggerRightX: u.phoneMainMenuAnchor.X, TriggerBottomY: u.phoneMainMenuAnchor.Y}, u.mainMenu)
+		placement, menuCall := surface.Place(gtx, headerlayout.DropdownAnchor{TriggerRightX: u.phoneMainMenuAnchor.X, TriggerBottomY: u.phoneMainMenuAnchor.Y}, u.mainMenu)
+		u.maybeLogHeaderMenuPlacement("main-phone", surface, placement)
+		stack := op.Offset(placement.Origin).Push(gtx.Ops)
+		menuCall.Add(gtx.Ops)
+		stack.Pop()
 	}
 	return layout.Dimensions{Size: gtx.Constraints.Max}
 }
