@@ -12,7 +12,6 @@ import (
 	"gioui.org/widget/material"
 	headerview "git.julianfamily.org/keepassgo/internal/appui/header"
 	headerlayout "git.julianfamily.org/keepassgo/internal/appui/header/layout"
-	"git.julianfamily.org/keepassgo/internal/appui/platform"
 )
 
 func (u *ui) header(gtx layout.Context) layout.Dimensions {
@@ -185,47 +184,33 @@ func (u *ui) topRightActionOrder() []string {
 }
 
 func (u *ui) phoneHeaderMenus(gtx layout.Context) layout.Dimensions {
-	if u.debugLogHeaderBounds {
-		platform.LogInfo("KeePassGO", fmt.Sprintf(
-			"keepassgo phone-header-menus compact=%t syncVisible=%t syncOpen=%t mainVisible=%t mainOpen=%t syncCall=%t mainCall=%t max=%dx%d",
-			u.usesCompactViewport(),
-			u.phoneSyncMenuVisible,
-			u.syncMenuOpen,
-			u.phoneMainMenuVisible,
-			u.mainMenuOpen,
-			u.phoneSyncMenuCall != (op.CallOp{}),
-			u.phoneMainMenuCall != (op.CallOp{}),
-			gtx.Constraints.Max.X,
-			gtx.Constraints.Max.Y,
-		))
-	}
 	if !u.usesCompactViewport() || (!u.syncMenuVisibleOnPhone() && !u.mainMenuVisibleOnPhone()) {
 		return layout.Dimensions{}
 	}
 
 	if u.syncMenuVisibleOnPhone() {
-		stack := op.Offset(image.Pt(u.frameInsetPx, u.phoneSyncMenuOrigin.Y)).Push(gtx.Ops)
-		menuGTX := gtx
-		menuGTX.Constraints.Min = image.Point{}
-		menuGTX.Constraints.Max.X = max(0, gtx.Constraints.Max.X-(u.frameInsetPx*2))
-		layout.E.Layout(menuGTX, func(gtx layout.Context) layout.Dimensions {
-			u.phoneSyncMenuCall.Add(gtx.Ops)
-			return layout.Dimensions{Size: u.phoneSyncMenuSize}
+		return layout.UniformInset(unit.Dp(16)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+			stack := op.Offset(image.Pt(0, max(0, u.phoneSyncMenuOrigin.Y-u.frameInsetPx))).Push(gtx.Ops)
+			defer stack.Pop()
+			fullWidthGTX := gtx
+			fullWidthGTX.Constraints.Min = image.Point{}
+			fullWidthGTX.Constraints.Min.X = fullWidthGTX.Constraints.Max.X
+			dims := layout.E.Layout(fullWidthGTX, u.syncMenu)
+			return layout.Dimensions{Size: image.Pt(fullWidthGTX.Constraints.Max.X, max(dims.Size.Y, u.phoneSyncMenuOrigin.Y))}
 		})
-		stack.Pop()
 	}
 	if u.mainMenuVisibleOnPhone() {
-		stack := op.Offset(image.Pt(u.frameInsetPx, u.phoneMainMenuOrigin.Y)).Push(gtx.Ops)
-		menuGTX := gtx
-		menuGTX.Constraints.Min = image.Point{}
-		menuGTX.Constraints.Max.X = max(0, gtx.Constraints.Max.X-(u.frameInsetPx*2))
-		layout.E.Layout(menuGTX, func(gtx layout.Context) layout.Dimensions {
-			u.phoneMainMenuCall.Add(gtx.Ops)
-			return layout.Dimensions{Size: u.phoneMainMenuSize}
+		return layout.UniformInset(unit.Dp(16)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+			stack := op.Offset(image.Pt(0, max(0, u.phoneMainMenuOrigin.Y-u.frameInsetPx))).Push(gtx.Ops)
+			defer stack.Pop()
+			fullWidthGTX := gtx
+			fullWidthGTX.Constraints.Min = image.Point{}
+			fullWidthGTX.Constraints.Min.X = fullWidthGTX.Constraints.Max.X
+			dims := layout.E.Layout(fullWidthGTX, u.mainMenu)
+			return layout.Dimensions{Size: image.Pt(fullWidthGTX.Constraints.Max.X, max(dims.Size.Y, u.phoneMainMenuOrigin.Y))}
 		})
-		stack.Pop()
 	}
-	return layout.Dimensions{Size: gtx.Constraints.Max}
+	return layout.Dimensions{}
 }
 
 func (u *ui) syncMenuVisibleOnPhone() bool {
@@ -306,7 +291,7 @@ func (u *ui) mainMenu(gtx layout.Context) layout.Dimensions {
 			return tonedButton(gtx, u.theme, &u.openSecuritySettings, "Settings")
 		},
 	}
-	return headerview.MainMenu(gtx, u.theme, rows, compactCard)
+	return headerview.MainMenu(gtx, u.theme, rows, compactCard, nil)
 }
 
 func (u *ui) mainMenuButtonGroup(gtx layout.Context) layout.Dimensions {
@@ -318,7 +303,7 @@ func (u *ui) mainMenuButtonGroup(gtx layout.Context) layout.Dimensions {
 }
 
 func intrinsicCompactCard(gtx layout.Context, w layout.Widget) layout.Dimensions {
-	return headerlayout.IntrinsicCompactCard(gtx, w, compactCard)
+	return headerlayout.IntrinsicCompactCard(gtx, w, compactCard, nil)
 }
 
 func menuActionWidth(gtx layout.Context, rows []layout.Widget) int {
