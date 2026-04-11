@@ -1,7 +1,7 @@
 const ext = globalThis.browser ?? globalThis.chrome;
-const nativeHost = "org.keepassgo.browser";
+const nativeHost = "com.keepassgo.browser";
 const defaultSettings = {
-  grpcAddress: "127.0.0.1:47777",
+  grpcAddress: "",
   bearerToken: ""
 };
 

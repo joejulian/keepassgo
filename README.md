@@ -100,6 +100,9 @@ You will need the Android SDK and NDK installed and configured for real device o
 Desktop automation is resolved through the secure gRPC API rather than synthetic auto-type.
 See [`docs/desktop-automation.md`](./docs/desktop-automation.md).
 
+On desktop, KeePassGO now listens on a Unix socket by default under the user runtime directory.
+Set `KEEPASSGO_GRPC_ADDR` or `-grpc-addr` to override it, for example `tcp://127.0.0.1:47777`.
+
 ## Browser Extension
 
 Firefox and Chromium browser integration is available through the local gRPC API plus a native messaging bridge.
