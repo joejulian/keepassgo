@@ -36,57 +36,21 @@ func (u *ui) header(gtx layout.Context) layout.Dimensions {
 }
 
 func (u *ui) headerActions(gtx layout.Context) layout.Dimensions {
-	if u.shouldShowLifecycleSetup() || u.isVaultLocked() || u.shouldShowDesktopWorkingHeader() {
+	if u.shouldShowLifecycleSetup() || u.isVaultLocked() {
 		return layout.Dimensions{}
 	}
 	cluster := u.newHeaderActionCluster(gtx)
-	surface := headerlayout.DropdownSurface{ContainerWidth: gtx.Constraints.Max.X, LeftInset: 0, TopInset: 0}
 	rowDims := cluster.layout(gtx, u)
 	if u.usesCompactViewport() {
 		u.maybeLogHeaderBounds(newHeaderButtonBounds(image.Pt(u.frameInsetPx, u.frameInsetPx), cluster.Metrics.Bounds()))
 	}
 
 	if u.usesCompactViewport() {
-		compactSurface := headerlayout.DropdownSurface{
-			ContainerWidth: gtx.Constraints.Max.X,
-			LeftInset:      u.frameInsetPx,
-			TopInset:       u.frameInsetPx,
-		}
-		if u.syncMenuOpen {
-			u.phoneSyncMenuVisible = true
-			u.maybeLogHeaderMenuToggle("sync-visible", true)
-			placement, menuCall := compactSurface.Place(gtx, cluster.Metrics.SyncAnchor(), u.syncMenu)
-			u.phoneSyncMenuOrigin = placement.Origin
-			u.phoneSyncMenuSize = placement.Size
-			u.phoneSyncMenuCall = menuCall
-			u.maybeLogHeaderMenuPlacement("sync-phone", compactSurface, placement)
-		}
-		if u.mainMenuOpen {
-			u.phoneMainMenuVisible = true
-			u.maybeLogHeaderMenuToggle("main-visible", true)
-			placement, menuCall := compactSurface.Place(gtx, cluster.Metrics.MainAnchor(), u.mainMenu)
-			u.phoneMainMenuOrigin = placement.Origin
-			u.phoneMainMenuSize = placement.Size
-			u.phoneMainMenuCall = menuCall
-			u.maybeLogHeaderMenuPlacement("main-phone", compactSurface, placement)
-		}
+		cluster.prepareCompactMenus(gtx, u)
 		return layout.Dimensions{Size: image.Pt(gtx.Constraints.Max.X, rowDims.Size.Y)}
 	}
 
-	if cluster.ShowSyncMenu() {
-		placement, menuCall := surface.Place(gtx, cluster.Metrics.SyncAnchor(), cluster.SyncMenu)
-		u.maybeLogHeaderMenuPlacement("sync", surface, placement)
-		stack := op.Offset(placement.Origin).Push(gtx.Ops)
-		menuCall.Add(gtx.Ops)
-		stack.Pop()
-	}
-	if cluster.ShowMainMenu() {
-		placement, menuCall := surface.Place(gtx, cluster.Metrics.MainAnchor(), cluster.MainMenu)
-		u.maybeLogHeaderMenuPlacement("main", surface, placement)
-		stack := op.Offset(placement.Origin).Push(gtx.Ops)
-		menuCall.Add(gtx.Ops)
-		stack.Pop()
-	}
+	cluster.drawOverlayMenus(gtx, u, headerlayout.DropdownSurface{ContainerWidth: gtx.Constraints.Max.X, LeftInset: 0, TopInset: 0})
 
 	return rowDims
 }
@@ -125,6 +89,17 @@ func (c *headerActionCluster) layout(gtx layout.Context, u *ui) layout.Dimension
 	})
 }
 
+func (c headerActionCluster) activeMenu() layout.Widget {
+	switch {
+	case c.ShowSyncMenu():
+		return c.SyncMenu
+	case c.ShowMainMenu():
+		return c.MainMenu
+	default:
+		return nil
+	}
+}
+
 func (c *headerActionCluster) layoutRow(gtx layout.Context, u *ui) layout.Dimensions {
 	return layout.Flex{Spacing: layout.SpaceStart}.Layout(gtx,
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
@@ -143,6 +118,61 @@ func (c *headerActionCluster) layoutRow(gtx layout.Context, u *ui) layout.Dimens
 			return c.Metrics.MainDims
 		}),
 	)
+}
+
+func (c *headerActionCluster) prepareCompactMenus(gtx layout.Context, u *ui) {
+	compactSurface := headerlayout.DropdownSurface{
+		ContainerWidth: gtx.Constraints.Max.X,
+		LeftInset:      u.frameInsetPx,
+		TopInset:       u.frameInsetPx,
+	}
+	if c.ShowSyncMenu() {
+		u.phoneSyncMenuVisible = true
+		u.maybeLogHeaderMenuToggle("sync-visible", true)
+		placement, menuCall := compactSurface.Place(gtx, c.Metrics.SyncAnchor(), c.SyncMenu)
+		u.phoneSyncMenuOrigin = placement.Origin
+		u.phoneSyncMenuSize = placement.Size
+		u.phoneSyncMenuCall = menuCall
+		u.maybeLogHeaderMenuPlacement("sync-phone", compactSurface, placement)
+	}
+	if c.ShowMainMenu() {
+		u.phoneMainMenuVisible = true
+		u.maybeLogHeaderMenuToggle("main-visible", true)
+		placement, menuCall := compactSurface.Place(gtx, c.Metrics.MainAnchor(), c.MainMenu)
+		u.phoneMainMenuOrigin = placement.Origin
+		u.phoneMainMenuSize = placement.Size
+		u.phoneMainMenuCall = menuCall
+		u.maybeLogHeaderMenuPlacement("main-phone", compactSurface, placement)
+	}
+}
+
+func (c headerActionCluster) drawOverlayMenus(gtx layout.Context, u *ui, surface headerlayout.DropdownSurface) {
+	if c.ShowSyncMenu() {
+		placement, menuCall := surface.Place(gtx, c.Metrics.SyncAnchor(), c.SyncMenu)
+		u.maybeLogHeaderMenuPlacement("sync", surface, placement)
+		stack := op.Offset(placement.Origin).Push(gtx.Ops)
+		menuCall.Add(gtx.Ops)
+		stack.Pop()
+	}
+	if c.ShowMainMenu() {
+		placement, menuCall := surface.Place(gtx, c.Metrics.MainAnchor(), c.MainMenu)
+		u.maybeLogHeaderMenuPlacement("main", surface, placement)
+		stack := op.Offset(placement.Origin).Push(gtx.Ops)
+		menuCall.Add(gtx.Ops)
+		stack.Pop()
+	}
+}
+
+func (c headerActionCluster) layoutCompactMenuRow(gtx layout.Context) layout.Dimensions {
+	menu := c.activeMenu()
+	if menu == nil {
+		return layout.Dimensions{}
+	}
+	fullWidthGTX := gtx
+	fullWidthGTX.Constraints.Min = image.Point{}
+	fullWidthGTX.Constraints.Min.X = fullWidthGTX.Constraints.Max.X
+	dims := layout.E.Layout(fullWidthGTX, menu)
+	return layout.Dimensions{Size: image.Pt(fullWidthGTX.Constraints.Max.X, dims.Size.Y)}
 }
 
 type headerButtonBounds struct {
@@ -188,26 +218,21 @@ func (u *ui) phoneHeaderMenus(gtx layout.Context) layout.Dimensions {
 		return layout.Dimensions{}
 	}
 
+	cluster := u.newHeaderActionCluster(gtx)
 	if u.syncMenuVisibleOnPhone() {
 		return layout.UniformInset(unit.Dp(16)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 			stack := op.Offset(image.Pt(0, max(0, u.phoneSyncMenuOrigin.Y-u.frameInsetPx))).Push(gtx.Ops)
 			defer stack.Pop()
-			fullWidthGTX := gtx
-			fullWidthGTX.Constraints.Min = image.Point{}
-			fullWidthGTX.Constraints.Min.X = fullWidthGTX.Constraints.Max.X
-			dims := layout.E.Layout(fullWidthGTX, u.syncMenu)
-			return layout.Dimensions{Size: image.Pt(fullWidthGTX.Constraints.Max.X, max(dims.Size.Y, u.phoneSyncMenuOrigin.Y))}
+			dims := cluster.layoutCompactMenuRow(gtx)
+			return layout.Dimensions{Size: image.Pt(gtx.Constraints.Max.X, max(dims.Size.Y, u.phoneSyncMenuOrigin.Y))}
 		})
 	}
 	if u.mainMenuVisibleOnPhone() {
 		return layout.UniformInset(unit.Dp(16)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 			stack := op.Offset(image.Pt(0, max(0, u.phoneMainMenuOrigin.Y-u.frameInsetPx))).Push(gtx.Ops)
 			defer stack.Pop()
-			fullWidthGTX := gtx
-			fullWidthGTX.Constraints.Min = image.Point{}
-			fullWidthGTX.Constraints.Min.X = fullWidthGTX.Constraints.Max.X
-			dims := layout.E.Layout(fullWidthGTX, u.mainMenu)
-			return layout.Dimensions{Size: image.Pt(fullWidthGTX.Constraints.Max.X, max(dims.Size.Y, u.phoneMainMenuOrigin.Y))}
+			dims := cluster.layoutCompactMenuRow(gtx)
+			return layout.Dimensions{Size: image.Pt(gtx.Constraints.Max.X, max(dims.Size.Y, u.phoneMainMenuOrigin.Y))}
 		})
 	}
 	return layout.Dimensions{}
