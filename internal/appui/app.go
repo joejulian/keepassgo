@@ -489,10 +489,10 @@ type ui struct {
 	deleteGroupPath                      []string
 	apiPolicyGroupScope                  bool
 	apiTokenSecret                       string
-	phoneSyncMenuAnchor                  image.Point
-	phoneMainMenuAnchor                  image.Point
 	phoneSyncMenuOrigin                  image.Point
 	phoneMainMenuOrigin                  image.Point
+	phoneSyncMenuSize                    image.Point
+	phoneMainMenuSize                    image.Point
 	phoneSyncMenuCall                    op.CallOp
 	phoneMainMenuCall                    op.CallOp
 	phoneSyncMenuVisible                 bool

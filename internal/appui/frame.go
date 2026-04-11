@@ -593,6 +593,8 @@ func (u *ui) layout(gtx layout.Context) layout.Dimensions {
 	u.phoneMainMenuVisible = false
 	u.phoneSyncMenuOrigin = image.Point{}
 	u.phoneMainMenuOrigin = image.Point{}
+	u.phoneSyncMenuSize = image.Point{}
+	u.phoneMainMenuSize = image.Point{}
 	u.phoneSyncMenuCall = op.CallOp{}
 	u.phoneMainMenuCall = op.CallOp{}
 	u.syncHostedAPI()
