@@ -1312,10 +1312,10 @@ func (u *ui) primaryContent(gtx layout.Context) layout.Dimensions {
 	case u.shouldUseLockedSinglePane():
 		return u.detailPanel(gtx)
 	case !u.shouldShowDetailPane():
-		if !u.usesCompactViewport() {
-			return u.desktopListOnlyContent(gtx)
+		if u.usesCompactViewport() {
+			return u.listPanel(gtx)
 		}
-		return u.listPanel(gtx)
+		return u.widePrimaryContent(gtx)
 	case u.usesCompactViewport():
 		return u.compactPrimaryContent(gtx)
 	default:
@@ -1368,21 +1368,6 @@ func (u *ui) widePrimaryContent(gtx layout.Context) layout.Dimensions {
 		layout.Flexed(0.38, u.listPanel),
 		layout.Rigid(layout.Spacer{Width: unit.Dp(12)}.Layout),
 		layout.Flexed(0.62, u.detailPanel),
-	)
-}
-
-func (u *ui) desktopListOnlyContent(gtx layout.Context) layout.Dimensions {
-	return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
-		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-			return card(gtx, func(gtx layout.Context) layout.Dimensions {
-				return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
-					layout.Rigid(u.headerActions),
-					layout.Rigid(u.desktopHeaderMenus),
-				)
-			})
-		}),
-		layout.Rigid(layout.Spacer{Height: unit.Dp(12)}.Layout),
-		layout.Flexed(1, u.listPanel),
 	)
 }
 
