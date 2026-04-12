@@ -17,8 +17,8 @@ type GRPCClient struct {
 	client keepassgov1.VaultServiceClient
 }
 
-func DialRequest(ctx context.Context, req Request) (*grpc.ClientConn, *GRPCClient, context.Context, error) {
-	conn, err := req.Connection()
+func DialRequest(ctx context.Context, req Request, grpcAddr string) (*grpc.ClientConn, *GRPCClient, context.Context, error) {
+	conn, err := req.Connection(grpcAddr)
 	if err != nil {
 		return nil, nil, nil, err
 	}
