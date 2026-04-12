@@ -42,11 +42,13 @@ type Response struct {
 }
 
 type Status struct {
-	Connected   bool   `json:"connected"`
-	Locked      bool   `json:"locked"`
-	Dirty       bool   `json:"dirty,omitempty"`
-	EntryCount  uint32 `json:"entryCount,omitempty"`
-	GRPCAddress string `json:"grpcAddress,omitempty"`
+	Connected                 bool   `json:"connected"`
+	Locked                    bool   `json:"locked"`
+	Dirty                     bool   `json:"dirty,omitempty"`
+	EntryCount                uint32 `json:"entryCount,omitempty"`
+	PendingApprovalCount      uint32 `json:"pendingApprovalCount,omitempty"`
+	TokenPendingApprovalCount uint32 `json:"tokenPendingApprovalCount,omitempty"`
+	GRPCAddress               string `json:"grpcAddress,omitempty"`
 }
 
 type Match struct {
@@ -202,11 +204,13 @@ func statusResponse(ctx context.Context, client Client, addr string) (*Status, e
 		return nil, err
 	}
 	return &Status{
-		Connected:   true,
-		Locked:      resp.GetLocked(),
-		Dirty:       resp.GetDirty(),
-		EntryCount:  resp.GetEntryCount(),
-		GRPCAddress: strings.TrimSpace(addr),
+		Connected:                 true,
+		Locked:                    resp.GetLocked(),
+		Dirty:                     resp.GetDirty(),
+		EntryCount:                resp.GetEntryCount(),
+		PendingApprovalCount:      resp.GetPendingApprovalCount(),
+		TokenPendingApprovalCount: resp.GetTokenPendingApprovalCount(),
+		GRPCAddress:               strings.TrimSpace(addr),
 	}, nil
 }
 
@@ -324,27 +328,5 @@ func DefaultManifestPath(browser Browser) (string, error) {
 }
 
 func InstallManifest(browser Browser, binaryPath, extensionID, outputPath string) (string, error) {
-	manifest, err := Manifest(browser, binaryPath, extensionID)
-	if err != nil {
-		return "", err
-	}
-	path := strings.TrimSpace(outputPath)
-	if path == "" {
-		path, err = DefaultManifestPath(browser)
-		if err != nil {
-			return "", err
-		}
-	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return "", fmt.Errorf("create native host manifest dir: %w", err)
-	}
-	data, err := json.MarshalIndent(manifest, "", "  ")
-	if err != nil {
-		return "", fmt.Errorf("encode native host manifest: %w", err)
-	}
-	data = append(data, '\n')
-	if err := os.WriteFile(path, data, 0o644); err != nil {
-		return "", fmt.Errorf("write native host manifest: %w", err)
-	}
-	return path, nil
+	return InstallManifestSet(browser, binaryPath, []string{strings.TrimSpace(extensionID)}, outputPath)
 }

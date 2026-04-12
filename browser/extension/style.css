@@ -86,6 +86,10 @@ h2 {
   background: #fcf1f1;
 }
 
+.inline-hint {
+  margin: -6px 0 16px;
+}
+
 .match-list {
   display: flex;
   flex-direction: column;

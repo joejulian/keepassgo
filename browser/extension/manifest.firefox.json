@@ -1,15 +1,20 @@
 {
-  "manifest_version": 3,
+  "manifest_version": 2,
   "name": "KeePassGO Browser",
   "version": "0.1.0",
   "description": "Fill credentials from KeePassGO over the local gRPC API.",
-  "permissions": ["activeTab", "nativeMessaging", "storage", "tabs"],
-  "host_permissions": ["http://*/*", "https://*/*"],
+  "permissions": [
+    "activeTab",
+    "nativeMessaging",
+    "storage",
+    "tabs",
+    "http://*/*",
+    "https://*/*"
+  ],
   "background": {
-    "scripts": ["background.js"],
-    "service_worker": "background.js"
+    "scripts": ["background.js"]
   },
-  "action": {
+  "browser_action": {
     "default_title": "KeePassGO Browser",
     "default_popup": "popup.html"
   },

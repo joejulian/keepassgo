@@ -1,6 +1,10 @@
 const extOptions = globalThis.browser ?? globalThis.chrome;
+const usePromiseAPI = typeof globalThis.browser !== "undefined";
 
 function runtimeSend(message) {
+  if (usePromiseAPI) {
+    return extOptions.runtime.sendMessage(message);
+  }
   return new Promise((resolve, reject) => {
     extOptions.runtime.sendMessage(message, (response) => {
       const error = extOptions.runtime.lastError;
