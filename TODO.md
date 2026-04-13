@@ -9,9 +9,6 @@ The product is not complete until the global exit criteria at the end of this fi
 ## Priority Bugs
 
 - Vault root view bug:
-  add API-token path translation helpers so token editing, approval prompts, and
-  audit/resource display stop leaking the physical `keepass` root.
-- Vault root view bug:
   ensure vault create/open maintains the physical `keepass` storage root,
   lazily creates recycle-bin structure when needed, and warns when opening a
   legacy vault that had to be normalized.
