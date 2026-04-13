@@ -26,6 +26,7 @@ var ErrInvalidMasterKey = errors.New("invalid master key")
 const (
 	templatesRoot     = "Templates"
 	recycleBinRoot    = "Recycle Bin"
+	keepassRoot       = "keepass"
 	keepassGOIDField  = "KeePassGO-ID"
 	remoteProfilesKey = "keepassgo.remoteProfiles"
 )
@@ -501,6 +502,10 @@ func compareGroupNames(a, b string) int {
 	case a == "Root":
 		return -1
 	case b == "Root":
+		return 1
+	case a == keepassRoot:
+		return -1
+	case b == keepassRoot:
 		return 1
 	case a == templatesRoot:
 		return -1
