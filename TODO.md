@@ -9,10 +9,6 @@ The product is not complete until the global exit criteria at the end of this fi
 ## Priority Bugs
 
 - Vault root view bug:
-  update `internal/appstate` and entries/recycle-bin UI plumbing to use
-  `VaultRoot` and `VaultRecycleBin` instead of raw datastore paths, removing
-  the hidden-root heuristic from entries browsing.
-- Vault root view bug:
   update gRPC/API-facing datastore reads and writes to use logical `VaultRoot`
   paths while keeping authorization on canonical `Vault` paths.
 - Vault root view bug:
