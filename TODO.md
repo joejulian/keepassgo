@@ -9,10 +9,6 @@ The product is not complete until the global exit criteria at the end of this fi
 ## Priority Bugs
 
 - Vault root view bug:
-  add failing behavior tests for explicit `Vault`, `VaultRoot`, and
-  `VaultRecycleBin` datastore views, including `keepass` path translation and
-  recycle-bin projection.
-- Vault root view bug:
   introduce explicit `Vault`, `VaultRoot`, and `VaultRecycleBin` view factories
   in `internal/vaultview` and move hidden-root behavior out of UI heuristics.
 - Vault root view bug:
