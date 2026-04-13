@@ -6,13 +6,6 @@ These segments are intended to be independently executable wherever possible.
 Each segment has its own local exit criteria.
 The product is not complete until the global exit criteria at the end of this file are also met.
 
-## Priority Bugs
-
-- Vault root view bug:
-  ensure vault create/open maintains the physical `keepass` storage root,
-  lazily creates recycle-bin structure when needed, and warns when opening a
-  legacy vault that had to be normalized.
-
 ## UI Review Follow-Ups
 
 These items came from a hands-on emulator and desktop walkthrough.
