@@ -32,15 +32,17 @@ type Request struct {
 	BearerToken string `json:"bearerToken,omitempty"`
 	URL         string `json:"url,omitempty"`
 	EntryID     string `json:"entryId,omitempty"`
+	Query       string `json:"query,omitempty"`
 }
 
 type Response struct {
-	Success    bool        `json:"success"`
-	Error      string      `json:"error,omitempty"`
-	Status     *Status     `json:"status,omitempty"`
-	Matches    []Match     `json:"matches,omitempty"`
-	Credential *Credential `json:"credential,omitempty"`
-	Version    string      `json:"version,omitempty"`
+	Success       bool        `json:"success"`
+	Error         string      `json:"error,omitempty"`
+	Status        *Status     `json:"status,omitempty"`
+	Matches       []Match     `json:"matches,omitempty"`
+	SearchResults []Match     `json:"searchResults,omitempty"`
+	Credential    *Credential `json:"credential,omitempty"`
+	Version       string      `json:"version,omitempty"`
 }
 
 type Status struct {
@@ -77,6 +79,7 @@ type Connection struct {
 type Client interface {
 	Status(context.Context) (*keepassgov1.GetSessionStatusResponse, error)
 	FindBrowserLogins(context.Context, string) ([]*keepassgov1.BrowserLoginMatch, error)
+	ListEntries(context.Context, []string, string) ([]*keepassgov1.Entry, error)
 	GetBrowserCredential(context.Context, string, string) (*keepassgov1.GetBrowserCredentialResponse, error)
 }
 
@@ -179,6 +182,15 @@ func HandleRequest(ctx context.Context, req Request, grpcAddr string, client Cli
 			return Response{Success: false, Error: err.Error(), Status: disconnectedStatus(conn.GRPCAddress)}
 		}
 		return Response{Success: true, Status: availableStatus(conn.GRPCAddress), Matches: matches, Version: responseVersion}
+	case "search-logins":
+		results, err := searchEntries(ctx, client, req.Query)
+		if err != nil {
+			if status := inferredActionStatus(conn.GRPCAddress, err); status != nil {
+				return Response{Success: true, Status: status, SearchResults: nil, Version: responseVersion}
+			}
+			return Response{Success: false, Error: err.Error(), Status: disconnectedStatus(conn.GRPCAddress)}
+		}
+		return Response{Success: true, Status: availableStatus(conn.GRPCAddress), SearchResults: results, Version: responseVersion}
 	case "get-login":
 		credential, err := loadCredential(ctx, client, req.EntryID, req.URL)
 		if err != nil {
@@ -262,6 +274,24 @@ func loadCredential(ctx context.Context, client Client, entryID, rawURL string) 
 		Password: resp.GetPassword(),
 		URL:      resp.GetUrl(),
 	}, nil
+}
+
+func searchEntries(ctx context.Context, client Client, query string) ([]Match, error) {
+	resp, err := client.ListEntries(ctx, nil, strings.TrimSpace(query))
+	if err != nil {
+		return nil, err
+	}
+	out := make([]Match, 0, len(resp))
+	for _, entry := range resp {
+		out = append(out, Match{
+			ID:       entry.GetId(),
+			Title:    entry.GetTitle(),
+			Username: entry.GetUsername(),
+			URL:      entry.GetUrl(),
+			Path:     append([]string(nil), entry.GetPath()...),
+		})
+	}
+	return out, nil
 }
 
 func Manifest(browser Browser, binaryPath, extensionID string) (NativeHostManifest, error) {
