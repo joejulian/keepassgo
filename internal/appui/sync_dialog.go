@@ -199,7 +199,7 @@ func (u *ui) syncPasswordField(gtx layout.Context) layout.Dimensions {
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 			field := func(gtx layout.Context) layout.Dimensions {
 				editor := material.Editor(u.theme, &u.syncRemotePassword, "Remote Password")
-				editor.Color = u.theme.Palette.Fg
+				editor.Color = u.theme.Fg
 				editor.HintColor = mutedColor
 				return layout.UniformInset(unit.Dp(10)).Layout(gtx, editor.Layout)
 			}

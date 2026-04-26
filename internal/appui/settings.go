@@ -372,7 +372,7 @@ func settingsSummaryCard(gtx layout.Context, th *material.Theme, title, body str
 			layout.Rigid(layout.Spacer{Height: unit.Dp(2)}.Layout),
 			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 				lbl := material.Label(th, unit.Sp(13), body)
-				lbl.Color = th.Palette.Fg
+				lbl.Color = th.Fg
 				return lbl.Layout(gtx)
 			}),
 		)
