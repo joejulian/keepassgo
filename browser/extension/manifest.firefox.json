@@ -1,7 +1,7 @@
 {
   "manifest_version": 2,
   "name": "KeePassGO Browser",
-  "version": "0.1.0",
+  "version": "0.8.2",
   "description": "Fill credentials from KeePassGO on sign-in pages.",
   "icons": {
     "16": "icons/icon-16.png",
