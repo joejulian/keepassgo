@@ -43,6 +43,7 @@ build() {
   app_version="$(git describe --tags --always --dirty)"
   go build -ldflags "-X git.julianfamily.org/keepassgo/internal/appui.appVersion=${app_version}" -o keepassgo ./cmd/keepassgo
   go build -ldflags "-X git.julianfamily.org/keepassgo/internal/appui.appVersion=${app_version}" -o keepassgo-browser-bridge ./cmd/keepassgo-browser-bridge
+  go build -ldflags "-X main.version=${app_version}" -o keepassgo-mcp-server ./cmd/keepassgo-mcp-server
 }
 
 package() {
@@ -50,6 +51,7 @@ package() {
 
   install -Dm755 keepassgo "${pkgdir}/usr/bin/keepassgo"
   install -Dm755 keepassgo-browser-bridge "${pkgdir}/usr/bin/keepassgo-browser-bridge"
+  install -Dm755 keepassgo-mcp-server "${pkgdir}/usr/bin/keepassgo-mcp-server"
   install -Dm644 browser/extension/README.md \
     "${pkgdir}/usr/share/keepassgo/browser-extension/README.md"
   install -Dm644 browser/extension/background.js \
