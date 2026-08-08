@@ -1,10 +1,22 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+if [[ "${GITEA_REF:-}" == refs/tags/* ]]; then
+  if [[ -z "${GITEA_REF_NAME:-}" ]]; then
+    echo "GITEA_REF_NAME is required for a tag build" >&2
+    exit 1
+  fi
+  echo "${GITEA_REF_NAME}"
+  exit 0
+fi
+
 latest_tag="$(git tag --list 'v[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname | head -n1)"
 if [[ -z "${latest_tag}" ]]; then
   latest_tag="v0.0.0"
   log_range=()
+elif [[ "$(git rev-parse "${latest_tag}^{commit}")" == "$(git rev-parse HEAD)" ]]; then
+  echo "${latest_tag}"
+  exit 0
 else
   log_range=("${latest_tag}..HEAD")
 fi

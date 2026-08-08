@@ -102,6 +102,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Generate SBOM
         uses: anchore/sbom-action@v0
@@ -163,9 +165,15 @@ jobs:
 
       - name: Build desktop binaries
         shell: bash
+        env:
+          GITEA_REF: ${{ gitea.ref }}
+          GITEA_REF_NAME: ${{ gitea.ref_name }}
         run: |
           set -euo pipefail
-          app_version="$(git describe --tags --always --dirty)"
+          app_version="$(hack/next-version.sh)"
+          if [ "${app_version}" = "skip" ]; then
+            app_version="$(git describe --tags --always --dirty)"
+          fi
           # Gio needs a Linux ARM64 cgo cross-toolchain for desktop builds.
           # Keep the CI matrix to targets this runner can build reproducibly.
           for target in \
@@ -191,6 +199,9 @@ jobs:
 
       - name: Build APK
         shell: bash
+        env:
+          GITEA_REF: ${{ gitea.ref }}
+          GITEA_REF_NAME: ${{ gitea.ref_name }}
         run: |
           set -euo pipefail
           mkdir -p build/ci-signing
@@ -199,7 +210,10 @@ jobs:
           trap 'rm -f -- "$signkey_path" "$signpass_path"' EXIT
           printf '%s' '${{ secrets.APK_SIGNKEY_B64 }}' | base64 -d > "$signkey_path"
           printf '%s' '${{ secrets.APK_SIGNPASS }}' > "$signpass_path"
-          export APP_VERSION="$(git describe --tags --always --dirty)"
+          export APP_VERSION="$(hack/next-version.sh)"
+          if [ "${APP_VERSION}" = "skip" ]; then
+            export APP_VERSION="$(git describe --tags --always --dirty)"
+          fi
           make apk-release RELEASE_SIGNKEY="$signkey_path" RELEASE_SIGNPASS_FILE="$signpass_path"
           cp build/keepassgo.apk "${DIST_DIR}/keepassgo.apk"
 
@@ -217,22 +231,34 @@ jobs:
           (cd "${DIST_DIR}" && sha256sum keepassgo-linux-amd64 keepassgo-windows-amd64.exe keepassgo-windows-arm64.exe keepassgo.apk keepassgo-source.spdx.json *.zip > checksums.txt)
           cat "${DIST_DIR}/checksums.txt"
 
+      - name: Check release signing configuration
+        id: release-signing
+        shell: bash
+        env:
+          COSIGN_KEY_B64: ${{ secrets.COSIGN_KEY_B64 }}
+          COSIGN_PASSWORD: ${{ secrets.COSIGN_PASSWORD }}
+        run: |
+          if [ -n "${COSIGN_KEY_B64}" ] && [ -n "${COSIGN_PASSWORD}" ]; then
+            echo "enabled=true" >> "${GITHUB_OUTPUT}"
+          else
+            echo "enabled=false" >> "${GITHUB_OUTPUT}"
+            echo "COSIGN_KEY_B64/COSIGN_PASSWORD are not configured yet -- skipping release signing."
+          fi
+
       - name: Install cosign
+        if: steps.release-signing.outputs.enabled == 'true'
         uses: sigstore/cosign-installer@v3.10.1
         with:
           cosign-release: "v2.6.1"
 
       - name: Sign checksums
+        if: steps.release-signing.outputs.enabled == 'true'
         shell: bash
         env:
           COSIGN_KEY_B64: ${{ secrets.COSIGN_KEY_B64 }}
           COSIGN_PASSWORD: ${{ secrets.COSIGN_PASSWORD }}
         run: |
           set -euo pipefail
-          if [ -z "${COSIGN_KEY_B64}" ] || [ -z "${COSIGN_PASSWORD}" ]; then
-            echo "COSIGN_KEY_B64/COSIGN_PASSWORD are not configured yet -- skipping release signing."
-            exit 0
-          fi
           signkey_path="$(mktemp)"
           trap 'rm -f "$signkey_path"' EXIT
           printf '%s' "${COSIGN_KEY_B64}" | base64 -d > "$signkey_path"
@@ -261,17 +287,31 @@ jobs:
           # (unlike the release-publish step below) doesn't tolerate a missing path.
 
       - name: Publish release artifacts
-        if: startsWith(gitea.ref, 'refs/tags/')
+        if: startsWith(gitea.ref, 'refs/tags/') || (gitea.ref == 'refs/heads/main' && gitea.event_name == 'push')
         env:
           GITEA_TOKEN: ${{ secrets.GITEA_TOKEN }}
           GITEA_SERVER_URL: ${{ gitea.server_url }}
           GITEA_REPOSITORY: ${{ gitea.repository }}
+          GITEA_REF: ${{ gitea.ref }}
           GITEA_REF_NAME: ${{ gitea.ref_name }}
           SSL_CERT_FILE: /etc/ssl/certs/ca-certificates.crt
           REQUESTS_CA_BUNDLE: /etc/ssl/certs/ca-certificates.crt
         shell: bash
         run: |
           set -euo pipefail
+          release_tag="$(hack/next-version.sh)"
+          if [ "${release_tag}" = "skip" ]; then
+            echo "No release-worthy conventional commits since the last tag."
+            exit 0
+          fi
+          if ! git rev-parse "refs/tags/${release_tag}" >/dev/null 2>&1; then
+            git config user.email "keepassgo-ci@example.invalid"
+            git config user.name "Gitea Actions"
+            git tag -a "${release_tag}" -m "Release ${release_tag}"
+            scheme="${GITEA_SERVER_URL%%://*}"
+            host="${GITEA_SERVER_URL#*://}"
+            git push "${scheme}://gitea-actions:${GITEA_TOKEN}@${host}/${GITEA_REPOSITORY}.git" "${release_tag}"
+          fi
           release_artifacts=(
             "${DIST_DIR}/keepassgo-linux-amd64"
             "${DIST_DIR}/keepassgo-windows-amd64.exe"
@@ -290,41 +330,5 @@ jobs:
             --server "${GITEA_SERVER_URL}" \
             --repo "${GITEA_REPOSITORY}" \
             --token "${GITEA_TOKEN}" \
-            --tag "${GITEA_REF_NAME}" \
+            --tag "${release_tag}" \
             "${release_artifacts[@]}"
-
-  auto-tag:
-    needs:
-      - lint-test
-      - build
-    if: gitea.ref == 'refs/heads/main' && gitea.event_name == 'push'
-    runs-on: keepassgo-android
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-
-      - name: Compute and push next version tag
-        shell: bash
-        env:
-          GITEA_TOKEN: ${{ secrets.GITEA_TOKEN }}
-          GITEA_SERVER_URL: ${{ gitea.server_url }}
-          GITEA_REPOSITORY: ${{ gitea.repository }}
-        run: |
-          set -euo pipefail
-          next_tag="$(hack/next-version.sh)"
-          if [ "${next_tag}" = "skip" ]; then
-            echo "No release-worthy conventional commits since the last tag."
-            exit 0
-          fi
-          if git rev-parse "${next_tag}" >/dev/null 2>&1; then
-            echo "Tag ${next_tag} already exists."
-            exit 0
-          fi
-          git config user.email "keepassgo-ci@example.invalid"
-          git config user.name "Gitea Actions"
-          git tag -a "${next_tag}" -m "Release ${next_tag}"
-          scheme="${GITEA_SERVER_URL%%://*}"
-          host="${GITEA_SERVER_URL#*://}"
-          git push "${scheme}://gitea-actions:${GITEA_TOKEN}@${host}/${GITEA_REPOSITORY}.git" "${next_tag}"
