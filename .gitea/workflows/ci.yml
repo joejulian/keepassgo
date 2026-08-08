@@ -225,22 +225,34 @@ jobs:
           (cd "${DIST_DIR}" && sha256sum keepassgo-linux-amd64 keepassgo-windows-amd64.exe keepassgo-windows-arm64.exe keepassgo.apk keepassgo-source.spdx.json *.zip > checksums.txt)
           cat "${DIST_DIR}/checksums.txt"
 
+      - name: Check release signing configuration
+        id: release-signing
+        shell: bash
+        env:
+          COSIGN_KEY_B64: ${{ secrets.COSIGN_KEY_B64 }}
+          COSIGN_PASSWORD: ${{ secrets.COSIGN_PASSWORD }}
+        run: |
+          if [ -n "${COSIGN_KEY_B64}" ] && [ -n "${COSIGN_PASSWORD}" ]; then
+            echo "enabled=true" >> "${GITHUB_OUTPUT}"
+          else
+            echo "enabled=false" >> "${GITHUB_OUTPUT}"
+            echo "COSIGN_KEY_B64/COSIGN_PASSWORD are not configured yet -- skipping release signing."
+          fi
+
       - name: Install cosign
+        if: steps.release-signing.outputs.enabled == 'true'
         uses: sigstore/cosign-installer@v3.10.1
         with:
           cosign-release: "v2.6.1"
 
       - name: Sign checksums
+        if: steps.release-signing.outputs.enabled == 'true'
         shell: bash
         env:
           COSIGN_KEY_B64: ${{ secrets.COSIGN_KEY_B64 }}
           COSIGN_PASSWORD: ${{ secrets.COSIGN_PASSWORD }}
         run: |
           set -euo pipefail
-          if [ -z "${COSIGN_KEY_B64}" ] || [ -z "${COSIGN_PASSWORD}" ]; then
-            echo "COSIGN_KEY_B64/COSIGN_PASSWORD are not configured yet -- skipping release signing."
-            exit 0
-          fi
           signkey_path="$(mktemp)"
           trap 'rm -f "$signkey_path"' EXIT
           printf '%s' "${COSIGN_KEY_B64}" | base64 -d > "$signkey_path"
