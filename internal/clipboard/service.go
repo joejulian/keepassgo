@@ -45,6 +45,24 @@ func (s Service) Copy(model vault.Model, entryID string, target Target) error {
 	return nil
 }
 
+// CopyCustomField writes an entry's custom string value to the clipboard.
+// It returns ErrUnsupportedTarget when the requested key does not exist.
+func (s Service) CopyCustomField(model vault.Model, entryID, key string) error {
+	entry, err := findEntry(model, entryID)
+	if err != nil {
+		return err
+	}
+
+	content, ok := entry.Fields[key]
+	if !ok {
+		return ErrUnsupportedTarget
+	}
+	if err := s.writer().WriteText(content); err != nil {
+		return writeError{err: err}
+	}
+	return nil
+}
+
 func (s Service) writer() Writer {
 	if s.Writer != nil {
 		return s.Writer
@@ -57,9 +75,12 @@ func WriteText(text string) error {
 }
 
 func findEntry(model vault.Model, entryID string) (vault.Entry, error) {
-	for _, entry := range model.Entries {
-		if entry.ID == entryID {
-			return entry, nil
+	collections := [...][]vault.Entry{model.Entries, model.Templates, model.RecycleBin}
+	for _, entries := range collections {
+		for _, entry := range entries {
+			if entry.ID == entryID {
+				return entry, nil
+			}
 		}
 	}
 	return vault.Entry{}, vault.ErrEntryNotFound

@@ -48,6 +48,68 @@ func TestServiceCopiesUsernamePasswordAndURL(t *testing.T) {
 	}
 }
 
+func TestServiceCopiesCustomField(t *testing.T) {
+	t.Parallel()
+
+	var writer memoryWriter
+	service := Service{Writer: &writer}
+	model := vault.Model{
+		Entries: []vault.Entry{
+			{
+				ID: "vault-console",
+				Fields: map[string]string{
+					"OTPSeed": "green-light",
+				},
+			},
+		},
+	}
+
+	if err := service.CopyCustomField(model, "vault-console", "OTPSeed"); err != nil {
+		t.Fatalf("CopyCustomField(vault-console, OTPSeed) error = %v", err)
+	}
+	if writer.content != "green-light" {
+		t.Fatalf("clipboard content = %q, want green-light", writer.content)
+	}
+}
+
+func TestServiceCopiesCustomFieldsFromTemplatesAndRecycleBin(t *testing.T) {
+	t.Parallel()
+
+	model := vault.Model{
+		Templates: []vault.Entry{{
+			ID:     "inside-man-template",
+			Fields: map[string]string{"CrewRole": "inside-man"},
+		}},
+		RecycleBin: []vault.Entry{{
+			ID:     "bellagio-retired-entry",
+			Fields: map[string]string{"Casino": "Bellagio"},
+		}},
+	}
+	tests := []struct {
+		name    string
+		entryID string
+		key     string
+		want    string
+	}{
+		{name: "template", entryID: "inside-man-template", key: "CrewRole", want: "inside-man"},
+		{name: "recycle bin", entryID: "bellagio-retired-entry", key: "Casino", want: "Bellagio"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var writer memoryWriter
+			service := Service{Writer: &writer}
+
+			if err := service.CopyCustomField(model, tt.entryID, tt.key); err != nil {
+				t.Fatalf("CopyCustomField(%q, %q) error = %v", tt.entryID, tt.key, err)
+			}
+			if writer.content != tt.want {
+				t.Errorf("CopyCustomField(%q, %q) wrote %q, want %q", tt.entryID, tt.key, writer.content, tt.want)
+			}
+		})
+	}
+}
+
 func TestServiceRejectsUnknownEntryAndUnsupportedTarget(t *testing.T) {
 	t.Parallel()
 
@@ -65,6 +127,11 @@ func TestServiceRejectsUnknownEntryAndUnsupportedTarget(t *testing.T) {
 	err = service.Copy(model, "vault-console", Target("unsupported"))
 	if !errors.Is(err, ErrUnsupportedTarget) {
 		t.Fatalf("Copy() unsupported target error = %v, want ErrUnsupportedTarget", err)
+	}
+
+	err = service.CopyCustomField(model, "vault-console", "InsideManCode")
+	if !errors.Is(err, ErrUnsupportedTarget) {
+		t.Fatalf("CopyCustomField() unsupported target error = %v, want ErrUnsupportedTarget", err)
 	}
 }
 
