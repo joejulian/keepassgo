@@ -1205,6 +1205,92 @@ func TestSynchronizeToRemoteWritesMergedVaultToTarget(t *testing.T) {
 	}
 }
 
+func TestAdoptRemoteTargetMakesFollowingSaveAndSynchronizeReachTheRemote(t *testing.T) {
+	t.Parallel()
+
+	key := vault.MasterKey{Password: "correct horse battery staple"}
+
+	var stored []byte
+	etag := "\"v1\""
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case http.MethodGet:
+			if stored == nil {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			w.Header().Set("ETag", etag)
+			_, _ = w.Write(stored)
+		case http.MethodPut:
+			payload, err := io.ReadAll(r.Body)
+			if err != nil {
+				t.Fatalf("ReadAll(PUT body) error = %v", err)
+			}
+			stored = payload
+			etag = "\"v2\""
+			w.Header().Set("ETag", etag)
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			t.Fatalf("unexpected method %s", r.Method)
+		}
+	}))
+	defer server.Close()
+
+	client := webdav.Client{BaseURL: server.URL}
+
+	// A brand-new vault, never opened from (or saved to) any local path,
+	// mirroring "create a vault, then set up remote sync" before ever
+	// touching local disk.
+	var sess Manager
+	if err := sess.Create(vault.Model{}, key); err != nil {
+		t.Fatalf("Create() error = %v", err)
+	}
+	if err := sess.SynchronizeToRemote(client, "vault.kdbx"); err != nil {
+		t.Fatalf("SynchronizeToRemote() (first push) error = %v", err)
+	}
+
+	// Without adopting the remote as the ongoing target, the session has
+	// nowhere to save or synchronize to.
+	if err := sess.Synchronize(); !errors.Is(err, ErrNoPath) {
+		t.Fatalf("Synchronize() before AdoptRemoteTarget() error = %v, want %v", err, ErrNoPath)
+	}
+
+	if err := sess.AdoptRemoteTarget(client, "vault.kdbx"); err != nil {
+		t.Fatalf("AdoptRemoteTarget() error = %v", err)
+	}
+	if !sess.IsRemote() {
+		t.Fatal("IsRemote() = false after AdoptRemoteTarget(), want true")
+	}
+
+	current, err := sess.Current()
+	if err != nil {
+		t.Fatalf("Current() error = %v", err)
+	}
+	current.UpsertEntry(vault.Entry{ID: "e1", Title: "Site", Username: "alice", Password: "p1", Path: []string{"keepass"}})
+	sess.Replace(current)
+
+	if err := sess.Save(); err != nil {
+		t.Fatalf("Save() after AdoptRemoteTarget() error = %v", err)
+	}
+
+	var reopened Manager
+	if err := reopened.OpenRemote(client, "vault.kdbx", key); err != nil {
+		t.Fatalf("OpenRemote(reopened) error = %v", err)
+	}
+	reopenedModel, err := reopened.Current()
+	if err != nil {
+		t.Fatalf("reopened.Current() error = %v", err)
+	}
+	got := reopenedModel.EntriesInPath([]string{"keepass"})
+	if len(got) != 1 || got[0].Password != "p1" {
+		t.Fatalf("reopened entries = %#v, want the entry saved after AdoptRemoteTarget()", got)
+	}
+
+	if err := sess.Synchronize(); err != nil {
+		t.Fatalf("Synchronize() after AdoptRemoteTarget() error = %v", err)
+	}
+}
+
 func writeKDBXTestFile(t *testing.T, path string, model vault.Model, key vault.MasterKey) {
 	t.Helper()
 

@@ -254,6 +254,29 @@ func (m *Manager) SynchronizeToRemote(client webdav.Client, path string) error {
 	return nil
 }
 
+// AdoptRemoteTarget switches the session's ongoing save-and-synchronize
+// target to client/path, refreshing the remote version from the content
+// already stored there. Callers use this after SynchronizeToRemote has
+// just written the in-memory model to that target (for example, when a
+// user finishes "Set Up Remote Sync"), so that later Save and Synchronize
+// calls keep reaching the remote instead of silently falling back to
+// whatever local path (or no path at all) the session had before.
+func (m *Manager) AdoptRemoteTarget(client webdav.Client, path string) error {
+	content, version, err := client.Open(path)
+	if err != nil {
+		return fmt.Errorf("open remote %s to adopt as sync target: %w", path, err)
+	}
+
+	m.remoteClient = &client
+	m.remotePath = path
+	m.remoteVersion = version
+	m.path = ""
+	if len(content) > 0 {
+		m.encoded = content
+	}
+	return nil
+}
+
 func (m *Manager) SaveAs(path string) error {
 	if err := m.saveToPath(path); err != nil {
 		return err
