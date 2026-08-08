@@ -216,8 +216,14 @@ These features are product requirements, not “nice to have” ideas.
 - On every push to `main`, CI (`.gitea/workflows/ci.yml`, `auto-tag` job) runs
   `hack/next-version.sh` to compute the next tag from commits since the last
   `vX.Y.Z` tag, and pushes it automatically when it finds a release-worthy
-  prefix. No `release/vX.Y.Z` bump-commit branch is needed anymore.
-- Pushing that tag triggers the `build` job's tag path: cross-compiled desktop
+  prefix. No `release/vX.Y.Z` bump-commit branch is needed anymore. The same
+  step also explicitly dispatches the tag-triggered run via the Gitea API
+  (`workflow_dispatch`) right after pushing the tag: a tag pushed with
+  `GITEA_TOKEN` from inside a running job doesn't reliably re-trigger the
+  tag-push webhook on this Gitea version (see go-gitea/gitea#33123), so the
+  release build would otherwise silently never run.
+- That dispatched (or, if the webhook does fire, ordinary tag-push) run takes
+  the `build` job's tag path: cross-compiled desktop
   binaries, the Android APK, and the Firefox extension zip are built, a
   `checksums.txt` is generated, a source SBOM (`keepassgo-source.spdx.json`,
   SPDX JSON via `anchore/sbom-action`) is generated from the pre-build tree,

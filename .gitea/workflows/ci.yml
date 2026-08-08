@@ -11,6 +11,7 @@ on:
   pull_request:
     branches:
       - main
+  workflow_dispatch: {}
 
 permissions:
   contents: write
@@ -305,7 +306,7 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Compute and push next version tag
+      - name: Compute, push, and dispatch the next version tag
         shell: bash
         env:
           GITEA_TOKEN: ${{ secrets.GITEA_TOKEN }}
@@ -328,3 +329,14 @@ jobs:
           scheme="${GITEA_SERVER_URL%%://*}"
           host="${GITEA_SERVER_URL#*://}"
           git push "${scheme}://gitea-actions:${GITEA_TOKEN}@${host}/${GITEA_REPOSITORY}.git" "${next_tag}"
+
+          # A tag pushed with GITEA_TOKEN from inside a running job does not
+          # reliably re-trigger the tag-push webhook on this Gitea version
+          # (a known limitation shared with GitHub Actions -- see
+          # go-gitea/gitea#33123), so dispatch the release run explicitly
+          # instead of depending on that event to fire.
+          curl -sSf -X POST \
+            -H "Authorization: token ${GITEA_TOKEN}" \
+            -H "Content-Type: application/json" \
+            -d "{\"ref\": \"${next_tag}\"}" \
+            "${GITEA_SERVER_URL}/api/v1/repos/${GITEA_REPOSITORY}/actions/workflows/ci.yml/dispatches"
