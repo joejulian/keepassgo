@@ -22,7 +22,7 @@ func TestSetKeyboardFocusRequestsTheMatchingEditor(t *testing.T) {
 			ID:       "vault-console",
 			Title:    "Vault Console",
 			Username: "dannyocean",
-			Password: "token-1",
+			Password: "bellagio-pass-1",
 			Path:     []string{"Root"},
 		}},
 	})
@@ -58,11 +58,11 @@ func TestSetKeyboardFocusClearsRealFocusForNonEditorTargets(t *testing.T) {
 	t.Parallel()
 
 	u := newUIWithModel("desktop", vault.Model{
-		Entries: []vault.Entry{{ID: "e1", Title: "Site", Path: []string{"Root"}}},
+		Entries: []vault.Entry{{ID: "bellagio-vault", Title: "Bellagio Vault", Path: []string{"Root"}}},
 	})
 	u.showEntriesSection()
 	u.filter()
-	u.state.SelectedEntryID = "e1"
+	u.state.SelectedEntryID = "bellagio-vault"
 	u.loadSelectedEntryIntoEditor()
 
 	u.setKeyboardFocus(detailFocusID(detailFieldTitle))
@@ -83,11 +83,11 @@ func TestMoveKeyboardFocusReachesDetailFieldsWithRealFocusRequests(t *testing.T)
 	t.Parallel()
 
 	u := newUIWithModel("desktop", vault.Model{
-		Entries: []vault.Entry{{ID: "e1", Title: "Site", Path: []string{"Root"}}},
+		Entries: []vault.Entry{{ID: "bellagio-vault", Title: "Bellagio Vault", Path: []string{"Root"}}},
 	})
 	u.showEntriesSection()
 	u.filter()
-	u.state.SelectedEntryID = "e1"
+	u.state.SelectedEntryID = "bellagio-vault"
 	u.loadSelectedEntryIntoEditor()
 	u.keyboardFocus = focusSearch
 
