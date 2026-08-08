@@ -203,3 +203,30 @@ These features are product requirements, not “nice to have” ideas.
 - Do not assume the agent can decrypt SOPS-encrypted secrets in this repository.
 - If work requires plaintext from a SOPS-encrypted secret, stop and ask the user to decrypt it or otherwise provide the needed plaintext.
 - Do not commit generated binaries.
+
+## Release Process
+
+- Commit subjects merged to `main` drive automatic releases and must use
+  [Conventional Commits](https://www.conventionalcommits.org/) prefixes:
+  `feat:` (minor bump), `fix:` or `perf:` (patch bump), and `!` after the
+  type/scope or a `BREAKING CHANGE:` footer (major bump). A commit subject
+  with none of these prefixes contributes no version bump on its own; a merge
+  commit with an unprefixed subject still counts its squashed/merged commits
+  when computing the next tag.
+- On every push to `main`, CI (`.gitea/workflows/ci.yml`, `auto-tag` job) runs
+  `hack/next-version.sh` to compute the next tag from commits since the last
+  `vX.Y.Z` tag, and pushes it automatically when it finds a release-worthy
+  prefix. No `release/vX.Y.Z` bump-commit branch is needed anymore.
+- Pushing that tag triggers the `build` job's tag path: cross-compiled desktop
+  binaries, the Android APK, and the Firefox extension zip are built, a
+  `checksums.txt` is generated, a source SBOM (`keepassgo-source.spdx.json`,
+  SPDX JSON via `anchore/sbom-action`) is generated from the pre-build tree,
+  `checksums.txt` is signed with `cosign sign-blob` (skipped with a clear log
+  line if `COSIGN_KEY_B64`/`COSIGN_PASSWORD` aren't configured yet), and
+  everything is published to a Gitea Release via `scripts/gitea_release.py`.
+- `cosign.pub` at the repo root is the verification key for `checksums.txt.sig`
+  on any release that has one: `cosign verify-blob --key cosign.pub --signature checksums.txt.sig checksums.txt`.
+- The private signing key lives outside this repo as the `COSIGN_KEY_B64`
+  (base64 of the encrypted `cosign.key`) and `COSIGN_PASSWORD` Gitea Action
+  secrets. Rotate by generating a fresh `cosign generate-key-pair`, updating
+  both secrets, and committing the new `cosign.pub`.

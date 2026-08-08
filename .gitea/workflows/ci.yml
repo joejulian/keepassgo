@@ -99,6 +99,13 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: Generate SBOM
+        uses: anchore/sbom-action@v0
+        with:
+          format: spdx-json
+          output-file: keepassgo-source.spdx.json
+          path: .
+
       - name: Setup Go
         uses: actions/setup-go@v5
         with:
@@ -146,6 +153,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p "${DIST_DIR}"
+          mv keepassgo-source.spdx.json "${DIST_DIR}/"
 
       - name: Build desktop binaries
         shell: bash
@@ -196,6 +204,36 @@ jobs:
           make browser-extension-firefox-build
           cp build/browser-extension/*.zip "${DIST_DIR}/"
 
+      - name: Generate checksums
+        shell: bash
+        run: |
+          set -euo pipefail
+          (cd "${DIST_DIR}" && sha256sum keepassgo-linux-amd64 keepassgo-windows-amd64.exe keepassgo-windows-arm64.exe keepassgo.apk *.zip > checksums.txt)
+          cat "${DIST_DIR}/checksums.txt"
+
+      - name: Install cosign
+        uses: sigstore/cosign-installer@v3
+        with:
+          cosign-release: "v2.6.0"
+
+      - name: Sign checksums
+        shell: bash
+        env:
+          COSIGN_KEY_B64: ${{ secrets.COSIGN_KEY_B64 }}
+          COSIGN_PASSWORD: ${{ secrets.COSIGN_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -z "${COSIGN_KEY_B64}" ] || [ -z "${COSIGN_PASSWORD}" ]; then
+            echo "COSIGN_KEY_B64/COSIGN_PASSWORD are not configured yet -- skipping release signing."
+            exit 0
+          fi
+          signkey_path="$(mktemp)"
+          trap 'rm -f "$signkey_path"' EXIT
+          printf '%s' "${COSIGN_KEY_B64}" | base64 -d > "$signkey_path"
+          cosign sign-blob --yes --key="$signkey_path" \
+            --output-signature="${DIST_DIR}/checksums.txt.sig" \
+            "${DIST_DIR}/checksums.txt"
+
       - name: Upload CI artifacts
         uses: christopherhx/gitea-upload-artifact@v4
         env:
@@ -209,7 +247,12 @@ jobs:
             dist/keepassgo-windows-arm64.exe
             dist/keepassgo.apk
             dist/*.zip
+            dist/checksums.txt
+            dist/keepassgo-source.spdx.json
           retention-days: 30
+          # checksums.txt.sig is deliberately not listed here: it only exists once
+          # COSIGN_KEY_B64/COSIGN_PASSWORD are configured, and this step's upload
+          # (unlike the release-publish step below) doesn't tolerate a missing path.
 
       - name: Publish release artifacts
         if: startsWith(gitea.ref, 'refs/tags/')
@@ -223,13 +266,59 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          release_artifacts=(
+            "${DIST_DIR}/keepassgo-linux-amd64"
+            "${DIST_DIR}/keepassgo-windows-amd64.exe"
+            "${DIST_DIR}/keepassgo-windows-arm64.exe"
+            "${DIST_DIR}/keepassgo.apk"
+            "${DIST_DIR}"/*.zip
+            "${DIST_DIR}/checksums.txt"
+            "${DIST_DIR}/keepassgo-source.spdx.json"
+            cosign.pub
+          )
+          # checksums.txt.sig only exists once COSIGN_KEY_B64/COSIGN_PASSWORD are configured.
+          if [ -f "${DIST_DIR}/checksums.txt.sig" ]; then
+            release_artifacts+=("${DIST_DIR}/checksums.txt.sig")
+          fi
           python3 scripts/gitea_release.py \
             --server "${GITEA_SERVER_URL}" \
             --repo "${GITEA_REPOSITORY}" \
             --token "${GITEA_TOKEN}" \
             --tag "${GITEA_REF_NAME}" \
-            "${DIST_DIR}/keepassgo-linux-amd64" \
-            "${DIST_DIR}/keepassgo-windows-amd64.exe" \
-            "${DIST_DIR}/keepassgo-windows-arm64.exe" \
-            "${DIST_DIR}/keepassgo.apk" \
-            "${DIST_DIR}"/*.zip
+            "${release_artifacts[@]}"
+
+  auto-tag:
+    needs:
+      - lint-test
+      - build
+    if: gitea.ref == 'refs/heads/main' && gitea.event_name == 'push'
+    runs-on: keepassgo-android
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Compute and push next version tag
+        shell: bash
+        env:
+          GITEA_TOKEN: ${{ secrets.GITEA_TOKEN }}
+          GITEA_SERVER_URL: ${{ gitea.server_url }}
+          GITEA_REPOSITORY: ${{ gitea.repository }}
+        run: |
+          set -euo pipefail
+          next_tag="$(hack/next-version.sh)"
+          if [ "${next_tag}" = "skip" ]; then
+            echo "No release-worthy conventional commits since the last tag."
+            exit 0
+          fi
+          if git rev-parse "${next_tag}" >/dev/null 2>&1; then
+            echo "Tag ${next_tag} already exists."
+            exit 0
+          fi
+          git config user.email "gitea-actions@git.julianfamily.org"
+          git config user.name "Gitea Actions"
+          git tag -a "${next_tag}" -m "Release ${next_tag}"
+          scheme="${GITEA_SERVER_URL%%://*}"
+          host="${GITEA_SERVER_URL#*://}"
+          git push "${scheme}://gitea-actions:${GITEA_TOKEN}@${host}/${GITEA_REPOSITORY}.git" "${next_tag}"
