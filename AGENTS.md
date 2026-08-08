@@ -209,10 +209,10 @@ These features are product requirements, not “nice to have” ideas.
 - Commit subjects merged to `main` drive automatic releases and must use
   [Conventional Commits](https://www.conventionalcommits.org/) prefixes:
   `feat:` (minor bump), `fix:` or `perf:` (patch bump), and `!` after the
-  type/scope or a `BREAKING CHANGE:` footer (major bump). A commit subject
-  with none of these prefixes contributes no version bump on its own; a merge
-  commit with an unprefixed subject still counts its squashed/merged commits
-  when computing the next tag.
+  type/scope or a `BREAKING CHANGE:`/`BREAKING-CHANGE:` footer (major bump).
+  A commit subject with none of these prefixes contributes no version bump on
+  its own; a merge commit with an unprefixed subject still counts its
+  squashed/merged commits when computing the next tag.
 - On every push to `main`, CI (`.gitea/workflows/ci.yml`, `auto-tag` job) runs
   `hack/next-version.sh` to compute the next tag from commits since the last
   `vX.Y.Z` tag, and pushes it automatically when it finds a release-worthy

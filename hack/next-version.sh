@@ -4,20 +4,15 @@ set -euo pipefail
 latest_tag="$(git tag --list 'v[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname | head -n1)"
 if [[ -z "${latest_tag}" ]]; then
   latest_tag="v0.0.0"
-  range=""
+  log_range=()
 else
-  range="${latest_tag}..HEAD"
+  log_range=("${latest_tag}..HEAD")
 fi
 
-# range is deliberately unquoted: when there's no prior tag it's an empty
-# string meant to expand to zero arguments (full history), not a literal
-# empty revision argument.
-# shellcheck disable=SC2086
-subjects="$(git log --format=%s ${range})"
-# shellcheck disable=SC2086
-bodies="$(git log --format=%B ${range})"
+subjects="$(git log --format=%s "${log_range[@]}")"
+bodies="$(git log --format=%B "${log_range[@]}")"
 
-if grep -Eq '(^[a-zA-Z]+(\([^)]+\))?!:|BREAKING CHANGE:)' <<<"${subjects}" || grep -Eq 'BREAKING CHANGE:' <<<"${bodies}"; then
+if grep -Eq '(^[a-zA-Z]+(\([^)]+\))?!:|BREAKING[ -]CHANGE:)' <<<"${subjects}" || grep -Eq 'BREAKING[ -]CHANGE:' <<<"${bodies}"; then
   bump="major"
 elif grep -Eq '^feat(\([^)]+\))?:' <<<"${subjects}"; then
   bump="minor"
