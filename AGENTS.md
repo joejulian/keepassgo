@@ -213,17 +213,19 @@ These features are product requirements, not “nice to have” ideas.
   A commit subject with none of these prefixes contributes no version bump on
   its own; a merge commit with an unprefixed subject still counts its
   squashed/merged commits when computing the next tag.
-- On every push to `main`, CI (`.gitea/workflows/ci.yml`, `auto-tag` job) runs
-  `hack/next-version.sh` to compute the next tag from commits since the last
-  `vX.Y.Z` tag, and pushes it automatically when it finds a release-worthy
-  prefix. No `release/vX.Y.Z` bump-commit branch is needed anymore.
-- Pushing that tag triggers the `build` job's tag path: cross-compiled desktop
-  binaries, the Android APK, and the Firefox extension zip are built, a
-  `checksums.txt` is generated, a source SBOM (`keepassgo-source.spdx.json`,
-  SPDX JSON via `anchore/sbom-action`) is generated from the pre-build tree,
-  `checksums.txt` is signed with `cosign sign-blob` (skipped with a clear log
-  line if `COSIGN_KEY_B64`/`COSIGN_PASSWORD` aren't configured yet), and
-  everything is published to a Gitea Release via `scripts/gitea_release.py`.
+- On every push to `main`, the CI build job runs `hack/next-version.sh` to
+  compute the next tag from commits since the last `vX.Y.Z` tag. After every
+  build and artifact gate passes, that same job pushes a release-worthy tag
+  and publishes the release. Keeping both operations in one job is required
+  because pushes made with Gitea's job token do not recursively start another
+  workflow. No `release/vX.Y.Z` bump-commit branch is needed anymore.
+- The build/release path produces cross-compiled desktop binaries, the Android
+  APK, and the Firefox extension zip; generates `checksums.txt` and a source
+  SBOM (`keepassgo-source.spdx.json`, SPDX JSON via `anchore/sbom-action`);
+  signs `checksums.txt` with `cosign sign-blob` (skipped with a clear log line
+  if `COSIGN_KEY_B64`/`COSIGN_PASSWORD` are not configured yet); and publishes
+  everything via `scripts/gitea_release.py`. Manually pushed version tags use
+  the same path, and rerunning a tagged commit retries release publication.
 - `cosign.pub` at the repo root is the verification key for `checksums.txt.sig`
   on any release that has one: `cosign verify-blob --key cosign.pub --signature checksums.txt.sig checksums.txt`.
 - The private signing key lives outside this repo as the `COSIGN_KEY_B64`

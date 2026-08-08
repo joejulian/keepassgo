@@ -52,6 +52,14 @@ assert_version bang-major v2.0.0 "feat(vault)!: replace the Bellagio plan"
 assert_version footer-major v2.0.0 $'refactor: revise the Bellagio plan\n\nBREAKING CHANGE: retire the old crew protocol'
 assert_version hyphen-footer-major v2.0.0 $'refactor: revise the Bellagio plan\n\nBREAKING-CHANGE: retire the old crew protocol'
 
+tagged_repo="$(new_repo tagged-head)"
+git -C "${tagged_repo}" tag v1.2.3
+got="$(cd -- "${tagged_repo}" && "${version_script}")"
+if [[ "${got}" != "v1.2.3" ]]; then
+  printf 'next-version tagged HEAD = %q, want %q\n' "${got}" "v1.2.3" >&2
+  exit 1
+fi
+
 untagged_repo="$(new_repo untagged)"
 commit_message "${untagged_repo}" "feat: recruit Rusty Ryan"
 got="$(cd -- "${untagged_repo}" && "${version_script}")"

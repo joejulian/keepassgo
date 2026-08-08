@@ -5,6 +5,9 @@ latest_tag="$(git tag --list 'v[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname | head -n
 if [[ -z "${latest_tag}" ]]; then
   latest_tag="v0.0.0"
   log_range=()
+elif [[ "$(git rev-parse "${latest_tag}^{commit}")" == "$(git rev-parse HEAD)" ]]; then
+  echo "${latest_tag}"
+  exit 0
 else
   log_range=("${latest_tag}..HEAD")
 fi
