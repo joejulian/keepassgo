@@ -1349,18 +1349,6 @@ func labeledEditorWithRealFocus(
 	}
 }
 
-func labeledMultilineEditorWithFocus(
-	th *material.Theme,
-	prefs accessibilityPreferences,
-	label string,
-	editor *widget.Editor,
-	sensitive bool,
-	focused bool,
-	minHeight unit.Dp,
-) layout.Widget {
-	return labeledMultilineEditorWithRealFocus(nil, th, prefs, label, editor, sensitive, focused, minHeight)
-}
-
 // labeledMultilineEditorWithRealFocus mirrors labeledEditorWithRealFocus for
 // the multiline case; see its comment for the u == nil convention.
 func labeledMultilineEditorWithRealFocus(
