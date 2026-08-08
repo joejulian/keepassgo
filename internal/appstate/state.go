@@ -102,6 +102,11 @@ type RemoteOpenableSession interface {
 	OpenRemote(webdav.Client, string, vault.MasterKey) error
 }
 
+type RemoteBindableSession interface {
+	CurrentSession
+	AdoptRemoteTarget(webdav.Client, string) error
+}
+
 type WarningSession interface {
 	ConsumeWarning() string
 }
@@ -1122,6 +1127,21 @@ func (s *State) OpenRemoteVault(client webdav.Client, path string, key vault.Mas
 	if warningSession, ok := s.Session.(WarningSession); ok {
 		s.StatusMessage = warningSession.ConsumeWarning()
 	}
+	return nil
+}
+
+func (s *State) AdoptRemoteTarget(client webdav.Client, path string) error {
+	session, ok := s.Session.(RemoteBindableSession)
+	if !ok {
+		return fmt.Errorf("session cannot adopt a remote sync target")
+	}
+
+	if err := session.AdoptRemoteTarget(client, path); err != nil {
+		return err
+	}
+
+	s.CurrentPath = nil
+	s.Dirty = false
 	return nil
 }
 

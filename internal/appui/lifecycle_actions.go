@@ -636,6 +636,9 @@ func (u *ui) advancedSyncToAction() error {
 			if err := u.persistSyncDialogRemoteBinding(baseURL, remotePath); err != nil {
 				return err
 			}
+			if err := u.state.AdoptRemoteTarget(client, remotePath); err != nil {
+				return err
+			}
 			u.showStatusMessage("Remote sync is set up for this vault.")
 		}
 	default:

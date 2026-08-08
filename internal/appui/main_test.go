@@ -7281,11 +7281,22 @@ func TestUIRemoteSyncSetupPersistsBindingAfterSuccessfulPush(t *testing.T) {
 		}},
 	}, key)
 
+	var pushedBytes []byte
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method {
 		case http.MethodGet:
-			w.WriteHeader(http.StatusNotFound)
+			if pushedBytes == nil {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			w.Header().Set("ETag", "\"v1\"")
+			_, _ = w.Write(pushedBytes)
 		case http.MethodPut:
+			payload, err := io.ReadAll(r.Body)
+			if err != nil {
+				t.Fatalf("ReadAll(PUT body) error = %v", err)
+			}
+			pushedBytes = payload
 			w.Header().Set("ETag", "\"v1\"")
 			w.WriteHeader(http.StatusNoContent)
 		default:
@@ -7372,6 +7383,87 @@ func TestUIRemoteSyncSetupPersistsBindingAfterSuccessfulPush(t *testing.T) {
 	}
 }
 
+func TestUIRemoteSyncSetupBindsCurrentSessionSoSyncAndSaveReachTheRemote(t *testing.T) {
+	t.Parallel()
+
+	key := vault.MasterKey{Password: "correct horse battery staple"}
+	currentPath := filepath.Join(t.TempDir(), "current.kdbx")
+	writeKDBXMainTestFile(t, currentPath, vault.Model{
+		Entries: []vault.Entry{{ID: "entry-current", Title: "Vault Console", Path: []string{"Root", "Internet"}}},
+	}, key)
+
+	var (
+		pushedBytes []byte
+		putCount    int
+	)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case http.MethodGet:
+			if pushedBytes == nil {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			w.Header().Set("ETag", "\"v1\"")
+			_, _ = w.Write(pushedBytes)
+		case http.MethodPut:
+			payload, err := io.ReadAll(r.Body)
+			if err != nil {
+				t.Fatalf("ReadAll(PUT body) error = %v", err)
+			}
+			pushedBytes = payload
+			putCount++
+			w.Header().Set("ETag", "\"v1\"")
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			t.Fatalf("unexpected method %s", r.Method)
+		}
+	}))
+	defer server.Close()
+
+	dir := t.TempDir()
+	u := newUIWithSession("desktop", &session.Manager{}, statePaths{
+		DefaultSaveAsPath: filepath.Join(dir, "vault.kdbx"),
+		RecentVaultsPath:  filepath.Join(dir, "recent-vaults.json"),
+		RecentRemotesPath: filepath.Join(dir, "recent-remotes.json"),
+		UIPreferencesPath: filepath.Join(dir, "ui-prefs.json"),
+	})
+	u.masterPassword.SetText(key.Password)
+	u.vaultPath.SetText(currentPath)
+	if err := u.openVaultAction(); err != nil {
+		t.Fatalf("openVaultAction() error = %v", err)
+	}
+
+	u.openRemoteSyncSetupDialog()
+	u.syncRemoteBaseURL.SetText(server.URL)
+	u.syncRemotePath.SetText("vaults/other.kdbx")
+	u.syncRemoteUsername.SetText("linuscaldwell")
+	u.syncRemotePassword.SetText("bellagio-pass-1")
+
+	if err := u.advancedSyncAction(); err != nil {
+		t.Fatalf("advancedSyncAction() (remote setup) error = %v", err)
+	}
+	if putCount != 1 {
+		t.Fatalf("PUT count after remote setup = %d, want 1", putCount)
+	}
+	if !u.currentSessionIsRemote() {
+		t.Fatal("currentSessionIsRemote() = false after remote setup, want true so Sync/Save keep reaching the remote")
+	}
+
+	if err := u.state.Synchronize(); err != nil {
+		t.Fatalf("Synchronize() after remote setup error = %v", err)
+	}
+	if putCount != 2 {
+		t.Fatalf("PUT count after Synchronize() = %d, want 2 (setup push + synchronize push)", putCount)
+	}
+
+	if err := u.saveAction(); err != nil {
+		t.Fatalf("saveAction() after remote setup error = %v", err)
+	}
+	if putCount != 3 {
+		t.Fatalf("PUT count after saveAction() = %d, want 3 (setup push + synchronize push + save push)", putCount)
+	}
+}
+
 func TestUIRemoteSyncSetupCanPersistManualSyncMode(t *testing.T) {
 	t.Parallel()
 
@@ -7381,11 +7473,22 @@ func TestUIRemoteSyncSetupCanPersistManualSyncMode(t *testing.T) {
 		Entries: []vault.Entry{{ID: "entry-current", Title: "Vault Console", Path: []string{"Root", "Internet"}}},
 	}, key)
 
+	var pushedBytes []byte
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method {
 		case http.MethodGet:
-			w.WriteHeader(http.StatusNotFound)
+			if pushedBytes == nil {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			w.Header().Set("ETag", "\"v1\"")
+			_, _ = w.Write(pushedBytes)
 		case http.MethodPut:
+			payload, err := io.ReadAll(r.Body)
+			if err != nil {
+				t.Fatalf("ReadAll(PUT body) error = %v", err)
+			}
+			pushedBytes = payload
 			w.Header().Set("ETag", "\"v1\"")
 			w.WriteHeader(http.StatusNoContent)
 		default:
