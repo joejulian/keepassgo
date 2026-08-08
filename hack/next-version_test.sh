@@ -60,6 +60,18 @@ if [[ "${got}" != "v1.2.3" ]]; then
   exit 1
 fi
 
+got="$(cd -- "${tagged_repo}" && GITEA_REF=refs/tags/release-bellagio GITEA_REF_NAME=release-bellagio "${version_script}")"
+if [[ "${got}" != "release-bellagio" ]]; then
+  printf 'next-version release tag = %q, want %q\n' "${got}" "release-bellagio" >&2
+  exit 1
+fi
+
+got="$(cd -- "${tagged_repo}" && GITEA_REF=refs/tags/1.2.3 GITEA_REF_NAME=1.2.3 "${version_script}")"
+if [[ "${got}" != "1.2.3" ]]; then
+  printf 'next-version bare tag = %q, want %q\n' "${got}" "1.2.3" >&2
+  exit 1
+fi
+
 untagged_repo="$(new_repo untagged)"
 commit_message "${untagged_repo}" "feat: recruit Rusty Ryan"
 got="$(cd -- "${untagged_repo}" && "${version_script}")"

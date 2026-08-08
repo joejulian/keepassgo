@@ -165,6 +165,9 @@ jobs:
 
       - name: Build desktop binaries
         shell: bash
+        env:
+          GITEA_REF: ${{ gitea.ref }}
+          GITEA_REF_NAME: ${{ gitea.ref_name }}
         run: |
           set -euo pipefail
           app_version="$(hack/next-version.sh)"
@@ -196,6 +199,9 @@ jobs:
 
       - name: Build APK
         shell: bash
+        env:
+          GITEA_REF: ${{ gitea.ref }}
+          GITEA_REF_NAME: ${{ gitea.ref_name }}
         run: |
           set -euo pipefail
           mkdir -p build/ci-signing
@@ -286,6 +292,8 @@ jobs:
           GITEA_TOKEN: ${{ secrets.GITEA_TOKEN }}
           GITEA_SERVER_URL: ${{ gitea.server_url }}
           GITEA_REPOSITORY: ${{ gitea.repository }}
+          GITEA_REF: ${{ gitea.ref }}
+          GITEA_REF_NAME: ${{ gitea.ref_name }}
           SSL_CERT_FILE: /etc/ssl/certs/ca-certificates.crt
           REQUESTS_CA_BUNDLE: /etc/ssl/certs/ca-certificates.crt
         shell: bash
