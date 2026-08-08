@@ -3055,17 +3055,19 @@ func outlinedFieldStateWithPrefs(gtx layout.Context, prefs accessibilityPreferen
 			return layout.Dimensions{Size: size}
 		}),
 		layout.Stacked(func(gtx layout.Context) layout.Dimensions {
-			min := gtx.Constraints.Min
-			gtx.Constraints.Min = image.Point{}
+			// Stack.Layout always zeroes Min for Stacked children, so w must be
+			// given the field's real minimum size explicitly here -- otherwise
+			// the inner widget (and the pointer/click region it registers for
+			// itself) shrinks to its natural content size while the box painted
+			// above stays full height, leaving the bottom of the field dead to
+			// clicks.
+			gtx.Constraints.Min = size
 			dims := w(gtx)
-			if dims.Size.X < min.X {
-				dims.Size.X = min.X
+			if dims.Size.X < size.X {
+				dims.Size.X = size.X
 			}
-			if dims.Size.Y < min.Y {
-				dims.Size.Y = min.Y
-			}
-			if dims.Size.Y < appearance.MinHeight {
-				dims.Size.Y = appearance.MinHeight
+			if dims.Size.Y < size.Y {
+				dims.Size.Y = size.Y
 			}
 			return dims
 		}),
