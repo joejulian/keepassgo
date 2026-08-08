@@ -467,6 +467,8 @@ type ui struct {
 	remotePrefsDialogOpen                bool
 	showSyncPassword                     bool
 	keyboardFocus                        focusID
+	pendingFocusEditor                   *widget.Editor
+	clearPendingFocus                    bool
 	defaultSaveAsPath                    string
 	recentVaultsPath                     string
 	settingsPath                         string
@@ -1692,7 +1694,9 @@ func (u *ui) listPanelSearchRow(gtx layout.Context) layout.Dimensions {
 		editor := material.Editor(u.theme, &u.search, u.searchPlaceholder())
 		editor.Color = u.theme.Fg
 		editor.HintColor = mutedColor
-		return layout.UniformInset(unit.Dp(10)).Layout(gtx, editor.Layout)
+		dims := layout.UniformInset(unit.Dp(10)).Layout(gtx, editor.Layout)
+		u.requestEditorFocusIfPending(gtx, &u.search)
+		return dims
 	})
 }
 

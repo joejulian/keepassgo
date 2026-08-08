@@ -339,6 +339,35 @@ func (u *ui) requestMasterPasswordFocusIfNeeded(gtx layout.Context) {
 	u.requestMasterPassFocus = false
 }
 
+// requestEditorFocusIfPending issues a real keyboard-focus command for editor
+// if it is the field u.setKeyboardFocus last targeted, so that Tab, arrow-key
+// field navigation, or a dialog opening actually moves gioui's own keyboard
+// focus -- not only the cosmetic highlight isFocused draws. Call this right
+// after editor's own Layout call, the same way requestMasterPasswordFocusIfNeeded
+// does for the master password field.
+func (u *ui) requestEditorFocusIfPending(gtx layout.Context, editor *widget.Editor) {
+	if u.pendingFocusEditor != editor {
+		return
+	}
+	gtx.Execute(key.FocusCmd{Tag: editor})
+	gtx.Execute(op.InvalidateCmd{})
+	u.pendingFocusEditor = nil
+}
+
+// clearPendingFocusIfRequested drops real keyboard focus when navigation
+// landed on a target with no editable field of its own (see
+// ui.requestFocusClear). Unlike requestEditorFocusIfPending this has no
+// specific widget's Layout call to piggyback on, so it runs once per frame
+// from ui.layout instead.
+func (u *ui) clearPendingFocusIfRequested(gtx layout.Context) {
+	if !u.clearPendingFocus {
+		return
+	}
+	gtx.Execute(key.FocusCmd{Tag: nil})
+	gtx.Execute(op.InvalidateCmd{})
+	u.clearPendingFocus = false
+}
+
 func (u *ui) sessionSurface() uiSurface {
 	if u.state.Session == nil {
 		return uiSurface{}
@@ -673,6 +702,7 @@ func (u *ui) layout(gtx layout.Context) layout.Dimensions {
 	u.syncHostedAPI()
 	u.filter()
 	u.processShortcuts(gtx)
+	u.clearPendingFocusIfRequested(gtx)
 	u.handleLifecycleClicks(gtx)
 	u.handleHeaderAndDialogClicks(gtx)
 	u.handleSettingsClicks(gtx)

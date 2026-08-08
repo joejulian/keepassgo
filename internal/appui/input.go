@@ -8,6 +8,7 @@ import (
 	"gioui.org/io/event"
 	"gioui.org/io/key"
 	"gioui.org/layout"
+	"gioui.org/widget"
 	"git.julianfamily.org/keepassgo/internal/appstate"
 	editormodel "git.julianfamily.org/keepassgo/internal/appui/editor"
 	"git.julianfamily.org/keepassgo/internal/clipboard"
@@ -94,7 +95,7 @@ func (u *ui) processShortcuts(gtx layout.Context) {
 func (u *ui) performShortcut(name string) error {
 	switch name {
 	case shortcutSearch:
-		u.keyboardFocus = focusSearch
+		u.setKeyboardFocus(focusSearch)
 		return nil
 	case shortcutSave:
 		return u.saveAction()
@@ -104,7 +105,7 @@ func (u *ui) performShortcut(name string) error {
 		u.state.BeginNewEntry()
 		u.loadSelectedEntryIntoEditor()
 		u.entryPath.SetText(strings.Join(u.state.CurrentPath, " / "))
-		u.keyboardFocus = detailFocusID(detailFieldTitle)
+		u.setKeyboardFocus(detailFocusID(detailFieldTitle))
 		return nil
 	case shortcutCopyUser:
 		return u.copySelectedFieldAction(clipboard.TargetUsername)
@@ -194,6 +195,68 @@ func (u *ui) setKeyboardFocus(id focusID) {
 	if strings.HasPrefix(string(id), "list:") {
 		u.focusListIndex(focusIndex(id))
 	}
+	if editor := u.editorForFocusID(id); editor != nil {
+		u.requestFocus(editor)
+	} else {
+		u.requestFocusClear()
+	}
+}
+
+// editorForFocusID resolves a focusID to the *widget.Editor it visually
+// highlights via isFocused, if any. Moving u.keyboardFocus only changes that
+// cosmetic highlight; this is what lets setKeyboardFocus also ask gioui for
+// the matching real keyboard focus, so typing and paste land on the field
+// that looks focused instead of whatever editor held real focus before.
+func (u *ui) editorForFocusID(id focusID) *widget.Editor {
+	switch {
+	case id == focusSearch:
+		return &u.search
+	case strings.HasPrefix(string(id), "detail:"):
+		return u.detailFieldEditor(strings.TrimPrefix(string(id), "detail:"))
+	default:
+		return nil
+	}
+}
+
+func (u *ui) detailFieldEditor(name string) *widget.Editor {
+	switch detailField(name) {
+	case detailFieldTitle:
+		return &u.entryTitle
+	case detailFieldUsername:
+		return &u.entryUsername
+	case detailFieldPassword:
+		return &u.entryPassword
+	case detailFieldURL:
+		return &u.entryURL
+	case detailFieldPath:
+		return &u.entryPath
+	case detailFieldTags:
+		return &u.entryTags
+	case detailFieldPasswordProfile:
+		return &u.passwordProfile
+	case detailFieldNotes:
+		return &u.entryNotes
+	case detailFieldHistoryIndex:
+		return &u.historyIndex
+	default:
+		return nil
+	}
+}
+
+// requestFocus asks the next frame to give editor real keyboard focus. See
+// requestEditorFocusIfPending in frame.go for where the request is fulfilled.
+func (u *ui) requestFocus(editor *widget.Editor) {
+	u.pendingFocusEditor = editor
+	u.clearPendingFocus = false
+}
+
+// requestFocusClear asks the next frame to drop real keyboard focus entirely,
+// for a navigation target with no editable field of its own (a breadcrumb, a
+// list row, a dialog with no obvious first field). Landing nowhere is safer
+// than silently landing on whatever editor held focus before.
+func (u *ui) requestFocusClear() {
+	u.pendingFocusEditor = nil
+	u.clearPendingFocus = true
 }
 
 func (u *ui) handleFocusedKey(name key.Name) bool {
@@ -223,12 +286,12 @@ func (u *ui) handleBreadcrumbKey(name key.Name) bool {
 	switch name {
 	case key.NameLeftArrow:
 		if index > 0 {
-			u.keyboardFocus = breadcrumbFocusID(index - 1)
+			u.setKeyboardFocus(breadcrumbFocusID(index - 1))
 		}
 		return true
 	case key.NameRightArrow:
 		if index < len(crumbs)-1 {
-			u.keyboardFocus = breadcrumbFocusID(index + 1)
+			u.setKeyboardFocus(breadcrumbFocusID(index + 1))
 		}
 		return true
 	case key.NameDownArrow:
@@ -262,10 +325,10 @@ func (u *ui) handleListKey(name key.Name) bool {
 		}
 		return true
 	case key.NameLeftArrow:
-		u.keyboardFocus = breadcrumbFocusID(len(u.breadcrumbLabels()) - 1)
+		u.setKeyboardFocus(breadcrumbFocusID(len(u.breadcrumbLabels()) - 1))
 		return true
 	case key.NameRightArrow, key.NameReturn:
-		u.keyboardFocus = detailFocusID(u.focusedDetailFieldOrDefault())
+		u.setKeyboardFocus(detailFocusID(u.focusedDetailFieldOrDefault()))
 		return true
 	default:
 		return false
@@ -279,12 +342,12 @@ func (u *ui) handleDetailKey(name key.Name) bool {
 	switch name {
 	case key.NameUpArrow:
 		if index > 0 {
-			u.keyboardFocus = detailFocusID(fields[index-1])
+			u.setKeyboardFocus(detailFocusID(fields[index-1]))
 		}
 		return true
 	case key.NameDownArrow:
 		if index < len(fields)-1 {
-			u.keyboardFocus = detailFocusID(fields[index+1])
+			u.setKeyboardFocus(detailFocusID(fields[index+1]))
 		}
 		return true
 	case key.NameLeftArrow:
@@ -340,7 +403,7 @@ func (u *ui) activateBreadcrumb(index int) {
 	if index < 0 {
 		index = 0
 	}
-	u.keyboardFocus = breadcrumbFocusID(index)
+	u.setKeyboardFocus(breadcrumbFocusID(index))
 }
 
 func (u *ui) breadcrumbLabels() []string {
