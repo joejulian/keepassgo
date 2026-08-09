@@ -1357,24 +1357,38 @@ func (u *ui) securityDialogContent(gtx layout.Context) layout.Dimensions {
 		labeledEditorHelp(u.theme, "App and package allowlist", "One Android package name or trusted app identifier per line.", &u.autofillAppAllowlist, false),
 		layout.Spacer{Height: unit.Dp(8)}.Layout,
 		labeledEditorHelp(u.theme, "Package rules", "One rule per line, for example `com.android.chrome=hostname` or `org.keepassgo.browser=view-id`.", &u.autofillPackageRules, false),
-		func(gtx layout.Context) layout.Dimensions {
-			if u.usesCompactViewport() {
-				return layout.Dimensions{}
-			}
-			return layout.Flex{Spacing: layout.SpaceStart}.Layout(gtx,
-				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-					return tonedButton(gtx, u.theme, &u.closeSecuritySettings, "Close")
-				}),
-				layout.Rigid(layout.Spacer{Width: unit.Dp(8)}.Layout),
-				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-					return tonedButton(gtx, u.theme, &u.saveSecuritySettings, "Save Settings")
-				}),
-			)
-		},
+		layout.Spacer{Height: unit.Dp(14)}.Layout,
+		u.securityDialogButtonRow,
 	}
 	return material.List(u.theme, &u.securityDialogList).Layout(gtx, len(rows), func(gtx layout.Context, i int) layout.Dimensions {
 		return rows[i](gtx)
 	})
+}
+
+// securityDialogButtonRow lays out the Settings dialog's Close/Save Settings
+// buttons. It must never hide them outright: on a narrow viewport that would
+// leave the dialog with no way to close or save it (Escape doesn't close
+// dialogs on desktop -- see the click-through/focus findings elsewhere in
+// this package), so it stacks the buttons vertically instead of side by side.
+func (u *ui) securityDialogButtonRow(gtx layout.Context) layout.Dimensions {
+	closeBtn := layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+		return tonedButton(gtx, u.theme, &u.closeSecuritySettings, "Close")
+	})
+	saveBtn := layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+		return tonedButton(gtx, u.theme, &u.saveSecuritySettings, "Save Settings")
+	})
+	if u.usesCompactViewport() {
+		return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+			closeBtn,
+			layout.Rigid(layout.Spacer{Height: unit.Dp(8)}.Layout),
+			saveBtn,
+		)
+	}
+	return layout.Flex{Spacing: layout.SpaceStart}.Layout(gtx,
+		closeBtn,
+		layout.Rigid(layout.Spacer{Width: unit.Dp(8)}.Layout),
+		saveBtn,
+	)
 }
 
 func (u *ui) remotePrefsDialogContent(gtx layout.Context) layout.Dimensions {
