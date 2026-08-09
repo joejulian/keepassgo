@@ -889,6 +889,7 @@ func (u *ui) groupControlsDisclosure(gtx layout.Context) layout.Dimensions {
 
 func (u *ui) entryEditorPanel(gtx layout.Context) layout.Dimensions {
 	return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+		layout.Rigid(u.pendingSwitchEntryBanner),
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 			return sectionCard(gtx, u.theme, "BASICS", "Core entry identity and navigation fields.", func(gtx layout.Context) layout.Dimensions {
 				return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
@@ -1061,6 +1062,43 @@ func (u *ui) entryEditorPanel(gtx layout.Context) layout.Dimensions {
 				)
 			})
 		}),
+	)
+}
+
+// pendingSwitchEntryBanner asks for confirmation before discarding unsaved
+// editor changes when the user clicks a different entry in the list while
+// mid-edit -- without this, entryRow's click handler would silently overwrite
+// every editor field with the newly selected entry's data.
+func (u *ui) pendingSwitchEntryBanner(gtx layout.Context) layout.Dimensions {
+	if u.pendingSwitchEntryIndex < 0 || u.pendingSwitchEntryIndex >= len(u.visible) {
+		return layout.Dimensions{}
+	}
+	target := u.visible[u.pendingSwitchEntryIndex]
+	return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+			return compactCard(gtx, func(gtx layout.Context) layout.Dimensions {
+				return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+						lbl := material.Label(u.theme, unit.Sp(12), fmt.Sprintf("Discard unsaved changes and switch to %q?", target.Title))
+						lbl.Color = mutedColor
+						return lbl.Layout(gtx)
+					}),
+					layout.Rigid(layout.Spacer{Height: unit.Dp(6)}.Layout),
+					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+						return layout.Flex{Spacing: layout.SpaceStart}.Layout(gtx,
+							layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+								return tonedButton(gtx, u.theme, &u.confirmSwitchEntry, "Discard And Switch")
+							}),
+							layout.Rigid(layout.Spacer{Width: unit.Dp(6)}.Layout),
+							layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+								return tonedButton(gtx, u.theme, &u.cancelSwitchEntry, "Keep Editing")
+							}),
+						)
+					}),
+				)
+			})
+		}),
+		layout.Rigid(layout.Spacer{Height: unit.Dp(8)}.Layout),
 	)
 }
 

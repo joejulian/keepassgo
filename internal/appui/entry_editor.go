@@ -2,6 +2,7 @@ package appui
 
 import (
 	"fmt"
+	"maps"
 	"os"
 	"slices"
 	"strconv"
@@ -60,6 +61,7 @@ func (u *ui) loadSelectedEntryIntoEditor() {
 		u.attachmentName.SetText("")
 		u.attachmentPath.SetText("")
 		u.exportAttachmentPath.SetText("")
+		u.snapshotEntryEditor()
 		return
 	}
 
@@ -76,6 +78,45 @@ func (u *ui) loadSelectedEntryIntoEditor() {
 	u.attachmentName.SetText("")
 	u.attachmentPath.SetText("")
 	u.exportAttachmentPath.SetText("")
+	u.snapshotEntryEditor()
+}
+
+// snapshotEntryEditor records the editor's current field values so
+// hasUnsavedEntryChanges can later detect edits made since the last load or
+// save -- entry switching, cancel, and lock all need to know whether typed
+// changes are about to be silently discarded.
+func (u *ui) snapshotEntryEditor() {
+	snapshot, err := u.editorEntry()
+	if err != nil {
+		u.entryEditorSnapshot = vault.Entry{}
+		return
+	}
+	u.entryEditorSnapshot = snapshot
+}
+
+// hasUnsavedEntryChanges reports whether the entry editor's fields have
+// diverged from the last loaded/saved snapshot while editing is in progress.
+func (u *ui) hasUnsavedEntryChanges() bool {
+	if !u.editingEntry {
+		return false
+	}
+	current, err := u.editorEntry()
+	if err != nil {
+		return true
+	}
+	return !sameEntryEditorContent(current, u.entryEditorSnapshot)
+}
+
+func sameEntryEditorContent(a, b vault.Entry) bool {
+	return a.ID == b.ID &&
+		a.Title == b.Title &&
+		a.Username == b.Username &&
+		a.Password == b.Password &&
+		a.URL == b.URL &&
+		a.Notes == b.Notes &&
+		slices.Equal(a.Tags, b.Tags) &&
+		slices.Equal(a.Path, b.Path) &&
+		maps.Equal(a.Fields, b.Fields)
 }
 
 func (u *ui) setCustomFieldRows(fields map[string]string) {
@@ -210,6 +251,7 @@ func (u *ui) saveEntryAction() error {
 		return err
 	}
 	u.editingEntry = false
+	u.pendingSwitchEntryIndex = -1
 	u.clearGeneratedPasswordDraft()
 	u.filter()
 	return nil

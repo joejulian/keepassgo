@@ -1243,10 +1243,12 @@ func (u *ui) handleVaultAndEntryClicks(gtx layout.Context) {
 func (u *ui) handleEntryEditorClicks(gtx layout.Context) {
 	for u.editEntry.Clicked(gtx) {
 		u.editingEntry = true
+		u.pendingSwitchEntryIndex = -1
 		u.loadSelectedEntryIntoEditor()
 	}
 	for u.cancelEdit.Clicked(gtx) {
 		u.editingEntry = false
+		u.pendingSwitchEntryIndex = -1
 		u.loadSelectedEntryIntoEditor()
 	}
 	for u.addEntry.Clicked(gtx) {
@@ -1254,6 +1256,22 @@ func (u *ui) handleEntryEditorClicks(gtx layout.Context) {
 		u.loadSelectedEntryIntoEditor()
 		u.entryPath.SetText(strings.Join(u.displayPath(), " / "))
 		u.editingEntry = true
+		u.pendingSwitchEntryIndex = -1
+	}
+	for u.confirmSwitchEntry.Clicked(gtx) {
+		idx := u.pendingSwitchEntryIndex
+		u.pendingSwitchEntryIndex = -1
+		if idx >= 0 && idx < len(u.visible) {
+			if !u.shouldShowDetailPane() {
+				u.state.SelectedEntryID = u.visible[idx].ID
+			} else {
+				_ = u.state.ToggleVisibleIndex(idx)
+			}
+			u.loadSelectedEntryIntoEditor()
+		}
+	}
+	for u.cancelSwitchEntry.Clicked(gtx) {
+		u.pendingSwitchEntryIndex = -1
 	}
 }
 

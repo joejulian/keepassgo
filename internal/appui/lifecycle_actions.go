@@ -338,6 +338,7 @@ func (u *ui) lockAction() error {
 	u.adoptStateCurrentPath()
 	u.resetPasswordPeek()
 	u.editingEntry = false
+	u.pendingSwitchEntryIndex = -1
 	u.filter()
 	return nil
 }

@@ -483,6 +483,10 @@ type ui struct {
 	pendingSharedLookupPath              string
 	pendingSharedLookupQuery             string
 	editingEntry                         bool
+	entryEditorSnapshot                  vault.Entry
+	pendingSwitchEntryIndex              int
+	confirmSwitchEntry                   widget.Clickable
+	cancelSwitchEntry                    widget.Clickable
 	syncDefaultSourceMode                syncSourceMode
 	syncDefaultDirection                 syncDirection
 	autoSaveRemote                       bool
@@ -655,6 +659,7 @@ func newUIWithState(mode string, sess appstate.CurrentSession, paths statePaths)
 		state:                         appstate.State{},
 		selectedHistoryIndex:          -1,
 		selectedAuditIndex:            -1,
+		pendingSwitchEntryIndex:       -1,
 		lifecycleMode:                 "local",
 		defaultSaveAsPath:             paths.DefaultSaveAsPath,
 		recentVaultsPath:              paths.RecentVaultsPath,
@@ -1911,14 +1916,18 @@ func (u *ui) navigationHeaderLabel() string {
 
 func (u *ui) entryRow(gtx layout.Context, click *widget.Clickable, idx int, item entry) layout.Dimensions {
 	for click.Clicked(gtx) {
-		if !u.shouldShowDetailPane() {
-			if idx >= 0 && idx < len(u.visible) {
-				u.state.SelectedEntryID = u.visible[idx].ID
-			}
+		if item.ID != u.state.SelectedEntryID && u.hasUnsavedEntryChanges() {
+			u.pendingSwitchEntryIndex = idx
 		} else {
-			_ = u.state.ToggleVisibleIndex(idx)
+			if !u.shouldShowDetailPane() {
+				if idx >= 0 && idx < len(u.visible) {
+					u.state.SelectedEntryID = u.visible[idx].ID
+				}
+			} else {
+				_ = u.state.ToggleVisibleIndex(idx)
+			}
+			u.loadSelectedEntryIntoEditor()
 		}
-		u.loadSelectedEntryIntoEditor()
 		if u.invalidate != nil {
 			u.invalidate()
 		}
