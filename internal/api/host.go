@@ -16,6 +16,7 @@ import (
 	"git.julianfamily.org/keepassgo/internal/vault"
 	keepassgov1 "git.julianfamily.org/keepassgo/proto/keepassgo/v1"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/reflection"
 )
 
 type DirtyProvider func() bool
@@ -51,6 +52,7 @@ func StartHost(addr string, lifecycle lifecycleBackend, profiles map[string]pass
 	service := NewServerWithLifecycle(vault.Model{}, profiles, clipboardWriter, lifecycle)
 	server := grpc.NewServer()
 	keepassgov1.RegisterVaultServiceServer(server, service)
+	reflection.Register(server)
 
 	host := &Host{
 		server:     service,
