@@ -116,3 +116,75 @@ func TestFullFrameEditSaveThenClickDifferentEntryRow(t *testing.T) {
 		t.Errorf("B.Title = %q, want Bravo EDITED", gotB)
 	}
 }
+
+// TestFullFrameFirstEntryCanBeDeselectedAndAddEntryStaysBlank reproduces the
+// bug as it actually occurred in the running app: the FIRST entry ever
+// created via "Add Entry" reaches UpsertEntry with an empty ID (nothing
+// ever assigns one before that first save). Storing it with ID == ""
+// collided with the empty-string "nothing selected" sentinel, so
+// deselecting it snapped the selection back to it, and clicking "Add
+// Entry" again reloaded its data instead of showing a blank form.
+func TestFullFrameFirstEntryCanBeDeselectedAndAddEntryStaysBlank(t *testing.T) {
+	var r input.Router
+	u := newUIWithModel("desktop", vault.Model{})
+	u.invalidate = func() {}
+
+	gtx := layout.Context{
+		Ops:         new(op.Ops),
+		Constraints: layout.Constraints{Max: image.Pt(1200, 800)},
+		Metric:      unit.Metric{PxPerDp: 1, PxPerSp: 1},
+		Source:      r.Source(),
+	}
+	frame := func() {
+		gtx.Reset()
+		u.layout(gtx)
+		r.Frame(gtx.Ops)
+	}
+
+	frame()
+
+	// Create the very first entry, exactly like a fresh vault in the real app.
+	u.addEntry.Click()
+	frame()
+	u.entryTitle.SetText("Alpha")
+	frame()
+	u.saveEntry.Click()
+	frame()
+
+	firstID := u.state.SelectedEntryID
+	if firstID == "" {
+		t.Fatal("SelectedEntryID is empty after saving the first-ever entry, want a real generated ID")
+	}
+
+	idxAlpha := -1
+	for i, e := range u.visible {
+		if e.ID == firstID {
+			idxAlpha = i
+		}
+	}
+	if idxAlpha == -1 {
+		t.Fatalf("Alpha not found in u.visible: %+v", u.visible)
+	}
+
+	// Re-clicking the selected row deselects it -- must land on no selection,
+	// not snap back to Alpha.
+	u.entryClicks[idxAlpha].Click()
+	frame()
+	if u.state.SelectedEntryID != "" {
+		t.Fatalf("SelectedEntryID = %q after deselecting Alpha, want empty (no selection)", u.state.SelectedEntryID)
+	}
+
+	// "Add Entry" from a no-selection state must show a blank form, not
+	// silently reload Alpha's data.
+	u.addEntry.Click()
+	frame()
+	if u.state.SelectedEntryID != "" {
+		t.Fatalf("SelectedEntryID = %q after Add Entry, want empty", u.state.SelectedEntryID)
+	}
+	if !u.editingEntry {
+		t.Fatal("editingEntry = false after Add Entry, want true")
+	}
+	if got := u.entryTitle.Text(); got != "" {
+		t.Fatalf("entryTitle.Text() = %q after Add Entry, want empty (blank new-entry form, not Alpha's leftover title)", got)
+	}
+}

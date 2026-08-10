@@ -172,6 +172,28 @@ func (m Model) Search(query string) []SearchResult {
 	return results
 }
 
+// RepairEmptyEntryIDs assigns a fresh ID to any entry, template, or
+// recycled entry whose ID is empty. An empty ID collides with the
+// "nothing selected" sentinel used throughout the app (an empty
+// SelectedEntryID), which made the affected entry impossible to
+// deselect or to correctly hide behind a blank "add entry" form. It
+// reports how many entries it repaired.
+func (m *Model) RepairEmptyEntryIDs() int {
+	repaired := 0
+	repairAll := func(entries []Entry) {
+		for i := range entries {
+			if strings.TrimSpace(entries[i].ID) == "" {
+				entries[i].ID = NewEntryID()
+				repaired++
+			}
+		}
+	}
+	repairAll(m.Entries)
+	repairAll(m.Templates)
+	repairAll(m.RecycleBin)
+	return repaired
+}
+
 func (m *Model) UpsertEntry(entry Entry) {
 	for i := range m.Entries {
 		if m.Entries[i].ID != entry.ID {

@@ -780,6 +780,31 @@ func (s *State) RestoreEntry(id string) error {
 	return s.markDirtyAndAutoSave()
 }
 
+// RepairEmptyEntryIDs assigns a fresh ID to any entry, template, or
+// recycled entry in the current vault whose ID is empty -- a leftover
+// from older builds that saved a brand-new entry without ever
+// generating one. Call this once right after a vault becomes current
+// (create, open, or unlock) so a vault saved by an affected build gets
+// fixed automatically.
+func (s *State) RepairEmptyEntryIDs() error {
+	session, ok := s.Session.(MutableSession)
+	if !ok {
+		return nil
+	}
+
+	model, err := session.Current()
+	if err != nil {
+		return err
+	}
+
+	if model.RepairEmptyEntryIDs() == 0 {
+		return nil
+	}
+
+	session.Replace(model)
+	return s.markDirtyAndAutoSave()
+}
+
 func (s *State) UpsertEntry(entry vault.Entry) error {
 	session, ok := s.Session.(MutableSession)
 	if !ok {
@@ -789,6 +814,10 @@ func (s *State) UpsertEntry(entry vault.Entry) error {
 	model, err := session.Current()
 	if err != nil {
 		return err
+	}
+
+	if strings.TrimSpace(entry.ID) == "" {
+		entry.ID = vault.NewEntryID()
 	}
 
 	model.UpsertEntry(vaultview.VaultRoot(model).ToPhysicalEntry(entryForModel(model, entry)))
@@ -806,6 +835,10 @@ func (s *State) UpsertTemplate(entry vault.Entry) error {
 	model, err := session.Current()
 	if err != nil {
 		return err
+	}
+
+	if strings.TrimSpace(entry.ID) == "" {
+		entry.ID = vault.NewEntryID()
 	}
 
 	model.UpsertTemplate(vaultview.VaultTemplates(model).ToPhysicalEntry(templateEntryForModel(entry)))

@@ -900,6 +900,18 @@ func marshalEntry(db *gokeepasslib.Database, entry Entry) gokeepasslib.Entry {
 	return item
 }
 
+// NewEntryID returns a fresh, unique identifier suitable for a new Entry.
+// The result round-trips through uuidForEntryID as-is (no hash fallback),
+// so newly created entries keep a stable ID across saves.
+func NewEntryID() string {
+	uuid := gokeepasslib.NewUUID()
+	text, err := uuid.MarshalText()
+	if err != nil {
+		panic(fmt.Errorf("marshal new entry UUID: %w", err))
+	}
+	return string(text)
+}
+
 func uuidForEntryID(id string) gokeepasslib.UUID {
 	if id != "" {
 		var uuid gokeepasslib.UUID

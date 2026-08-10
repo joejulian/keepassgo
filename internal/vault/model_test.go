@@ -4,6 +4,8 @@ import (
 	"errors"
 	"slices"
 	"testing"
+
+	"github.com/tobischo/gokeepasslib/v3"
 )
 
 func testModel() Model {
@@ -339,5 +341,59 @@ func TestDeleteEmptyGroupRemovesItFromNavigation(t *testing.T) {
 	want := []string{"Home Assistant", "Internet"}
 	if !slices.Equal(got, want) {
 		t.Fatalf("ChildGroups() = %v, want %v", got, want)
+	}
+}
+
+func TestNewEntryIDReturnsUniqueNonEmptyIDs(t *testing.T) {
+	a := NewEntryID()
+	b := NewEntryID()
+
+	if a == "" || b == "" {
+		t.Fatalf("NewEntryID() returned an empty ID: %q, %q", a, b)
+	}
+	if a == b {
+		t.Fatalf("NewEntryID() returned the same ID twice: %q", a)
+	}
+	if uuid := uuidForEntryID(a); uuid == (gokeepasslib.UUID{}) {
+		t.Fatalf("uuidForEntryID(%q) returned the zero UUID -- NewEntryID's format doesn't round-trip", a)
+	}
+}
+
+// An empty entry ID collides with the "nothing selected" sentinel used
+// throughout the app (an empty SelectedEntryID), which makes the affected
+// entry impossible to deselect or to hide behind a blank "add entry" form.
+func TestRepairEmptyEntryIDsAssignsFreshIDsToBlankOnes(t *testing.T) {
+	model := Model{
+		Entries:    []Entry{{ID: "", Title: "Alpha"}, {ID: "2", Title: "Vault Console"}},
+		Templates:  []Entry{{ID: "", Title: "Website Login"}},
+		RecycleBin: []Entry{{ID: "", Title: "Deleted Thing"}},
+	}
+
+	if got := model.RepairEmptyEntryIDs(); got != 3 {
+		t.Fatalf("RepairEmptyEntryIDs() = %d, want 3", got)
+	}
+
+	if model.Entries[0].ID == "" {
+		t.Error("Entries[0].ID still empty after repair")
+	}
+	if model.Entries[1].ID != "2" {
+		t.Errorf("Entries[1].ID = %q, want unchanged (2)", model.Entries[1].ID)
+	}
+	if model.Templates[0].ID == "" {
+		t.Error("Templates[0].ID still empty after repair")
+	}
+	if model.RecycleBin[0].ID == "" {
+		t.Error("RecycleBin[0].ID still empty after repair")
+	}
+	if model.Entries[0].ID == model.Templates[0].ID || model.Entries[0].ID == model.RecycleBin[0].ID {
+		t.Error("repaired IDs collided with each other")
+	}
+}
+
+func TestRepairEmptyEntryIDsIsNoopWhenNothingIsBlank(t *testing.T) {
+	model := testModel()
+
+	if got := model.RepairEmptyEntryIDs(); got != 0 {
+		t.Fatalf("RepairEmptyEntryIDs() = %d, want 0", got)
 	}
 }

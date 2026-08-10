@@ -869,6 +869,64 @@ func TestUpsertEntryPersistsEntryAndSelectsIt(t *testing.T) {
 	}
 }
 
+// A brand-new entry from the "Add Entry" flow reaches UpsertEntry with an
+// empty ID (nothing ever assigned one). Storing it with ID == "" collides
+// with the empty-string sentinel this app uses everywhere for "nothing
+// selected", making the entry impossible to deselect and impossible to
+// hide behind a blank "add another entry" form afterward.
+func TestUpsertEntryAssignsAFreshIDWhenEntryHasNone(t *testing.T) {
+	t.Parallel()
+
+	sess := &mutableStubSession{model: vault.Model{}}
+	state := State{Session: sess}
+
+	entry := vault.Entry{Title: "Alpha"}
+	if err := state.UpsertEntry(entry); err != nil {
+		t.Fatalf("UpsertEntry() error = %v", err)
+	}
+
+	if state.SelectedEntryID == "" {
+		t.Fatal("SelectedEntryID is empty after creating a new entry, want a real generated ID")
+	}
+
+	got, err := state.VisibleEntries()
+	if err != nil {
+		t.Fatalf("VisibleEntries() error = %v", err)
+	}
+	if len(got) != 1 || got[0].ID == "" {
+		t.Fatalf("VisibleEntries() = %#v, want one entry with a non-empty ID", got)
+	}
+	if got[0].ID != state.SelectedEntryID {
+		t.Fatalf("stored entry ID %q does not match SelectedEntryID %q", got[0].ID, state.SelectedEntryID)
+	}
+}
+
+func TestRepairEmptyEntryIDsFixesAnAlreadyCorruptedVault(t *testing.T) {
+	t.Parallel()
+
+	sess := &mutableStubSession{
+		model: vault.Model{
+			Entries: []vault.Entry{{ID: "", Title: "Alpha"}},
+		},
+	}
+	state := State{Session: sess}
+
+	if err := state.RepairEmptyEntryIDs(); err != nil {
+		t.Fatalf("RepairEmptyEntryIDs() error = %v", err)
+	}
+
+	got, err := state.VisibleEntries()
+	if err != nil {
+		t.Fatalf("VisibleEntries() error = %v", err)
+	}
+	if len(got) != 1 || got[0].ID == "" {
+		t.Fatalf("VisibleEntries() = %#v, want one entry with a non-empty ID", got)
+	}
+	if !state.Dirty {
+		t.Fatal("Dirty = false, want true after repairing a corrupted vault")
+	}
+}
+
 func TestInstantiateTemplateCreatesEntryAndSelectsIt(t *testing.T) {
 	t.Parallel()
 
