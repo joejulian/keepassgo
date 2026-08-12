@@ -48,3 +48,36 @@ func TestApplySecuritySettingsPreservesRequestedChoicesAcrossSave(t *testing.T) 
 		t.Fatalf("DetectSecuritySettings() = %#v, want aes256/aes-kdf", got)
 	}
 }
+
+func TestApplySecuritySettingsPreservesTreeCompatibilityMetadata(t *testing.T) {
+	t.Parallel()
+
+	groupUUID := gokeepasslib.NewUUID()
+	templatesUUID := gokeepasslib.NewUUID()
+	recycleBinUUID := gokeepasslib.NewUUID()
+	config, err := NewSecurityConfig(SecuritySettings{Cipher: CipherChaCha20, KDF: KDFArgon2})
+	if err != nil {
+		t.Fatalf("NewSecurityConfig() error = %v", err)
+	}
+	config.GroupUUIDs = map[string]gokeepasslib.UUID{"Ocean's Eleven\x00Crew": groupUUID}
+	config.TemplatesGroupUUID = templatesUUID
+	config.RecycleBinGroupUUID = recycleBinUUID
+	config.LegacyMultiRootTree = true
+
+	updated, err := ApplySecuritySettings(config, SecuritySettings{Cipher: CipherAES256, KDF: KDFAES})
+	if err != nil {
+		t.Fatalf("ApplySecuritySettings() error = %v", err)
+	}
+	if got := updated.GroupUUIDs["Ocean's Eleven\x00Crew"]; !got.Compare(groupUUID) {
+		t.Errorf("ApplySecuritySettings().GroupUUIDs changed")
+	}
+	if !updated.TemplatesGroupUUID.Compare(templatesUUID) {
+		t.Errorf("ApplySecuritySettings().TemplatesGroupUUID changed")
+	}
+	if !updated.RecycleBinGroupUUID.Compare(recycleBinUUID) {
+		t.Errorf("ApplySecuritySettings().RecycleBinGroupUUID changed")
+	}
+	if !updated.LegacyMultiRootTree {
+		t.Errorf("ApplySecuritySettings().LegacyMultiRootTree = false, want true")
+	}
+}

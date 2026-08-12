@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"git.julianfamily.org/keepassgo/internal/vault"
@@ -116,7 +117,7 @@ func TestOpenLoadsExistingKDBXFromDisk(t *testing.T) {
 	}
 }
 
-func TestOpenNormalizesLegacyVaultRootToKeepassAndReportsWarning(t *testing.T) {
+func TestOpenPreservesValidKeePassRootNameWithoutWarning(t *testing.T) {
 	t.Parallel()
 
 	key := vault.MasterKey{Password: "correct horse battery staple"}
@@ -137,7 +138,7 @@ func TestOpenNormalizesLegacyVaultRootToKeepassAndReportsWarning(t *testing.T) {
 		},
 	}
 
-	path := filepath.Join(t.TempDir(), "legacy-root.kdbx")
+	path := filepath.Join(t.TempDir(), "oceans-eleven.kdbx")
 	file, err := os.Create(path)
 	if err != nil {
 		t.Fatalf("Create(legacy path) error = %v", err)
@@ -160,10 +161,222 @@ func TestOpenNormalizesLegacyVaultRootToKeepassAndReportsWarning(t *testing.T) {
 		t.Fatalf("Current() error = %v", err)
 	}
 	if got := current.EntriesInPath([]string{"keepass", "Home Assistant"}); len(got) != 1 || got[0].ID != "entry-1" {
-		t.Fatalf("Current().EntriesInPath([keepass Home Assistant]) = %#v, want normalized legacy entry", got)
+		t.Fatalf("Current().EntriesInPath([keepass Home Assistant]) = %#v, want logical entry under the hidden app root", got)
 	}
-	if got := sess.ConsumeWarning(); got == "" {
-		t.Fatal("ConsumeWarning() = empty, want legacy root normalization warning")
+	if got := sess.ConsumeWarning(); got != "" {
+		t.Errorf("ConsumeWarning() = %q, want no warning for a valid KeePass root", got)
+	}
+	if err := sess.Save(); err != nil {
+		t.Fatalf("Save(valid KeePass-root vault) error = %v", err)
+	}
+	saved, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("ReadFile(saved valid KeePass-root vault) error = %v", err)
+	}
+	reopened, err := vault.LoadKDBXWithKey(bytes.NewReader(saved), key)
+	if err != nil {
+		t.Fatalf("LoadKDBXWithKey(saved valid KeePass-root vault) error = %v", err)
+	}
+	if reopened.RootGroupName != "Root" {
+		t.Errorf("LoadKDBXWithKey(saved valid KeePass-root vault).RootGroupName = %q, want %q", reopened.RootGroupName, "Root")
+	}
+}
+
+func TestOpenSavePreservesKeePassSpecialGroupNamesAndSubtrees(t *testing.T) {
+	t.Parallel()
+
+	key := vault.MasterKey{Password: "eleven-person-crew"}
+	path := filepath.Join(t.TempDir(), "custom-special-groups.kdbx")
+	original := customSpecialGroupVaultBytes(t, key.Password)
+	originalDB := decodeSessionKDBX(t, original, key.Password)
+	originalRoot := originalDB.Content.Root.Groups[0]
+	originalTemplates := sessionChildGroupByName(t, originalRoot, "Blueprint Library")
+	originalRecycleBin := sessionChildGroupByName(t, originalRoot, "Discarded Plans")
+	originalColdStorage := sessionChildGroupByName(t, originalRecycleBin, "Cold Storage")
+	originalUnusedRoutes := sessionChildGroupByName(t, originalRecycleBin, "Unused Routes")
+	if err := os.WriteFile(path, original, 0o600); err != nil {
+		t.Fatalf("WriteFile(custom special-group vault) error = %v", err)
+	}
+
+	var sess Manager
+	if err := sess.Open(path, key); err != nil {
+		t.Fatalf("Open(custom special-group vault) error = %v", err)
+	}
+	if got := sess.ConsumeWarning(); got != "" {
+		t.Errorf("ConsumeWarning() = %q, want no migration warning for valid KeePass tree", got)
+	}
+	current, err := sess.Current()
+	if err != nil {
+		t.Fatalf("Current() error = %v", err)
+	}
+	if got := len(current.Templates); got != 1 {
+		t.Errorf("len(Current().Templates) = %d, want 1", got)
+	}
+	if got := len(current.RecycleBin); got != 1 {
+		t.Errorf("len(Current().RecycleBin) = %d, want 1", got)
+	}
+	if err := sess.Save(); err != nil {
+		t.Fatalf("Save(custom special-group vault) error = %v", err)
+	}
+
+	saved, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("ReadFile(saved custom special-group vault) error = %v", err)
+	}
+	db := decodeSessionKDBX(t, saved, key.Password)
+	if got := len(db.Content.Root.Groups); got != 1 {
+		t.Fatalf("len(saved custom special-group vault.Root.Groups) = %d, want 1", got)
+	}
+	root := db.Content.Root.Groups[0]
+	if root.Name != "Ocean's Eleven" {
+		t.Errorf("saved root name = %q, want %q", root.Name, "Ocean's Eleven")
+	}
+	if !root.UUID.Compare(originalRoot.UUID) {
+		t.Errorf("saved root UUID changed across open/save")
+	}
+	if got := len(root.Groups); got != 3 {
+		t.Errorf("len(saved root.Groups) = %d, want 3 without reparented recycle-bin children", got)
+	}
+	templates := sessionChildGroupByName(t, root, "Blueprint Library")
+	recycleBin := sessionChildGroupByName(t, root, "Discarded Plans")
+	coldStorage := sessionChildGroupByName(t, recycleBin, "Cold Storage")
+	unusedRoutes := sessionChildGroupByName(t, recycleBin, "Unused Routes")
+	if !templates.UUID.Compare(originalTemplates.UUID) {
+		t.Errorf("saved template group UUID changed across open/save")
+	}
+	if !recycleBin.UUID.Compare(originalRecycleBin.UUID) {
+		t.Errorf("saved recycle-bin group UUID changed across open/save")
+	}
+	if !coldStorage.UUID.Compare(originalColdStorage.UUID) {
+		t.Errorf("saved Cold Storage group UUID changed across open/save")
+	}
+	if !unusedRoutes.UUID.Compare(originalUnusedRoutes.UUID) {
+		t.Errorf("saved empty Unused Routes group UUID changed across open/save")
+	}
+	if got, want := db.Content.Meta.EntryTemplatesGroup, sessionUUIDText(templates.UUID); got != want {
+		t.Errorf("saved template group UUID metadata = %q, want %q", got, want)
+	}
+	if !db.Content.Meta.RecycleBinUUID.Compare(recycleBin.UUID) {
+		t.Errorf("saved recycle-bin UUID metadata does not reference Discarded Plans")
+	}
+}
+
+func TestOpenAutomaticallyMigratesLegacyKeePassGOMultiRootVault(t *testing.T) {
+	t.Parallel()
+
+	key := vault.MasterKey{Password: "eleven-person-crew"}
+	path := filepath.Join(t.TempDir(), "legacy-keepassgo.kdbx")
+	if err := os.WriteFile(path, legacyKeePassGOVaultBytes(t, key.Password), 0o600); err != nil {
+		t.Fatalf("WriteFile(legacy KeePassGO vault) error = %v", err)
+	}
+
+	var sess Manager
+	if err := sess.Open(path, key); err != nil {
+		t.Fatalf("Open(legacy KeePassGO vault) error = %v", err)
+	}
+	if got := sess.ConsumeWarning(); !strings.Contains(got, "Automatically migrated") {
+		t.Errorf("ConsumeWarning() = %q, want automatic migration notice", got)
+	}
+	current, err := sess.Current()
+	if err != nil {
+		t.Fatalf("Current() error = %v", err)
+	}
+	if got := current.EntriesInPath([]string{"keepass", "Crew"}); len(got) != 1 || got[0].Title != "Danny Ocean" {
+		t.Errorf("Current().EntriesInPath([keepass Crew]) = %#v, want Danny Ocean", got)
+	}
+	if got := len(current.Templates); got != 1 {
+		t.Errorf("len(Current().Templates) = %d, want 1", got)
+	}
+	if got := len(current.RecycleBin); got != 1 {
+		t.Errorf("len(Current().RecycleBin) = %d, want 1", got)
+	}
+
+	migrated, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("ReadFile(migrated KeePassGO vault) error = %v", err)
+	}
+	db := decodeSessionKDBX(t, migrated, key.Password)
+	if got := len(db.Content.Root.Groups); got != 1 {
+		t.Fatalf("len(migrated KeePassGO vault.Root.Groups) = %d, want 1", got)
+	}
+	if got := db.Content.Root.Groups[0].Name; got != "keepass" {
+		t.Errorf("migrated KeePassGO root name = %q, want %q", got, "keepass")
+	}
+}
+
+func TestOpenRemoteAutomaticallyMigratesLegacyKeePassGOMultiRootVault(t *testing.T) {
+	t.Parallel()
+
+	key := vault.MasterKey{Password: "eleven-person-crew"}
+	stored := legacyKeePassGOVaultBytes(t, key.Password)
+	putCalls := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case http.MethodGet:
+			w.Header().Set("ETag", `"legacy-v1"`)
+			_, _ = w.Write(stored)
+		case http.MethodPut:
+			if got := r.Header.Get("If-Match"); got != `"legacy-v1"` {
+				t.Errorf("OpenRemote migration If-Match = %q, want %q", got, `"legacy-v1"`)
+			}
+			var err error
+			stored, err = io.ReadAll(r.Body)
+			if err != nil {
+				t.Errorf("ReadAll(OpenRemote migration body) error = %v", err)
+			}
+			putCalls++
+			w.Header().Set("ETag", `"migrated-v2"`)
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			t.Errorf("OpenRemote migration method = %s, want GET or PUT", r.Method)
+			w.WriteHeader(http.StatusMethodNotAllowed)
+		}
+	}))
+	defer server.Close()
+
+	var sess Manager
+	if err := sess.OpenRemote(webdav.Client{BaseURL: server.URL}, "vaults/oceans.kdbx", key); err != nil {
+		t.Fatalf("OpenRemote(legacy KeePassGO vault) error = %v", err)
+	}
+	if putCalls != 1 {
+		t.Errorf("OpenRemote legacy migration PUT calls = %d, want 1", putCalls)
+	}
+	if got := len(decodeSessionKDBX(t, stored, key.Password).Content.Root.Groups); got != 1 {
+		t.Errorf("len(migrated remote vault.Root.Groups) = %d, want 1", got)
+	}
+}
+
+func TestOpenRemoteKeepsLegacyVaultUsableWhenAutomaticMigrationConflicts(t *testing.T) {
+	t.Parallel()
+
+	key := vault.MasterKey{Password: "eleven-person-crew"}
+	legacy := legacyKeePassGOVaultBytes(t, key.Password)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case http.MethodGet:
+			w.Header().Set("ETag", `"legacy-v1"`)
+			_, _ = w.Write(legacy)
+		case http.MethodPut:
+			w.WriteHeader(http.StatusPreconditionFailed)
+		default:
+			w.WriteHeader(http.StatusMethodNotAllowed)
+		}
+	}))
+	defer server.Close()
+
+	var sess Manager
+	if err := sess.OpenRemote(webdav.Client{BaseURL: server.URL}, "vaults/oceans.kdbx", key); err != nil {
+		t.Fatalf("OpenRemote(legacy vault with migration conflict) error = %v, want usable vault", err)
+	}
+	if got := sess.ConsumeWarning(); !strings.Contains(got, "could not be saved") {
+		t.Errorf("ConsumeWarning() = %q, want deferred migration warning", got)
+	}
+	current, err := sess.Current()
+	if err != nil {
+		t.Fatalf("Current() after migration conflict error = %v", err)
+	}
+	if got := current.EntriesInPath([]string{"keepass", "Crew"}); len(got) != 1 || got[0].Title != "Danny Ocean" {
+		t.Errorf("Current().EntriesInPath([keepass Crew]) after migration conflict = %#v, want Danny Ocean", got)
 	}
 }
 
@@ -443,7 +656,7 @@ func TestSaveRemotePersistsEditsBackToWebDAV(t *testing.T) {
 		t.Fatalf("LoadKDBXWithKey(savedBytes) error = %v", err)
 	}
 
-	got := loaded.EntriesInPath([]string{"keepass", "Home Assistant"})
+	got := loaded.EntriesInPath([]string{"Root", "Home Assistant"})
 	if len(got) != 1 || got[0].Password != "token-2" {
 		t.Fatalf("loaded remote entries = %#v, want updated token-2 entry", got)
 	}
@@ -1301,4 +1514,126 @@ func writeKDBXTestFile(t *testing.T, path string, model vault.Model, key vault.M
 	if err := os.WriteFile(path, encoded.Bytes(), 0o600); err != nil {
 		t.Fatalf("WriteFile(%s) error = %v", path, err)
 	}
+}
+
+func legacyKeePassGOVaultBytes(t *testing.T, password string) []byte {
+	t.Helper()
+	entry := func(title string) gokeepasslib.Entry {
+		item := gokeepasslib.NewEntry()
+		item.Values = append(item.Values,
+			gokeepasslib.ValueData{Key: "Title", Value: gokeepasslib.V{Content: title}},
+			gokeepasslib.ValueData{Key: "Password", Value: gokeepasslib.V{Content: "bellagio-pass", Protected: w.NewBoolWrapper(true)}},
+		)
+		return item
+	}
+	group := func(name string, entries []gokeepasslib.Entry, children ...gokeepasslib.Group) gokeepasslib.Group {
+		item := gokeepasslib.NewGroup()
+		item.Name = name
+		item.Entries = entries
+		item.Groups = children
+		return item
+	}
+	db := &gokeepasslib.Database{
+		Header:      gokeepasslib.NewHeader(),
+		Credentials: gokeepasslib.NewPasswordCredentials(password),
+		Content: &gokeepasslib.DBContent{
+			Meta: gokeepasslib.NewMetaData(),
+			Root: &gokeepasslib.RootData{Groups: []gokeepasslib.Group{
+				group("keepass", nil, group("Crew", []gokeepasslib.Entry{entry("Danny Ocean")})),
+				group("Templates", []gokeepasslib.Entry{entry("Bellagio Blueprint")}),
+				group("Recycle Bin", []gokeepasslib.Entry{entry("Retired Escape Route")}),
+			}},
+		},
+	}
+	if err := db.LockProtectedEntries(); err != nil {
+		t.Fatalf("LockProtectedEntries(legacy KeePassGO vault) error = %v", err)
+	}
+	var encoded bytes.Buffer
+	if err := gokeepasslib.NewEncoder(&encoded).Encode(db); err != nil {
+		t.Fatalf("Encode(legacy KeePassGO vault) error = %v", err)
+	}
+	return encoded.Bytes()
+}
+
+func customSpecialGroupVaultBytes(t *testing.T, password string) []byte {
+	t.Helper()
+	entry := func(title string) gokeepasslib.Entry {
+		item := gokeepasslib.NewEntry()
+		item.Values = append(item.Values,
+			gokeepasslib.ValueData{Key: "Title", Value: gokeepasslib.V{Content: title}},
+			gokeepasslib.ValueData{Key: "Password", Value: gokeepasslib.V{Content: "bellagio-pass", Protected: w.NewBoolWrapper(true)}},
+		)
+		return item
+	}
+	group := func(name string, entries []gokeepasslib.Entry, children ...gokeepasslib.Group) gokeepasslib.Group {
+		item := gokeepasslib.NewGroup()
+		item.Name = name
+		item.Entries = entries
+		item.Groups = children
+		return item
+	}
+	templates := group("Blueprint Library", []gokeepasslib.Entry{entry("Bellagio Blueprint")})
+	recycleBin := group(
+		"Discarded Plans",
+		nil,
+		group("Cold Storage", []gokeepasslib.Entry{entry("Retired Escape Route")}),
+		group("Unused Routes", nil),
+	)
+	meta := gokeepasslib.NewMetaData()
+	meta.EntryTemplatesGroup = sessionUUIDText(templates.UUID)
+	meta.RecycleBinEnabled = w.NewBoolWrapper(true)
+	meta.RecycleBinUUID = recycleBin.UUID
+	db := &gokeepasslib.Database{
+		Header:      gokeepasslib.NewHeader(),
+		Credentials: gokeepasslib.NewPasswordCredentials(password),
+		Content: &gokeepasslib.DBContent{
+			Meta: meta,
+			Root: &gokeepasslib.RootData{Groups: []gokeepasslib.Group{
+				group(
+					"Ocean's Eleven",
+					nil,
+					group("Crew", []gokeepasslib.Entry{entry("Danny Ocean")}),
+					templates,
+					recycleBin,
+				),
+			}},
+		},
+	}
+	if err := db.LockProtectedEntries(); err != nil {
+		t.Fatalf("LockProtectedEntries(custom special-group vault) error = %v", err)
+	}
+	var encoded bytes.Buffer
+	if err := gokeepasslib.NewEncoder(&encoded).Encode(db); err != nil {
+		t.Fatalf("Encode(custom special-group vault) error = %v", err)
+	}
+	return encoded.Bytes()
+}
+
+func sessionChildGroupByName(t *testing.T, parent gokeepasslib.Group, name string) gokeepasslib.Group {
+	t.Helper()
+	for _, child := range parent.Groups {
+		if child.Name == name {
+			return child
+		}
+	}
+	t.Fatalf("group %q has no child named %q", parent.Name, name)
+	return gokeepasslib.Group{}
+}
+
+func sessionUUIDText(id gokeepasslib.UUID) string {
+	text, err := id.MarshalText()
+	if err != nil {
+		return ""
+	}
+	return string(text)
+}
+
+func decodeSessionKDBX(t *testing.T, encoded []byte, password string) *gokeepasslib.Database {
+	t.Helper()
+	db := gokeepasslib.NewDatabase()
+	db.Credentials = gokeepasslib.NewPasswordCredentials(password)
+	if err := gokeepasslib.NewDecoder(bytes.NewReader(encoded)).Decode(db); err != nil {
+		t.Fatalf("Decode(session test KDBX) error = %v", err)
+	}
+	return db
 }

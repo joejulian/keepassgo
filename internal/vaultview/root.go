@@ -2,14 +2,17 @@ package vaultview
 
 import "git.julianfamily.org/keepassgo/internal/vault"
 
-// HiddenRoot returns the single synthetic top-level vault group that should be
-// treated as an internal storage root rather than as a user-visible group.
+// HiddenRoot returns the single KDBX root group that should be treated as the
+// vault container rather than as a user-visible child group.
 func HiddenRoot(model vault.Model) string {
 	if hasGroup(model.Groups, []string{KeepassRoot}) {
 		return KeepassRoot
 	}
 	if usesTopLevelRoot(model, KeepassRoot) {
 		return KeepassRoot
+	}
+	if model.RootGroupName != "" {
+		return model.RootGroupName
 	}
 	return ""
 }

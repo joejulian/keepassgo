@@ -13,11 +13,17 @@ KeePassGO supports the following KDBX security workflows today:
 - choose the cipher family for new vault creation
 - choose the KDF family for new vault creation
 - change the cipher family and KDF family for an existing unlocked session before the next save
+- write the canonical KeePass tree shape with exactly one database root group
+- preserve an existing KeePass root group's name and UUID across open/save cycles
+- identify template and recycle-bin groups through KeePass metadata UUIDs instead of reserved names
+- automatically migrate legacy KeePassGO files that used sibling `keepass`, `Templates`, and `Recycle Bin` root groups
 
 What "preserve" means:
 
 - if a vault is opened through a managed session and then saved, KeePassGO reuses the opened vault's KDBX header configuration instead of replacing it with default header settings
 - this applies to local and WebDAV-backed vault sessions
+- local legacy-tree migration uses an atomic file replacement
+- WebDAV legacy-tree migration uses the fetched ETag; if migration cannot be saved, the vault still opens and reports that migration is deferred until a later save
 
 Current explicit limitations:
 

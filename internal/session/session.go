@@ -79,6 +79,10 @@ func (m *Manager) ConfigureSecurity(settings vault.SecuritySettings) error {
 }
 
 func (m *Manager) Create(model vault.Model, key vault.MasterKey) error {
+	storageRoot := vaultRootForModel(model)
+	if model.RootGroupName == "" {
+		model.RootGroupName = storageRoot
+	}
 	root := vaultview.KeepassRoot
 	model = normalizeUnderRoot(model, root)
 	var encoded bytes.Buffer
@@ -291,6 +295,15 @@ func (m *Manager) Replace(model vault.Model) {
 	if root == "" {
 		root = vaultview.KeepassRoot
 	}
+	if model.RootGroupName == "" {
+		model.RootGroupName = m.model.RootGroupName
+	}
+	if len(model.TemplatesPath) == 0 {
+		model.TemplatesPath = slices.Clone(m.model.TemplatesPath)
+	}
+	if len(model.RecycleBinPath) == 0 {
+		model.RecycleBinPath = slices.Clone(m.model.RecycleBinPath)
+	}
 	m.model = normalizeUnderRoot(model, root)
 	m.vaultRoot = root
 	m.locked = false
@@ -339,6 +352,19 @@ func PrepareLocalOpen(path string, key vault.MasterKey) (PreparedLocalOpen, erro
 	if err != nil {
 		return PreparedLocalOpen{}, fmt.Errorf("open %s: %w", path, err)
 	}
+	warning := normalizationWarning(config)
+	if config.LegacyMultiRootTree {
+		migrated, err := encodeModelWithConfig(model, key, config)
+		if err == nil {
+			err = replaceFileAtomically(path, migrated)
+		}
+		if err != nil {
+			warning = migrationDeferredWarning(err)
+		} else {
+			content = migrated
+			config.LegacyMultiRootTree = false
+		}
+	}
 	return PreparedLocalOpen{
 		Model:     normalizeUnderRoot(model, vaultview.KeepassRoot),
 		Config:    config,
@@ -346,7 +372,7 @@ func PrepareLocalOpen(path string, key vault.MasterKey) (PreparedLocalOpen, erro
 		Key:       key,
 		Encoded:   content,
 		VaultRoot: vaultview.KeepassRoot,
-		Warning:   normalizationWarning(model),
+		Warning:   warning,
 	}, nil
 }
 
@@ -359,6 +385,19 @@ func PrepareRemoteOpen(client webdav.Client, path string, key vault.MasterKey) (
 	if err != nil {
 		return PreparedRemoteOpen{}, fmt.Errorf("decode remote %s: %w", path, err)
 	}
+	warning := normalizationWarning(config)
+	if config.LegacyMultiRootTree {
+		migrated, err := encodeModelWithConfig(model, key, config)
+		if err == nil {
+			version, err = client.Save(path, bytes.NewReader(migrated), version)
+		}
+		if err != nil {
+			warning = migrationDeferredWarning(err)
+		} else {
+			content = migrated
+			config.LegacyMultiRootTree = false
+		}
+	}
 	return PreparedRemoteOpen{
 		Model:         normalizeUnderRoot(model, vaultview.KeepassRoot),
 		Config:        config,
@@ -368,7 +407,7 @@ func PrepareRemoteOpen(client webdav.Client, path string, key vault.MasterKey) (
 		Encoded:       content,
 		VaultRoot:     vaultview.KeepassRoot,
 		RemoteVersion: version,
-		Warning:       normalizationWarning(model),
+		Warning:       warning,
 	}, nil
 }
 
@@ -382,7 +421,7 @@ func PrepareUnlock(encoded []byte, key vault.MasterKey) (PreparedUnlock, error) 
 		Config:    config,
 		Key:       key,
 		VaultRoot: vaultview.KeepassRoot,
-		Warning:   normalizationWarning(model),
+		Warning:   normalizationWarning(config),
 	}, nil
 }
 
@@ -830,6 +869,8 @@ func cloneModel(model vault.Model) vault.Model {
 			out.Groups[i] = slices.Clone(model.Groups[i])
 		}
 	}
+	out.TemplatesPath = slices.Clone(model.TemplatesPath)
+	out.RecycleBinPath = slices.Clone(model.RecycleBinPath)
 	return out
 }
 
@@ -910,23 +951,8 @@ func normalizeUnderRoot(model vault.Model, root string) vault.Model {
 	}
 
 	out := cloneModel(model)
-	normalizePath := func(path []string) []string {
-		switch {
-		case len(path) == 0:
-			return []string{root}
-		case path[0] == "Root":
-			if len(path) == 1 {
-				return []string{root}
-			}
-			return append([]string{root}, path[1:]...)
-		case path[0] == root:
-			return path
-		case path[0] == "Templates":
-			return path
-		default:
-			return append([]string{root}, path...)
-		}
-	}
+	originalRoot := model.RootGroupName
+	normalizePath := func(path []string) []string { return normalizeStoragePath(path, originalRoot, root) }
 
 	for i := range out.Entries {
 		out.Entries[i].Path = normalizePath(out.Entries[i].Path)
@@ -949,38 +975,86 @@ func normalizeUnderRoot(model vault.Model, root string) vault.Model {
 	for i := range out.Groups {
 		out.Groups[i] = normalizePath(out.Groups[i])
 	}
+	if len(out.TemplatesPath) > 0 {
+		out.TemplatesPath = normalizePath(out.TemplatesPath)
+	}
+	if len(out.RecycleBinPath) > 0 {
+		out.RecycleBinPath = normalizePath(out.RecycleBinPath)
+	}
 	return out
 }
 
-func normalizationWarning(model vault.Model) string {
-	if len(model.Entries) == 0 && len(model.Groups) == 0 && len(model.RecycleBin) == 0 {
-		return ""
+func normalizeStoragePath(path []string, originalRoot, root string) []string {
+	switch {
+	case len(path) == 0:
+		return []string{root}
+	case originalRoot != "" && path[0] == originalRoot:
+		return replacePathRoot(path, root)
+	case path[0] == "Root":
+		return replacePathRoot(path, root)
+	case path[0] == root, path[0] == "Templates", path[0] == "Recycle Bin":
+		return path
+	default:
+		return append([]string{root}, path...)
 	}
-	if usesKeepassStorageRoot(model) {
-		return ""
-	}
-	return "Opened legacy vault root layout and normalized it under keepass."
 }
 
-func usesKeepassStorageRoot(model vault.Model) bool {
-	if len(model.Entries) != 0 || len(model.RecycleBin) != 0 {
-		for _, entry := range model.Entries {
-			if len(entry.Path) > 0 && entry.Path[0] == vaultview.KeepassRoot {
-				return true
-			}
-		}
-		for _, entry := range model.RecycleBin {
-			if len(entry.Path) > 0 && entry.Path[0] == vaultview.KeepassRoot {
-				return true
-			}
-		}
+func replacePathRoot(path []string, root string) []string {
+	if len(path) == 1 {
+		return []string{root}
 	}
-	for _, group := range model.Groups {
-		if len(group) > 0 && group[0] == vaultview.KeepassRoot {
-			return true
-		}
+	return append([]string{root}, path[1:]...)
+}
+
+func normalizationWarning(config *vault.KDBXConfig) string {
+	if config == nil || !config.LegacyMultiRootTree {
+		return ""
 	}
-	return false
+	return "Automatically migrated a legacy KeePassGO multi-root vault to a KeePass-compatible tree."
+}
+
+func migrationDeferredWarning(err error) string {
+	return fmt.Sprintf("Opened a legacy KeePassGO multi-root vault, but automatic KeePass-compatible migration could not be saved: %v. The vault remains open; save again to retry.", err)
+}
+
+func replaceFileAtomically(path string, content []byte) (returnErr error) {
+	dir := filepath.Dir(path)
+	temporary, err := os.CreateTemp(dir, ".keepassgo-tree-migration-*")
+	if err != nil {
+		return fmt.Errorf("create migration file: %w", err)
+	}
+	temporaryPath := temporary.Name()
+	defer func() {
+		if err := os.Remove(temporaryPath); err != nil && !errors.Is(err, os.ErrNotExist) && returnErr == nil {
+			returnErr = fmt.Errorf("remove migration file: %w", err)
+		}
+	}()
+	if err := temporary.Chmod(0o600); err != nil {
+		_ = temporary.Close()
+		return fmt.Errorf("secure migration file: %w", err)
+	}
+	if _, err := temporary.Write(content); err != nil {
+		_ = temporary.Close()
+		return fmt.Errorf("write migration file: %w", err)
+	}
+	if err := temporary.Sync(); err != nil {
+		_ = temporary.Close()
+		return fmt.Errorf("sync migration file: %w", err)
+	}
+	if err := temporary.Close(); err != nil {
+		return fmt.Errorf("close migration file: %w", err)
+	}
+	if err := os.Rename(temporaryPath, path); err != nil {
+		return fmt.Errorf("replace vault with migrated tree: %w", err)
+	}
+	return nil
+}
+
+func vaultRootForModel(model vault.Model) string {
+	if root := vaultview.HiddenRoot(model); root != "" {
+		return root
+	}
+	return vaultview.KeepassRoot
 }
 
 func loadLocalSource(path string, key vault.MasterKey) (vault.Model, *vault.KDBXConfig, error) {
