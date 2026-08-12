@@ -591,24 +591,12 @@ func LoadKDBXWithConfig(r io.Reader, key MasterKey) (Model, *KDBXConfig, error) 
 }
 
 func loadTreeContextForDatabase(db *gokeepasslib.Database) loadTreeContext {
-	tree := loadTreeContext{groupUUIDs: map[string]gokeepasslib.UUID{}}
 	groups := db.Content.Root.Groups
-	switch {
-	case len(groups) == 1:
-		tree.rootName = groups[0].Name
-	case len(groups) > 1:
-		tree.legacyMultiRoot = true
-		for _, group := range groups {
-			if group.Name == keepassRoot {
-				tree.rootName = keepassRoot
-				break
-			}
-		}
-		if tree.rootName == "" {
-			tree.rootName = groups[0].Name
-		}
-	default:
-		tree.rootName = keepassRoot
+	rootName, legacyMultiRoot := rootContextForGroups(groups)
+	tree := loadTreeContext{
+		rootName:        rootName,
+		groupUUIDs:      map[string]gokeepasslib.UUID{},
+		legacyMultiRoot: legacyMultiRoot,
 	}
 
 	if db.Content.Meta != nil {
@@ -638,6 +626,22 @@ func loadTreeContextForDatabase(db *gokeepasslib.Database) loadTreeContext {
 		}
 	}
 	return tree
+}
+
+func rootContextForGroups(groups []gokeepasslib.Group) (string, bool) {
+	switch {
+	case len(groups) == 1:
+		return groups[0].Name, false
+	case len(groups) > 1:
+		for _, group := range groups {
+			if group.Name == keepassRoot {
+				return keepassRoot, true
+			}
+		}
+		return groups[0].Name, true
+	default:
+		return keepassRoot, false
+	}
 }
 
 func parseUUID(value string) (gokeepasslib.UUID, bool) {
