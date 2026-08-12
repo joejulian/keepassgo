@@ -889,7 +889,6 @@ func (u *ui) groupControlsDisclosure(gtx layout.Context) layout.Dimensions {
 
 func (u *ui) entryEditorPanel(gtx layout.Context) layout.Dimensions {
 	return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
-		layout.Rigid(u.pendingSwitchEntryBanner),
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 			return sectionCard(gtx, u.theme, "BASICS", "Core entry identity and navigation fields.", func(gtx layout.Context) layout.Dimensions {
 				return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
@@ -1065,41 +1064,50 @@ func (u *ui) entryEditorPanel(gtx layout.Context) layout.Dimensions {
 	)
 }
 
-// pendingSwitchEntryBanner asks for confirmation before discarding unsaved
-// editor changes when the user clicks a different entry in the list while
-// mid-edit -- without this, entryRow's click handler would silently overwrite
-// every editor field with the newly selected entry's data.
+// pendingSwitchEntryBanner presents a fixed confirmation above the scrollable
+// editor so the decision remains visible on desktop, phone, and tablet layouts.
 func (u *ui) pendingSwitchEntryBanner(gtx layout.Context) layout.Dimensions {
-	if u.pendingSwitchEntryIndex < 0 || u.pendingSwitchEntryIndex >= len(u.visible) {
+	label := u.pendingEntryTransitionLabel()
+	if label == "" {
 		return layout.Dimensions{}
 	}
-	target := u.visible[u.pendingSwitchEntryIndex]
-	return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
-		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-			return compactCard(gtx, func(gtx layout.Context) layout.Dimensions {
-				return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+	return compactCard(gtx, func(gtx layout.Context) layout.Dimensions {
+		return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+				lbl := material.Label(u.theme, unit.Sp(12), label)
+				lbl.Color = mutedColor
+				return lbl.Layout(gtx)
+			}),
+			layout.Rigid(layout.Spacer{Height: unit.Dp(6)}.Layout),
+			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+				return layout.Flex{Spacing: layout.SpaceStart}.Layout(gtx,
 					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-						lbl := material.Label(u.theme, unit.Sp(12), fmt.Sprintf("Discard unsaved changes and switch to %q?", target.Title))
-						lbl.Color = mutedColor
-						return lbl.Layout(gtx)
+						return u.entryTransitionConfirmationButton(gtx, &u.cancelSwitchEntry, "Keep Editing", focusKeepEditingEntry, false)
 					}),
-					layout.Rigid(layout.Spacer{Height: unit.Dp(6)}.Layout),
+					layout.Rigid(layout.Spacer{Width: unit.Dp(6)}.Layout),
 					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-						return layout.Flex{Spacing: layout.SpaceStart}.Layout(gtx,
-							layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-								return tonedButton(gtx, u.theme, &u.confirmSwitchEntry, "Discard And Switch")
-							}),
-							layout.Rigid(layout.Spacer{Width: unit.Dp(6)}.Layout),
-							layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-								return tonedButton(gtx, u.theme, &u.cancelSwitchEntry, "Keep Editing")
-							}),
-						)
+						return u.entryTransitionConfirmationButton(gtx, &u.confirmSwitchEntry, "Discard Changes", focusDiscardEntryChanges, true)
 					}),
 				)
-			})
-		}),
-		layout.Rigid(layout.Spacer{Height: unit.Dp(8)}.Layout),
-	)
+			}),
+		)
+	})
+}
+
+func (u *ui) entryTransitionConfirmationButton(gtx layout.Context, click *widget.Clickable, label string, focus focusID, destructive bool) layout.Dimensions {
+	button := material.Button(u.theme, click, label)
+	button.Background, button.Color = buttonFocusColors(u.accessibilityPrefs, u.isFocused(focus))
+	if destructive {
+		button.Background = color.NRGBA{R: 246, G: 226, B: 224, A: 255}
+		button.Color = color.NRGBA{R: 128, G: 39, B: 34, A: 255}
+		if u.isFocused(focus) {
+			button.Background = color.NRGBA{R: 237, G: 207, B: 203, A: 255}
+		}
+	}
+	button.CornerRadius = unit.Dp(10)
+	button.TextSize = unit.Sp(14)
+	button.Inset = layout.Inset{Top: 7, Bottom: 7, Left: 10, Right: 10}
+	return button.Layout(gtx)
 }
 
 func labeledEditor(th *material.Theme, label string, editor *widget.Editor, sensitive bool) layout.Widget {

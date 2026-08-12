@@ -2,18 +2,36 @@ package appui
 
 import (
 	"image"
+	"slices"
 	"testing"
 
+	"gioui.org/io/key"
 	"gioui.org/layout"
 	"gioui.org/op"
+	"gioui.org/unit"
+	"git.julianfamily.org/keepassgo/internal/appstate"
 	"git.julianfamily.org/keepassgo/internal/vault"
 )
 
-func newTwoEntryEditorUI() *ui {
-	u := newUIWithModel("desktop", vault.Model{
+type entrySwitchLayoutCase struct {
+	name string
+	mode string
+	size image.Point
+}
+
+func entrySwitchLayoutCases() []entrySwitchLayoutCase {
+	return []entrySwitchLayoutCase{
+		{name: "desktop", mode: "desktop", size: image.Pt(1200, 800)},
+		{name: "phone", mode: "phone", size: image.Pt(360, 720)},
+		{name: "tablet", mode: "phone", size: image.Pt(900, 1200)},
+	}
+}
+
+func newTwoEntryEditorUI(mode string) *ui {
+	u := newUIWithModel(mode, vault.Model{
 		Entries: []vault.Entry{
-			{ID: "A", Title: "Alpha", Username: "alpha-user"},
-			{ID: "B", Title: "Bravo", Username: "bravo-user"},
+			{ID: "danny", Title: "Danny Ocean", Username: "danny"},
+			{ID: "rusty", Title: "Rusty Ryan", Username: "rusty"},
 		},
 	})
 	u.filter()
@@ -21,131 +39,323 @@ func newTwoEntryEditorUI() *ui {
 }
 
 func indexOfVisibleID(u *ui, id string) int {
-	for i, e := range u.visible {
-		if e.ID == id {
+	for i, item := range u.visible {
+		if item.ID == id {
 			return i
 		}
 	}
 	return -1
 }
 
-// Clicking a different entry's row while mid-edit used to call
-// loadSelectedEntryIntoEditor unconditionally, silently overwriting every
-// editor field -- including unsaved typed changes -- with no warning.
-func TestEntryRowAsksBeforeDiscardingUnsavedEditsOnSwitch(t *testing.T) {
-	t.Parallel()
-
-	u := newTwoEntryEditorUI()
-	u.state.SelectedEntryID = "A"
-	u.loadSelectedEntryIntoEditor()
-	u.editingEntry = true
-	u.entryTitle.SetText("Alpha EDITED")
-
-	idxB := indexOfVisibleID(u, "B")
-	if idxB < 0 {
-		t.Fatalf("entry B not found in u.visible: %+v", u.visible)
-	}
-
-	gtx := layout.Context{Ops: new(op.Ops), Constraints: layout.Constraints{Max: image.Pt(1200, 800)}}
-	u.entryClicks[idxB].Click()
-	u.entryRow(gtx, &u.entryClicks[idxB], idxB, u.visible[idxB])
-
-	if u.state.SelectedEntryID != "A" {
-		t.Errorf("SelectedEntryID = %q, want A (switch must wait for confirmation)", u.state.SelectedEntryID)
-	}
-	if got := u.entryTitle.Text(); got != "Alpha EDITED" {
-		t.Errorf("entryTitle.Text() = %q, want unsaved edit preserved (Alpha EDITED)", got)
-	}
-	if u.pendingSwitchEntryIndex != idxB {
-		t.Fatalf("pendingSwitchEntryIndex = %d, want %d (pending confirmation for B)", u.pendingSwitchEntryIndex, idxB)
-	}
-
-	// Confirming discards the edit and completes the switch.
-	u.confirmSwitchEntry.Click()
-	u.handleEntryEditorClicks(gtx)
-
-	if u.state.SelectedEntryID != "B" {
-		t.Errorf("after confirm: SelectedEntryID = %q, want B", u.state.SelectedEntryID)
-	}
-	if got := u.entryTitle.Text(); got != "Bravo" {
-		t.Errorf("after confirm: entryTitle.Text() = %q, want Bravo", got)
-	}
-	if !u.editingEntry {
-		t.Errorf("after confirm: editingEntry = false, want true (still editing, now B)")
-	}
-	if u.pendingSwitchEntryIndex != -1 {
-		t.Errorf("after confirm: pendingSwitchEntryIndex = %d, want -1", u.pendingSwitchEntryIndex)
+func entrySwitchContext(u *ui, size image.Point) layout.Context {
+	return layout.Context{
+		Ops:         new(op.Ops),
+		Constraints: layout.Constraints{Max: size},
+		Metric:      unit.Metric{PxPerDp: 1, PxPerSp: 1},
 	}
 }
 
-// "Keep Editing" must cancel the pending switch and leave the in-progress
-// edit completely untouched.
-func TestEntryRowKeepEditingCancelsPendingSwitch(t *testing.T) {
-	t.Parallel()
-
-	u := newTwoEntryEditorUI()
-	u.state.SelectedEntryID = "A"
+func beginDannyEdit(t *testing.T, u *ui) {
+	t.Helper()
+	u.state.SelectedEntryID = "danny"
 	u.loadSelectedEntryIntoEditor()
 	u.editingEntry = true
-	u.entryTitle.SetText("Alpha EDITED")
+	u.entryTitle.SetText("Danny Ocean's Revised Bellagio Plan")
+}
 
-	idxB := indexOfVisibleID(u, "B")
-	gtx := layout.Context{Ops: new(op.Ops), Constraints: layout.Constraints{Max: image.Pt(1200, 800)}}
-	u.entryClicks[idxB].Click()
-	u.entryRow(gtx, &u.entryClicks[idxB], idxB, u.visible[idxB])
+func TestEntryRowAsksBeforeDiscardingUnsavedEditsAcrossLayouts(t *testing.T) {
+	for _, tc := range entrySwitchLayoutCases() {
+		t.Run(tc.name, func(t *testing.T) {
+			u := newTwoEntryEditorUI(tc.mode)
+			gtx := entrySwitchContext(u, tc.size)
+			u.updateViewportLayoutMode(gtx)
+			beginDannyEdit(t, u)
 
-	if u.pendingSwitchEntryIndex != idxB {
-		t.Fatalf("pendingSwitchEntryIndex = %d, want %d", u.pendingSwitchEntryIndex, idxB)
-	}
+			idx := indexOfVisibleID(u, "rusty")
+			u.entryClicks[idx].Click()
+			u.entryRow(gtx, &u.entryClicks[idx], idx, u.visible[idx])
 
-	u.cancelSwitchEntry.Click()
-	u.handleEntryEditorClicks(gtx)
-
-	if u.pendingSwitchEntryIndex != -1 {
-		t.Errorf("pendingSwitchEntryIndex = %d, want -1 after Keep Editing", u.pendingSwitchEntryIndex)
-	}
-	if u.state.SelectedEntryID != "A" {
-		t.Errorf("SelectedEntryID = %q, want A (unchanged)", u.state.SelectedEntryID)
-	}
-	if got := u.entryTitle.Text(); got != "Alpha EDITED" {
-		t.Errorf("entryTitle.Text() = %q, want Alpha EDITED (unchanged)", got)
+			if got := u.state.SelectedEntryID; got != "danny" {
+				t.Errorf("SelectedEntryID after guarded switch = %q, want %q", got, "danny")
+			}
+			if got := u.entryTitle.Text(); got != "Danny Ocean's Revised Bellagio Plan" {
+				t.Errorf("entryTitle.Text() after guarded switch = %q, want draft preserved", got)
+			}
+			if got := u.pendingEntryTransition; got.kind != entryTransitionSelect || got.entryID != "rusty" {
+				t.Errorf("pendingEntryTransition = %+v, want select transition for rusty", got)
+			}
+			if got := u.keyboardFocus; got != focusKeepEditingEntry {
+				t.Errorf("keyboardFocus = %q, want %q", got, focusKeepEditingEntry)
+			}
+		})
 	}
 }
 
-// With no unsaved changes, switching entries while editing must stay
-// immediate -- the confirmation banner would be pure friction here.
-func TestEntryRowSwitchesImmediatelyWithNoUnsavedChanges(t *testing.T) {
-	t.Parallel()
-
-	u := newTwoEntryEditorUI()
-	u.state.SelectedEntryID = "A"
+func TestEntryRowSwitchesImmediatelyWhenNothingChanged(t *testing.T) {
+	u := newTwoEntryEditorUI("desktop")
+	u.state.SelectedEntryID = "danny"
 	u.loadSelectedEntryIntoEditor()
 	u.editingEntry = true
-	// No edits made -- editor still matches the loaded snapshot.
 
-	idxB := indexOfVisibleID(u, "B")
-	gtx := layout.Context{Ops: new(op.Ops), Constraints: layout.Constraints{Max: image.Pt(1200, 800)}}
-	u.entryClicks[idxB].Click()
-	u.entryRow(gtx, &u.entryClicks[idxB], idxB, u.visible[idxB])
+	idx := indexOfVisibleID(u, "rusty")
+	gtx := entrySwitchContext(u, image.Pt(1200, 800))
+	u.entryClicks[idx].Click()
+	u.entryRow(gtx, &u.entryClicks[idx], idx, u.visible[idx])
 
-	if u.state.SelectedEntryID != "B" {
-		t.Errorf("SelectedEntryID = %q, want B (immediate switch, nothing to lose)", u.state.SelectedEntryID)
+	if got := u.state.SelectedEntryID; got != "rusty" {
+		t.Errorf("SelectedEntryID = %q, want immediate switch to rusty", got)
 	}
-	if got := u.entryTitle.Text(); got != "Bravo" {
-		t.Errorf("entryTitle.Text() = %q, want Bravo", got)
+	if u.pendingEntryTransition.pending() {
+		t.Errorf("pendingEntryTransition = %+v, want none", u.pendingEntryTransition)
 	}
-	if u.pendingSwitchEntryIndex != -1 {
-		t.Errorf("pendingSwitchEntryIndex = %d, want -1 (no confirmation needed)", u.pendingSwitchEntryIndex)
+}
+
+func TestClickingCurrentRowAsksBeforeDiscardingDraft(t *testing.T) {
+	u := newTwoEntryEditorUI("desktop")
+	beginDannyEdit(t, u)
+
+	idx := indexOfVisibleID(u, "danny")
+	gtx := entrySwitchContext(u, image.Pt(1200, 800))
+	u.entryClicks[idx].Click()
+	u.entryRow(gtx, &u.entryClicks[idx], idx, u.visible[idx])
+
+	if got := u.pendingEntryTransition.kind; got != entryTransitionDeselect {
+		t.Fatalf("pendingEntryTransition.kind = %v, want %v", got, entryTransitionDeselect)
+	}
+	if got := u.entryTitle.Text(); got != "Danny Ocean's Revised Bellagio Plan" {
+		t.Errorf("entryTitle.Text() = %q, want draft preserved", got)
+	}
+	u.confirmPendingEntryTransition()
+	if got := u.state.SelectedEntryID; got != "" {
+		t.Errorf("SelectedEntryID after confirmed deselect = %q, want empty", got)
+	}
+	if u.editingEntry {
+		t.Error("editingEntry = true after confirmed deselect, want false")
+	}
+}
+
+func TestPendingEntrySwitchUsesStableIDAndCancelsIfFilteredOut(t *testing.T) {
+	u := newTwoEntryEditorUI("desktop")
+	beginDannyEdit(t, u)
+	u.requestEntryTransition(entryTransition{kind: entryTransitionSelect, entryID: "rusty"})
+
+	u.search.SetText("Danny")
+	u.filter()
+	if u.pendingEntryTransition.pending() {
+		t.Errorf("pendingEntryTransition after target was filtered out = %+v, want cleared", u.pendingEntryTransition)
+	}
+	u.confirmPendingEntryTransition()
+
+	if got := u.state.SelectedEntryID; got != "danny" {
+		t.Errorf("SelectedEntryID after target was filtered out = %q, want %q", got, "danny")
+	}
+	if got := u.entryTitle.Text(); got != "Danny Ocean's Revised Bellagio Plan" {
+		t.Errorf("entryTitle.Text() after target was filtered out = %q, want draft preserved", got)
+	}
+	if u.pendingEntryTransition.pending() {
+		t.Errorf("pendingEntryTransition = %+v, want cleared", u.pendingEntryTransition)
+	}
+}
+
+func TestKeyboardReturningToSelectedRowPreservesDraft(t *testing.T) {
+	u := newTwoEntryEditorUI("desktop")
+	beginDannyEdit(t, u)
+	u.keyboardFocus = detailFocusID(detailFieldTitle)
+
+	if !u.handleDetailKey(key.NameLeftArrow) {
+		t.Fatal("handleDetailKey(LeftArrow) = false, want true")
+	}
+
+	if got := u.state.SelectedEntryID; got != "danny" {
+		t.Errorf("SelectedEntryID = %q, want %q", got, "danny")
+	}
+	if got := u.entryTitle.Text(); got != "Danny Ocean's Revised Bellagio Plan" {
+		t.Errorf("entryTitle.Text() = %q, want draft preserved", got)
+	}
+	if u.pendingEntryTransition.pending() {
+		t.Errorf("pendingEntryTransition = %+v, want no transition for current row", u.pendingEntryTransition)
+	}
+}
+
+func TestKeyboardSelectingAnotherRowAsksBeforeDiscardingDraft(t *testing.T) {
+	u := newTwoEntryEditorUI("desktop")
+	beginDannyEdit(t, u)
+	u.keyboardFocus = listFocusID(indexOfVisibleID(u, "danny"))
+
+	if !u.handleListKey(key.NameDownArrow) {
+		t.Fatal("handleListKey(DownArrow) = false, want true")
+	}
+
+	if got := u.pendingEntryTransition; got.kind != entryTransitionSelect || got.entryID != "rusty" {
+		t.Errorf("pendingEntryTransition = %+v, want select transition for rusty", got)
+	}
+	if got := u.entryTitle.Text(); got != "Danny Ocean's Revised Bellagio Plan" {
+		t.Errorf("entryTitle.Text() = %q, want draft preserved", got)
+	}
+}
+
+func TestAddEntryAndCurrentRowDeselectUseTheSameGuard(t *testing.T) {
+	tests := []struct {
+		name       string
+		transition entryTransition
+		wantKind   entryTransitionKind
+	}{
+		{name: "add entry", transition: entryTransition{kind: entryTransitionNew}, wantKind: entryTransitionNew},
+		{name: "deselect current row", transition: entryTransition{kind: entryTransitionDeselect}, wantKind: entryTransitionDeselect},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			u := newTwoEntryEditorUI("desktop")
+			beginDannyEdit(t, u)
+
+			u.requestEntryTransition(tc.transition)
+
+			if got := u.pendingEntryTransition.kind; got != tc.wantKind {
+				t.Errorf("pendingEntryTransition.kind = %v, want %v", got, tc.wantKind)
+			}
+			if got := u.entryTitle.Text(); got != "Danny Ocean's Revised Bellagio Plan" {
+				t.Errorf("entryTitle.Text() = %q, want draft preserved", got)
+			}
+		})
+	}
+}
+
+func TestSectionAndPathNavigationUseTheSameGuard(t *testing.T) {
+	tests := []struct {
+		name        string
+		navigate    func(*ui)
+		wantKind    entryTransitionKind
+		wantPath    []string
+		wantSection appstate.Section
+	}{
+		{
+			name:        "open templates",
+			navigate:    func(u *ui) { u.showTemplatesSection() },
+			wantKind:    entryTransitionSection,
+			wantSection: appstate.SectionTemplates,
+		},
+		{
+			name:     "open Bellagio group",
+			navigate: func(u *ui) { u.setCurrentPath([]string{"Root", "Bellagio"}) },
+			wantKind: entryTransitionPath,
+			wantPath: []string{"Root", "Bellagio"},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			u := newTwoEntryEditorUI("desktop")
+			beginDannyEdit(t, u)
+
+			tc.navigate(u)
+
+			got := u.pendingEntryTransition
+			if got.kind != tc.wantKind || got.section != tc.wantSection || !slices.Equal(got.path, tc.wantPath) {
+				t.Errorf("pendingEntryTransition = %+v, want kind=%v section=%q path=%v", got, tc.wantKind, tc.wantSection, tc.wantPath)
+			}
+			if title := u.entryTitle.Text(); title != "Danny Ocean's Revised Bellagio Plan" {
+				t.Errorf("entryTitle.Text() = %q, want draft preserved", title)
+			}
+		})
+	}
+}
+
+func TestPendingEntryTransitionKeyboardDefaultsToKeepEditing(t *testing.T) {
+	u := newTwoEntryEditorUI("desktop")
+	beginDannyEdit(t, u)
+	u.requestEntryTransition(entryTransition{kind: entryTransitionSelect, entryID: "rusty"})
+
+	if !u.handleKeyPress(key.NameReturn, 0) {
+		t.Fatal("handleKeyPress(Return) = false, want true for pending confirmation")
+	}
+
+	if u.pendingEntryTransition.pending() {
+		t.Errorf("pendingEntryTransition = %+v, want cancelled by safe default", u.pendingEntryTransition)
+	}
+	if got := u.state.SelectedEntryID; got != "danny" {
+		t.Errorf("SelectedEntryID = %q, want %q", got, "danny")
+	}
+	if got := u.entryTitle.Text(); got != "Danny Ocean's Revised Bellagio Plan" {
+		t.Errorf("entryTitle.Text() = %q, want draft preserved", got)
+	}
+}
+
+func TestPendingEntryTransitionKeyboardCanConfirmDiscard(t *testing.T) {
+	u := newTwoEntryEditorUI("desktop")
+	beginDannyEdit(t, u)
+	u.requestEntryTransition(entryTransition{kind: entryTransitionSelect, entryID: "rusty"})
+
+	if !u.handleKeyPress(key.NameTab, 0) {
+		t.Fatal("handleKeyPress(Tab) = false, want true")
+	}
+	if got := u.keyboardFocus; got != focusDiscardEntryChanges {
+		t.Fatalf("keyboardFocus after Tab = %q, want %q", got, focusDiscardEntryChanges)
+	}
+	if !u.handleKeyPress(key.NameReturn, 0) {
+		t.Fatal("handleKeyPress(Return) = false, want true")
+	}
+
+	if got := u.state.SelectedEntryID; got != "rusty" {
+		t.Errorf("SelectedEntryID after confirmed discard = %q, want %q", got, "rusty")
+	}
+	if got := u.entryTitle.Text(); got != "Rusty Ryan" {
+		t.Errorf("entryTitle.Text() after confirmed discard = %q, want %q", got, "Rusty Ryan")
+	}
+}
+
+func TestPendingEntryTransitionEscapeKeepsEditing(t *testing.T) {
+	u := newTwoEntryEditorUI("phone")
+	beginDannyEdit(t, u)
+	u.requestEntryTransition(entryTransition{kind: entryTransitionSelect, entryID: "rusty"})
+
+	if !u.handleKeyPress(key.NameEscape, 0) {
+		t.Fatal("handleKeyPress(Escape) = false, want true")
+	}
+
+	if u.pendingEntryTransition.pending() {
+		t.Errorf("pendingEntryTransition = %+v, want cancelled", u.pendingEntryTransition)
+	}
+	if got := u.entryTitle.Text(); got != "Danny Ocean's Revised Bellagio Plan" {
+		t.Errorf("entryTitle.Text() = %q, want draft preserved", got)
+	}
+}
+
+func TestLockImmediatelyDiscardsDraftAndPendingTransition(t *testing.T) {
+	u := newTwoEntryEditorUI("desktop")
+	beginDannyEdit(t, u)
+	u.requestEntryTransition(entryTransition{kind: entryTransitionSelect, entryID: "rusty"})
+
+	if err := u.lockAction(); err != nil {
+		t.Fatalf("lockAction() error = %v", err)
+	}
+
+	if !u.isVaultLocked() {
+		t.Error("isVaultLocked() = false, want true")
+	}
+	if u.editingEntry {
+		t.Error("editingEntry = true after lock, want false")
+	}
+	if u.pendingEntryTransition.pending() {
+		t.Errorf("pendingEntryTransition after lock = %+v, want cleared", u.pendingEntryTransition)
+	}
+}
+
+func TestPendingEntryTransitionLabelIncludesPathContext(t *testing.T) {
+	u := newTwoEntryEditorUI("desktop")
+	u.visible[indexOfVisibleID(u, "rusty")].Path = []string{"Bellagio", "Crew"}
+	u.pendingEntryTransition = entryTransition{kind: entryTransitionSelect, entryID: "rusty"}
+
+	got := u.pendingEntryTransitionLabel()
+	want := `Discard unsaved changes and switch to "Rusty Ryan" in "Bellagio / Crew"?`
+	if got != want {
+		t.Errorf("pendingEntryTransitionLabel() = %q, want %q", got, want)
 	}
 }
 
 func TestHasUnsavedEntryChangesFalseWhenNotEditing(t *testing.T) {
-	t.Parallel()
-
-	u := newTwoEntryEditorUI()
-	u.state.SelectedEntryID = "A"
+	u := newTwoEntryEditorUI("desktop")
+	u.state.SelectedEntryID = "danny"
 	u.loadSelectedEntryIntoEditor()
-	u.entryTitle.SetText("Alpha EDITED")
+	u.entryTitle.SetText("Danny Ocean's Revised Bellagio Plan")
 
 	if u.hasUnsavedEntryChanges() {
 		t.Error("hasUnsavedEntryChanges() = true while editingEntry is false, want false")

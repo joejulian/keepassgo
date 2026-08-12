@@ -5,11 +5,54 @@ import (
 	"testing"
 
 	"gioui.org/io/input"
+	"gioui.org/io/key"
 	"gioui.org/layout"
 	"gioui.org/op"
 	"gioui.org/unit"
 	"git.julianfamily.org/keepassgo/internal/vault"
 )
+
+func TestFullFrameCommitsQueuedIMEEditBeforeAddEntryGuard(t *testing.T) {
+	var router input.Router
+	u := newUIWithModel("phone", vault.Model{
+		Entries: []vault.Entry{{ID: "danny", Title: "Danny Ocean"}},
+	})
+	u.invalidate = func() {}
+	u.state.SelectedEntryID = "danny"
+	u.loadSelectedEntryIntoEditor()
+	u.editingEntry = true
+
+	gtx := layout.Context{
+		Ops:         new(op.Ops),
+		Constraints: layout.Constraints{Max: image.Pt(360, 720)},
+		Metric:      unit.Metric{PxPerDp: 1, PxPerSp: 1},
+		Source:      router.Source(),
+	}
+	frame := func() {
+		gtx.Reset()
+		u.layout(gtx)
+		router.Frame(gtx.Ops)
+	}
+
+	gtx.Execute(key.FocusCmd{Tag: &u.entryTitle})
+	frame()
+	router.Queue(key.EditEvent{
+		Range: key.Range{Start: 0, End: len([]rune("Danny Ocean"))},
+		Text:  "Danny Ocean Revised Plan",
+	})
+	u.addEntry.Click()
+	frame()
+
+	if got := u.entryTitle.Text(); got != "Danny Ocean Revised Plan" {
+		t.Errorf("entryTitle.Text() after queued IME edit = %q, want %q", got, "Danny Ocean Revised Plan")
+	}
+	if got := u.pendingEntryTransition.kind; got != entryTransitionNew {
+		t.Errorf("pendingEntryTransition.kind = %v, want %v", got, entryTransitionNew)
+	}
+	if got := u.state.SelectedEntryID; got != "danny" {
+		t.Errorf("SelectedEntryID = %q, want draft owner %q", got, "danny")
+	}
+}
 
 // TestFullFrameEditSaveThenClickDifferentEntryRow drives the REAL top-level
 // u.layout(gtx) through a real input.Router across multiple frames -- not
@@ -21,8 +64,8 @@ func TestFullFrameEditSaveThenClickDifferentEntryRow(t *testing.T) {
 	var r input.Router
 	u := newUIWithModel("desktop", vault.Model{
 		Entries: []vault.Entry{
-			{ID: "A", Title: "Alpha"},
-			{ID: "B", Title: "Bravo"},
+			{ID: "danny", Title: "Danny Ocean"},
+			{ID: "rusty", Title: "Rusty Ryan"},
 		},
 	})
 	u.invalidate = func() {}
@@ -41,12 +84,12 @@ func TestFullFrameEditSaveThenClickDifferentEntryRow(t *testing.T) {
 
 	frame()
 
-	u.state.SelectedEntryID = "A"
+	u.state.SelectedEntryID = "danny"
 	u.editingEntry = true
 	u.loadSelectedEntryIntoEditor()
 	frame()
 
-	u.entryTitle.SetText("Alpha SAVED")
+	u.entryTitle.SetText("Danny Ocean Saved Plan")
 	frame()
 
 	u.saveEntry.Click()
@@ -56,24 +99,24 @@ func TestFullFrameEditSaveThenClickDifferentEntryRow(t *testing.T) {
 		t.Fatalf("editingEntry = true after clicking Save (pointer-equivalent) through the real layout pipeline, want false (err=%q)", u.state.ErrorMessage)
 	}
 
-	idxB := -1
+	idxRusty := -1
 	for i, e := range u.visible {
-		if e.ID == "B" {
-			idxB = i
+		if e.ID == "rusty" {
+			idxRusty = i
 		}
 	}
-	if idxB == -1 {
-		t.Fatalf("entry B not found in u.visible: %+v", u.visible)
+	if idxRusty == -1 {
+		t.Fatalf("Rusty Ryan not found in u.visible: %+v", u.visible)
 	}
 
-	u.entryClicks[idxB].Click()
+	u.entryClicks[idxRusty].Click()
 	frame()
-	t.Logf("after clicking B row: SelectedEntryID=%q entryTitle=%q", u.state.SelectedEntryID, u.entryTitle.Text())
-	if u.state.SelectedEntryID != "B" {
-		t.Fatalf("SelectedEntryID = %q after clicking B's row through the real layout pipeline, want B", u.state.SelectedEntryID)
+	t.Logf("after clicking Rusty Ryan row: SelectedEntryID=%q entryTitle=%q", u.state.SelectedEntryID, u.entryTitle.Text())
+	if u.state.SelectedEntryID != "rusty" {
+		t.Fatalf("SelectedEntryID = %q after clicking Rusty Ryan's row through the real layout pipeline, want rusty", u.state.SelectedEntryID)
 	}
-	if got := u.entryTitle.Text(); got != "Bravo" {
-		t.Fatalf("entryTitle.Text() = %q after clicking B's row, want Bravo", got)
+	if got := u.entryTitle.Text(); got != "Rusty Ryan" {
+		t.Fatalf("entryTitle.Text() = %q after clicking Rusty Ryan's row, want Rusty Ryan", got)
 	}
 
 	u.editEntry.Click()
@@ -82,11 +125,11 @@ func TestFullFrameEditSaveThenClickDifferentEntryRow(t *testing.T) {
 	if !u.editingEntry {
 		t.Fatalf("editingEntry = false after clicking Edit on B through the real layout pipeline, want true")
 	}
-	if u.entryID.Text() != "B" {
-		t.Fatalf("entryID.Text() = %q after clicking Edit on B, want B", u.entryID.Text())
+	if u.entryID.Text() != "rusty" {
+		t.Fatalf("entryID.Text() = %q after clicking Edit on Rusty Ryan, want rusty", u.entryID.Text())
 	}
 
-	u.entryTitle.SetText("Bravo EDITED")
+	u.entryTitle.SetText("Rusty Ryan Revised Plan")
 	frame()
 	u.saveEntry.Click()
 	frame()
@@ -99,21 +142,21 @@ func TestFullFrameEditSaveThenClickDifferentEntryRow(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Session.Current() error = %v", err)
 	}
-	var gotA, gotB string
+	var gotDanny, gotRusty string
 	for _, e := range model.Entries {
-		if e.ID == "A" {
-			gotA = e.Title
+		if e.ID == "danny" {
+			gotDanny = e.Title
 		}
-		if e.ID == "B" {
-			gotB = e.Title
+		if e.ID == "rusty" {
+			gotRusty = e.Title
 		}
 	}
-	t.Logf("final vault state: A.Title=%q B.Title=%q", gotA, gotB)
-	if gotA != "Alpha SAVED" {
-		t.Errorf("A.Title = %q, want Alpha SAVED", gotA)
+	t.Logf("final vault state: Danny.Title=%q Rusty.Title=%q", gotDanny, gotRusty)
+	if gotDanny != "Danny Ocean Saved Plan" {
+		t.Errorf("Danny.Title = %q, want Danny Ocean Saved Plan", gotDanny)
 	}
-	if gotB != "Bravo EDITED" {
-		t.Errorf("B.Title = %q, want Bravo EDITED", gotB)
+	if gotRusty != "Rusty Ryan Revised Plan" {
+		t.Errorf("Rusty.Title = %q, want Rusty Ryan Revised Plan", gotRusty)
 	}
 }
 
@@ -146,7 +189,7 @@ func TestFullFrameFirstEntryCanBeDeselectedAndAddEntryStaysBlank(t *testing.T) {
 	// Create the very first entry, exactly like a fresh vault in the real app.
 	u.addEntry.Click()
 	frame()
-	u.entryTitle.SetText("Alpha")
+	u.entryTitle.SetText("Danny Ocean")
 	frame()
 	u.saveEntry.Click()
 	frame()
@@ -156,26 +199,26 @@ func TestFullFrameFirstEntryCanBeDeselectedAndAddEntryStaysBlank(t *testing.T) {
 		t.Fatal("SelectedEntryID is empty after saving the first-ever entry, want a real generated ID")
 	}
 
-	idxAlpha := -1
+	idxDanny := -1
 	for i, e := range u.visible {
 		if e.ID == firstID {
-			idxAlpha = i
+			idxDanny = i
 		}
 	}
-	if idxAlpha == -1 {
-		t.Fatalf("Alpha not found in u.visible: %+v", u.visible)
+	if idxDanny == -1 {
+		t.Fatalf("Danny Ocean not found in u.visible: %+v", u.visible)
 	}
 
 	// Re-clicking the selected row deselects it -- must land on no selection,
-	// not snap back to Alpha.
-	u.entryClicks[idxAlpha].Click()
+	// not snap back to Danny Ocean.
+	u.entryClicks[idxDanny].Click()
 	frame()
 	if u.state.SelectedEntryID != "" {
-		t.Fatalf("SelectedEntryID = %q after deselecting Alpha, want empty (no selection)", u.state.SelectedEntryID)
+		t.Fatalf("SelectedEntryID = %q after deselecting Danny Ocean, want empty (no selection)", u.state.SelectedEntryID)
 	}
 
 	// "Add Entry" from a no-selection state must show a blank form, not
-	// silently reload Alpha's data.
+	// silently reload Danny Ocean's data.
 	u.addEntry.Click()
 	frame()
 	if u.state.SelectedEntryID != "" {
@@ -185,6 +228,6 @@ func TestFullFrameFirstEntryCanBeDeselectedAndAddEntryStaysBlank(t *testing.T) {
 		t.Fatal("editingEntry = false after Add Entry, want true")
 	}
 	if got := u.entryTitle.Text(); got != "" {
-		t.Fatalf("entryTitle.Text() = %q after Add Entry, want empty (blank new-entry form, not Alpha's leftover title)", got)
+		t.Fatalf("entryTitle.Text() = %q after Add Entry, want empty (blank new-entry form, not Danny Ocean's leftover title)", got)
 	}
 }

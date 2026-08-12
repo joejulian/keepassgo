@@ -19,7 +19,9 @@ type focusID string
 type detailField = editormodel.Field
 
 const (
-	focusSearch focusID = "search"
+	focusSearch              focusID = "search"
+	focusKeepEditingEntry    focusID = "entry-confirmation:keep-editing"
+	focusDiscardEntryChanges focusID = "entry-confirmation:discard"
 
 	detailFieldID              = editormodel.FieldID
 	detailFieldTitle           = editormodel.FieldTitle
@@ -85,8 +87,8 @@ func (u *ui) processShortcuts(gtx layout.Context) {
 			continue
 		}
 
-		u.handleKeyPress(ke.Name, ke.Modifiers)
-		if ke.Name == key.NameBack || ke.Name == key.NameEscape {
+		handled := u.handleKeyPress(ke.Name, ke.Modifiers)
+		if !handled && (ke.Name == key.NameBack || ke.Name == key.NameEscape) {
 			_ = u.handlePhoneBack()
 		}
 	}
@@ -102,10 +104,7 @@ func (u *ui) performShortcut(name string) error {
 	case shortcutLock:
 		return u.lockAction()
 	case shortcutNewEntry:
-		u.state.BeginNewEntry()
-		u.loadSelectedEntryIntoEditor()
-		u.entryPath.SetText(strings.Join(u.state.CurrentPath, " / "))
-		u.setKeyboardFocus(detailFocusID(detailFieldTitle))
+		u.requestEntryTransition(entryTransition{kind: entryTransitionNew})
 		return nil
 	case shortcutCopyUser:
 		return u.copySelectedFieldAction(clipboard.TargetUsername)
@@ -119,6 +118,20 @@ func (u *ui) performShortcut(name string) error {
 }
 
 func (u *ui) handleKeyPress(name key.Name, modifiers key.Modifiers) bool {
+	if u.pendingEntryTransition.pending() {
+		switch name {
+		case key.NameBack, key.NameEscape:
+			u.cancelPendingEntryTransition()
+			return true
+		case key.NameReturn:
+			if u.keyboardFocus == focusDiscardEntryChanges {
+				u.confirmPendingEntryTransition()
+			} else {
+				u.cancelPendingEntryTransition()
+			}
+			return true
+		}
+	}
 	if u.handleShortcutKey(name, modifiers) {
 		return true
 	}
@@ -176,6 +189,9 @@ func (u *ui) moveKeyboardFocus(delta int) {
 }
 
 func (u *ui) focusOrder() []focusID {
+	if u.pendingEntryTransition.pending() {
+		return []focusID{focusKeepEditingEntry, focusDiscardEntryChanges}
+	}
 	if u.isVaultLocked() {
 		return []focusID{detailFocusID(detailFieldPassword)}
 	}
@@ -395,8 +411,9 @@ func (u *ui) activateBreadcrumb(index int) {
 		crumbs := u.breadcrumbLabels()
 		path = append([]string{}, crumbs[1:index+1]...)
 	}
-	u.state.NavigateToPath(path)
-	u.filter()
+	if !u.setCurrentPath(path) {
+		return
+	}
 	if index >= len(u.breadcrumbLabels()) {
 		index = len(u.breadcrumbLabels()) - 1
 	}
@@ -430,8 +447,11 @@ func (u *ui) focusListIndex(index int) {
 	}
 
 	u.keyboardFocus = listFocusID(index)
-	u.state.SelectedEntryID = u.visible[index].ID
-	u.loadSelectedEntryIntoEditor()
+	targetID := u.visible[index].ID
+	if targetID == u.state.SelectedEntryID {
+		return
+	}
+	u.requestEntryTransition(entryTransition{kind: entryTransitionSelect, entryID: targetID})
 }
 
 func (u *ui) focusedListIndexOrZero() int {

@@ -28,6 +28,7 @@ var pendingSharedLookupURLPattern = regexp.MustCompile(`https?://[^\s<>"']+`)
 // refresh the visible entry list.
 func (u *ui) finishOpeningVault() error {
 	u.editingEntry = false
+	u.clearPendingEntryTransition()
 	if err := u.state.RepairEmptyEntryIDs(); err != nil {
 		return err
 	}
@@ -346,8 +347,10 @@ func (u *ui) lockAction() error {
 	u.requestMasterPassFocus = true
 	u.adoptStateCurrentPath()
 	u.resetPasswordPeek()
+	// Lock is never blocked by an unsaved draft. Security takes precedence;
+	// locking explicitly discards editor-only changes and pending navigation.
 	u.editingEntry = false
-	u.pendingSwitchEntryIndex = -1
+	u.clearPendingEntryTransition()
 	u.filter()
 	return nil
 }

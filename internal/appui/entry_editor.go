@@ -251,7 +251,7 @@ func (u *ui) saveEntryAction() error {
 		return err
 	}
 	u.editingEntry = false
-	u.pendingSwitchEntryIndex = -1
+	u.clearPendingEntryTransition()
 	u.clearGeneratedPasswordDraft()
 	u.filter()
 	return nil

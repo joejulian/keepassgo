@@ -484,7 +484,7 @@ type ui struct {
 	pendingSharedLookupQuery             string
 	editingEntry                         bool
 	entryEditorSnapshot                  vault.Entry
-	pendingSwitchEntryIndex              int
+	pendingEntryTransition               entryTransition
 	confirmSwitchEntry                   widget.Clickable
 	cancelSwitchEntry                    widget.Clickable
 	syncDefaultSourceMode                syncSourceMode
@@ -659,7 +659,6 @@ func newUIWithState(mode string, sess appstate.CurrentSession, paths statePaths)
 		state:                         appstate.State{},
 		selectedHistoryIndex:          -1,
 		selectedAuditIndex:            -1,
-		pendingSwitchEntryIndex:       -1,
 		lifecycleMode:                 "local",
 		defaultSaveAsPath:             paths.DefaultSaveAsPath,
 		recentVaultsPath:              paths.RecentVaultsPath,
@@ -740,10 +739,18 @@ func (u *ui) filter() {
 	visible, err := u.state.VisibleEntries()
 	if err != nil {
 		u.visible = nil
+		if u.pendingEntryTransition.kind == entryTransitionSelect {
+			u.cancelPendingEntryTransition()
+		}
 		return
 	}
 	u.visible = visible
 	u.ensureEntryClicks()
+	if u.pendingEntryTransition.kind == entryTransitionSelect {
+		if _, ok := u.visibleEntryByID(u.pendingEntryTransition.entryID); !ok {
+			u.cancelPendingEntryTransition()
+		}
+	}
 }
 
 func (u *ui) ensureEntryClicks() {
@@ -874,52 +881,48 @@ func (u *ui) selectedAttachmentNames() []string {
 }
 
 func (u *ui) showEntriesSection() {
-	u.resetPasswordPeek()
-	u.state.ShowSection(appstate.SectionEntries)
-	u.mainMenuOpen = false
-	u.restoreEntriesSectionState()
-	u.filter()
+	u.requestEntryTransition(entryTransition{kind: entryTransitionSection, section: appstate.SectionEntries})
 }
 
 func (u *ui) showTemplatesSection() {
-	u.resetPasswordPeek()
-	u.rememberEntriesSectionState()
-	u.state.ShowSection(appstate.SectionTemplates)
-	u.mainMenuOpen = false
-	u.filter()
+	u.requestEntryTransition(entryTransition{kind: entryTransitionSection, section: appstate.SectionTemplates})
 }
 
 func (u *ui) showRecycleBinSection() {
-	u.resetPasswordPeek()
-	u.rememberEntriesSectionState()
-	u.state.ShowSection(appstate.SectionRecycleBin)
-	u.mainMenuOpen = false
-	u.filter()
+	u.requestEntryTransition(entryTransition{kind: entryTransitionSection, section: appstate.SectionRecycleBin})
 }
 
 func (u *ui) showAPITokensSection() {
-	u.resetPasswordPeek()
-	u.rememberEntriesSectionState()
-	u.state.ShowSection(appstate.SectionAPITokens)
-	u.mainMenuOpen = false
-	u.loadSelectedAPITokenIntoEditor()
-	u.filter()
+	u.requestEntryTransition(entryTransition{kind: entryTransitionSection, section: appstate.SectionAPITokens})
 }
 
 func (u *ui) showAPIAuditSection() {
-	u.resetPasswordPeek()
-	u.rememberEntriesSectionState()
-	u.state.ShowSection(appstate.SectionAPIAudit)
-	u.mainMenuOpen = false
-	u.selectedAuditIndex = -1
-	u.filter()
+	u.requestEntryTransition(entryTransition{kind: entryTransitionSection, section: appstate.SectionAPIAudit})
 }
 
 func (u *ui) showAboutSection() {
+	u.requestEntryTransition(entryTransition{kind: entryTransitionSection, section: appstate.SectionAbout})
+}
+
+func (u *ui) applySectionTransition(section appstate.Section) {
 	u.resetPasswordPeek()
+	if section == appstate.SectionEntries {
+		u.state.ShowSection(section)
+		u.mainMenuOpen = false
+		u.restoreEntriesSectionState()
+		u.filter()
+		return
+	}
 	u.rememberEntriesSectionState()
-	u.state.ShowSection(appstate.SectionAbout)
+	u.editingEntry = false
+	u.state.ShowSection(section)
 	u.mainMenuOpen = false
+	if section == appstate.SectionAPITokens {
+		u.loadSelectedAPITokenIntoEditor()
+	}
+	if section == appstate.SectionAPIAudit {
+		u.selectedAuditIndex = -1
+	}
 	u.filter()
 }
 
@@ -1916,17 +1919,10 @@ func (u *ui) navigationHeaderLabel() string {
 
 func (u *ui) entryRow(gtx layout.Context, click *widget.Clickable, idx int, item entry) layout.Dimensions {
 	for click.Clicked(gtx) {
-		if item.ID != u.state.SelectedEntryID && u.hasUnsavedEntryChanges() {
-			u.pendingSwitchEntryIndex = idx
+		if item.ID == u.state.SelectedEntryID && u.shouldShowDetailPane() {
+			u.requestEntryTransition(entryTransition{kind: entryTransitionDeselect})
 		} else {
-			if !u.shouldShowDetailPane() {
-				if idx >= 0 && idx < len(u.visible) {
-					u.state.SelectedEntryID = u.visible[idx].ID
-				}
-			} else {
-				_ = u.state.ToggleVisibleIndex(idx)
-			}
-			u.loadSelectedEntryIntoEditor()
+			u.requestEntryTransition(entryTransition{kind: entryTransitionSelect, entryID: item.ID})
 		}
 		if u.invalidate != nil {
 			u.invalidate()
@@ -2170,6 +2166,13 @@ func (u *ui) detailEditorContent(gtx layout.Context, hasSelected bool) layout.Di
 		u.entryEditorPanel,
 	}
 	return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+		layout.Rigid(u.pendingSwitchEntryBanner),
+		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+			if !u.pendingEntryTransition.pending() {
+				return layout.Dimensions{}
+			}
+			return layout.Spacer{Height: unit.Dp(8)}.Layout(gtx)
+		}),
 		layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
 			return material.List(u.theme, &u.detailList).Layout(gtx, len(rows), func(gtx layout.Context, i int) layout.Dimensions {
 				return rows[i](gtx)

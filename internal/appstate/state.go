@@ -796,13 +796,25 @@ func (s *State) RepairEmptyEntryIDs() error {
 	if err != nil {
 		return err
 	}
+	original := model.Clone()
+	model = model.Clone()
 
-	if model.RepairEmptyEntryIDs() == 0 {
+	repaired, err := model.RepairEmptyEntryIDs()
+	if err != nil {
+		return fmt.Errorf("repair empty entry IDs: %w", err)
+	}
+	if repaired == 0 {
 		return nil
 	}
 
 	session.Replace(model)
-	return s.markDirtyAndAutoSave()
+	wasDirty := s.Dirty
+	if err := s.markDirtyAndAutoSave(); err != nil {
+		session.Replace(original)
+		s.Dirty = wasDirty
+		return fmt.Errorf("save repaired entry IDs: %w", err)
+	}
+	return nil
 }
 
 func (s *State) UpsertEntry(entry vault.Entry) error {
@@ -817,7 +829,10 @@ func (s *State) UpsertEntry(entry vault.Entry) error {
 	}
 
 	if strings.TrimSpace(entry.ID) == "" {
-		entry.ID = vault.NewEntryID()
+		entry.ID, err = model.NewUniqueEntryID()
+		if err != nil {
+			return fmt.Errorf("assign entry ID: %w", err)
+		}
 	}
 
 	model.UpsertEntry(vaultview.VaultRoot(model).ToPhysicalEntry(entryForModel(model, entry)))
@@ -838,7 +853,10 @@ func (s *State) UpsertTemplate(entry vault.Entry) error {
 	}
 
 	if strings.TrimSpace(entry.ID) == "" {
-		entry.ID = vault.NewEntryID()
+		entry.ID, err = model.NewUniqueEntryID()
+		if err != nil {
+			return fmt.Errorf("assign template ID: %w", err)
+		}
 	}
 
 	model.UpsertTemplate(vaultview.VaultTemplates(model).ToPhysicalEntry(templateEntryForModel(entry)))

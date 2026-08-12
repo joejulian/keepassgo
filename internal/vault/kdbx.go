@@ -3,6 +3,7 @@ package vault
 import (
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -900,16 +901,18 @@ func marshalEntry(db *gokeepasslib.Database, entry Entry) gokeepasslib.Entry {
 	return item
 }
 
-// NewEntryID returns a fresh, unique identifier suitable for a new Entry.
-// The result round-trips through uuidForEntryID as-is (no hash fallback),
-// so newly created entries keep a stable ID across saves.
-func NewEntryID() string {
-	uuid := gokeepasslib.NewUUID()
-	text, err := uuid.MarshalText()
-	if err != nil {
-		panic(fmt.Errorf("marshal new entry UUID: %w", err))
+// NewEntryID returns a cryptographically random identifier suitable for a new
+// Entry. The result round-trips through uuidForEntryID without a hash fallback.
+func NewEntryID() (string, error) {
+	return newEntryID(rand.Reader)
+}
+
+func newEntryID(random io.Reader) (string, error) {
+	var id [16]byte
+	if _, err := io.ReadFull(random, id[:]); err != nil {
+		return "", fmt.Errorf("generate entry ID: %w", err)
 	}
-	return string(text)
+	return base64.StdEncoding.EncodeToString(id[:]), nil
 }
 
 func uuidForEntryID(id string) gokeepasslib.UUID {
