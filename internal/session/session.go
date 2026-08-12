@@ -355,7 +355,7 @@ func PrepareLocalOpen(path string, key vault.MasterKey) (PreparedLocalOpen, erro
 		return PreparedLocalOpen{}, fmt.Errorf("open %s: %w", path, err)
 	}
 	warning := normalizationWarning(config)
-	if config.LegacyMultiRootTree {
+	if config.LegacyMultiRootTree || config.InvalidRecycleRootTree {
 		migrated, err := encodeModelWithConfig(model, key, config)
 		if err == nil {
 			err = replaceFileAtomically(path, migrated)
@@ -365,6 +365,7 @@ func PrepareLocalOpen(path string, key vault.MasterKey) (PreparedLocalOpen, erro
 		} else {
 			content = migrated
 			config.LegacyMultiRootTree = false
+			config.InvalidRecycleRootTree = false
 		}
 	}
 	return PreparedLocalOpen{
@@ -388,7 +389,7 @@ func PrepareRemoteOpen(client webdav.Client, path string, key vault.MasterKey) (
 		return PreparedRemoteOpen{}, fmt.Errorf("decode remote %s: %w", path, err)
 	}
 	warning := normalizationWarning(config)
-	if config.LegacyMultiRootTree {
+	if config.LegacyMultiRootTree || config.InvalidRecycleRootTree {
 		migrated, err := encodeModelWithConfig(model, key, config)
 		if err == nil {
 			version, err = client.Save(path, bytes.NewReader(migrated), version)
@@ -398,6 +399,7 @@ func PrepareRemoteOpen(client webdav.Client, path string, key vault.MasterKey) (
 		} else {
 			content = migrated
 			config.LegacyMultiRootTree = false
+			config.InvalidRecycleRootTree = false
 		}
 	}
 	return PreparedRemoteOpen{
@@ -1029,14 +1031,20 @@ func replacePathRoot(path []string, root string) []string {
 }
 
 func normalizationWarning(config *vault.KDBXConfig) string {
-	if config == nil || !config.LegacyMultiRootTree {
+	if config == nil {
 		return ""
 	}
-	return "Automatically migrated a legacy KeePassGO multi-root vault to a KeePass-compatible tree."
+	if config.InvalidRecycleRootTree {
+		return "Automatically repaired a vault whose invalid recycle-bin metadata hid the normal KeePass tree."
+	}
+	if config.LegacyMultiRootTree {
+		return "Automatically migrated a legacy KeePassGO multi-root vault to a KeePass-compatible tree."
+	}
+	return ""
 }
 
 func migrationDeferredWarning(err error) string {
-	return fmt.Sprintf("Opened a legacy KeePassGO multi-root vault, but automatic KeePass-compatible migration could not be saved: %v. The vault remains open; save again to retry.", err)
+	return fmt.Sprintf("Opened a vault that needs KeePass-compatible tree repair, but the automatic repair could not be saved: %v. The vault remains open; save again to retry.", err)
 }
 
 func replaceFileAtomically(path string, content []byte) (returnErr error) {

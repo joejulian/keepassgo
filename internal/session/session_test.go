@@ -261,6 +261,174 @@ func TestOpenSavePreservesKeePassSpecialGroupNamesAndSubtrees(t *testing.T) {
 	}
 }
 
+func TestOpenSynchronizePreservesCompleteKeePassTree(t *testing.T) {
+	t.Parallel()
+
+	key := vault.MasterKey{Password: "eleven-person-crew"}
+	path := filepath.Join(t.TempDir(), "oceans-eleven.kdbx")
+	if err := os.WriteFile(path, customSpecialGroupVaultBytes(t, key.Password), 0o600); err != nil {
+		t.Fatalf("WriteFile(KeePass-compatible vault) error = %v", err)
+	}
+
+	var sess Manager
+	if err := sess.Open(path, key); err != nil {
+		t.Fatalf("Open(KeePass-compatible vault) error = %v", err)
+	}
+	if err := sess.Synchronize(); err != nil {
+		t.Fatalf("Synchronize(KeePass-compatible vault) error = %v", err)
+	}
+
+	synchronized, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("ReadFile(synchronized KeePass-compatible vault) error = %v", err)
+	}
+	db := decodeSessionKDBX(t, synchronized, key.Password)
+	if got := len(db.Content.Root.Groups); got != 1 {
+		t.Fatalf("len(synchronized vault.Root.Groups) = %d, want 1", got)
+	}
+	root := db.Content.Root.Groups[0]
+	if got := root.Name; got != "Ocean's Eleven" {
+		t.Errorf("synchronized vault root name = %q, want %q", got, "Ocean's Eleven")
+	}
+	crew := sessionChildGroupByName(t, root, "Crew")
+	if got := len(crew.Entries); got != 1 {
+		t.Errorf("len(synchronized vault Crew.Entries) = %d, want 1", got)
+	}
+	recycleBin := sessionChildGroupByName(t, root, "Discarded Plans")
+	if !db.Content.Meta.RecycleBinUUID.Compare(recycleBin.UUID) {
+		t.Errorf("synchronized vault recycle-bin metadata does not reference Discarded Plans")
+	}
+}
+
+func TestOpenSynchronizeToNewLocalPreservesCompleteKeePassTree(t *testing.T) {
+	t.Parallel()
+
+	key := vault.MasterKey{Password: "eleven-person-crew"}
+	dir := t.TempDir()
+	sourcePath := filepath.Join(dir, "oceans-eleven.kdbx")
+	targetPath := filepath.Join(dir, "bellagio-synced-copy.kdbx")
+	if err := os.WriteFile(sourcePath, customSpecialGroupVaultBytes(t, key.Password), 0o600); err != nil {
+		t.Fatalf("WriteFile(KeePass-compatible source vault) error = %v", err)
+	}
+
+	var sess Manager
+	if err := sess.Open(sourcePath, key); err != nil {
+		t.Fatalf("Open(KeePass-compatible source vault) error = %v", err)
+	}
+	if err := sess.SynchronizeToLocal(targetPath); err != nil {
+		t.Fatalf("SynchronizeToLocal(new copy) error = %v", err)
+	}
+
+	synchronized, err := os.ReadFile(targetPath)
+	if err != nil {
+		t.Fatalf("ReadFile(synchronized copy) error = %v", err)
+	}
+	db := decodeSessionKDBX(t, synchronized, key.Password)
+	if got := len(db.Content.Root.Groups); got != 1 {
+		t.Fatalf("len(synchronized copy.Root.Groups) = %d, want 1", got)
+	}
+	root := db.Content.Root.Groups[0]
+	crew := sessionChildGroupByName(t, root, "Crew")
+	if got := len(crew.Entries); got != 1 {
+		t.Errorf("len(synchronized copy Crew.Entries) = %d, want 1", got)
+	}
+	recycleBin := sessionChildGroupByName(t, root, "Discarded Plans")
+	if !db.Content.Meta.RecycleBinUUID.Compare(recycleBin.UUID) {
+		t.Errorf("synchronized copy recycle-bin metadata does not reference Discarded Plans")
+	}
+}
+
+func TestOpenSynchronizeRecoversVaultWhoseRootIsMarkedAsRecycleBin(t *testing.T) {
+	t.Parallel()
+
+	key := vault.MasterKey{Password: "eleven-person-crew"}
+	path := filepath.Join(t.TempDir(), "oceans-eleven.kdbx")
+	if err := os.WriteFile(path, rootMarkedAsRecycleBinVaultBytes(t, key.Password), 0o600); err != nil {
+		t.Fatalf("WriteFile(root-marked-as-recycle vault) error = %v", err)
+	}
+
+	var sess Manager
+	if err := sess.Open(path, key); err != nil {
+		t.Fatalf("Open(root-marked-as-recycle vault) error = %v", err)
+	}
+	if got := sess.ConsumeWarning(); !strings.Contains(got, "Automatically repaired") {
+		t.Errorf("ConsumeWarning() = %q, want automatic invalid recycle-root repair notice", got)
+	}
+	repairedOnOpen, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("ReadFile(root-marked-as-recycle vault after Open) error = %v", err)
+	}
+	repairedDB := decodeSessionKDBX(t, repairedOnOpen, key.Password)
+	repairedRoot := repairedDB.Content.Root.Groups[0]
+	if got := len(sessionChildGroupByName(t, repairedRoot, "Crew").Entries); got != 1 {
+		t.Errorf("len(vault repaired on open Crew.Entries) = %d, want 1", got)
+	}
+	if err := sess.Synchronize(); err != nil {
+		t.Fatalf("Synchronize(root-marked-as-recycle vault) error = %v", err)
+	}
+
+	synchronized, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("ReadFile(synchronized root-marked-as-recycle vault) error = %v", err)
+	}
+	db := decodeSessionKDBX(t, synchronized, key.Password)
+	if got := len(db.Content.Root.Groups); got != 1 {
+		t.Fatalf("len(recovered vault.Root.Groups) = %d, want 1", got)
+	}
+	root := db.Content.Root.Groups[0]
+	crew := sessionChildGroupByName(t, root, "Crew")
+	if got := len(crew.Entries); got != 1 {
+		t.Errorf("len(recovered vault Crew.Entries) = %d, want 1", got)
+	}
+}
+
+func TestOpenRemoteAutomaticallyRepairsDuplicateRootRecycleBinContainer(t *testing.T) {
+	t.Parallel()
+
+	key := vault.MasterKey{Password: "eleven-person-crew"}
+	stored := rootMarkedAsRecycleBinVaultBytes(t, key.Password)
+	putCalls := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case http.MethodGet:
+			w.Header().Set("ETag", `"bellagio-broken-v1"`)
+			_, _ = w.Write(stored)
+		case http.MethodPut:
+			if got := r.Header.Get("If-Match"); got != `"bellagio-broken-v1"` {
+				t.Errorf("OpenRemote repair If-Match = %q, want %q", got, `"bellagio-broken-v1"`)
+			}
+			var err error
+			stored, err = io.ReadAll(r.Body)
+			if err != nil {
+				t.Errorf("ReadAll(OpenRemote repair body) error = %v", err)
+			}
+			putCalls++
+			w.Header().Set("ETag", `"bellagio-repaired-v2"`)
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			t.Errorf("OpenRemote repair method = %s, want GET or PUT", r.Method)
+			w.WriteHeader(http.StatusMethodNotAllowed)
+		}
+	}))
+	defer server.Close()
+
+	var sess Manager
+	if err := sess.OpenRemote(webdav.Client{BaseURL: server.URL}, "vaults/oceans.kdbx", key); err != nil {
+		t.Fatalf("OpenRemote(duplicate-root recycle wrapper) error = %v", err)
+	}
+	if putCalls != 1 {
+		t.Errorf("OpenRemote duplicate-root repair PUT calls = %d, want 1", putCalls)
+	}
+	if got := sess.ConsumeWarning(); !strings.Contains(got, "Automatically repaired") {
+		t.Errorf("ConsumeWarning() = %q, want automatic invalid recycle-root repair notice", got)
+	}
+	db := decodeSessionKDBX(t, stored, key.Password)
+	root := db.Content.Root.Groups[0]
+	if got := len(sessionChildGroupByName(t, root, "Crew").Entries); got != 1 {
+		t.Errorf("len(remote vault repaired on open Crew.Entries) = %d, want 1", got)
+	}
+}
+
 func TestOpenAutomaticallyMigratesLegacyKeePassGOMultiRootVault(t *testing.T) {
 	t.Parallel()
 
@@ -1739,6 +1907,56 @@ func customSpecialGroupVaultBytes(t *testing.T, password string) []byte {
 	var encoded bytes.Buffer
 	if err := gokeepasslib.NewEncoder(&encoded).Encode(db); err != nil {
 		t.Fatalf("Encode(custom special-group vault) error = %v", err)
+	}
+	return encoded.Bytes()
+}
+
+func rootMarkedAsRecycleBinVaultBytes(t *testing.T, password string) []byte {
+	t.Helper()
+	entry := func(title string) gokeepasslib.Entry {
+		item := gokeepasslib.NewEntry()
+		item.Values = append(item.Values,
+			gokeepasslib.ValueData{Key: "Title", Value: gokeepasslib.V{Content: title}},
+			gokeepasslib.ValueData{Key: "Password", Value: gokeepasslib.V{Content: "bellagio-pass", Protected: w.NewBoolWrapper(true)}},
+		)
+		return item
+	}
+	group := func(name string, entries []gokeepasslib.Entry, children ...gokeepasslib.Group) gokeepasslib.Group {
+		item := gokeepasslib.NewGroup()
+		item.Name = name
+		item.Entries = entries
+		item.Groups = children
+		return item
+	}
+	root := group(
+		"Ocean's Eleven",
+		nil,
+	)
+	recycleWrapper := group(
+		"Recycle Bin",
+		nil,
+		group("Crew", []gokeepasslib.Entry{entry("Danny Ocean")}),
+		group("Recycle Bin", []gokeepasslib.Entry{entry("Retired Escape Route")}),
+	)
+	recycleWrapper.UUID = root.UUID
+	root.Groups = []gokeepasslib.Group{recycleWrapper}
+	meta := gokeepasslib.NewMetaData()
+	meta.RecycleBinEnabled = w.NewBoolWrapper(true)
+	meta.RecycleBinUUID = root.UUID
+	db := &gokeepasslib.Database{
+		Header:      gokeepasslib.NewHeader(),
+		Credentials: gokeepasslib.NewPasswordCredentials(password),
+		Content: &gokeepasslib.DBContent{
+			Meta: meta,
+			Root: &gokeepasslib.RootData{Groups: []gokeepasslib.Group{root}},
+		},
+	}
+	if err := db.LockProtectedEntries(); err != nil {
+		t.Fatalf("LockProtectedEntries(root-marked-as-recycle vault) error = %v", err)
+	}
+	var encoded bytes.Buffer
+	if err := gokeepasslib.NewEncoder(&encoded).Encode(db); err != nil {
+		t.Fatalf("Encode(root-marked-as-recycle vault) error = %v", err)
 	}
 	return encoded.Bytes()
 }
