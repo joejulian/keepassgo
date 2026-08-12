@@ -27,9 +27,10 @@ func Vault(model vault.Model) View {
 }
 
 // VaultRoot returns the logical main-vault view rooted at the physical
-// keepass storage group.
+// KDBX root group.
 func VaultRoot(model vault.Model) View {
-	return prefixedView{model: model, root: KeepassRoot, rooted: usesTopLevelRoot(model, KeepassRoot)}
+	root := HiddenRoot(model)
+	return prefixedView{model: model, root: root, rooted: root != ""}
 }
 
 // VaultTemplates returns the logical templates view rooted at the physical

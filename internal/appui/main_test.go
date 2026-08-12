@@ -5151,7 +5151,7 @@ func TestUIAutoEntersSingleVaultRootGroupAndDisplaysSlashRoot(t *testing.T) {
 	}
 }
 
-func TestUIOpenVaultShowsLegacyRootNormalizationWarning(t *testing.T) {
+func TestUIOpenVaultDoesNotWarnForAValidKeePassRoot(t *testing.T) {
 	t.Parallel()
 
 	path := filepath.Join(t.TempDir(), "legacy-root.kdbx")
@@ -5179,8 +5179,8 @@ func TestUIOpenVaultShowsLegacyRootNormalizationWarning(t *testing.T) {
 		t.Fatalf("openVaultAction() error = %v", err)
 	}
 
-	if got := u.state.StatusMessage; !strings.Contains(got, "legacy vault root") {
-		t.Fatalf("StatusMessage = %q, want legacy vault root normalization warning", got)
+	if got := u.state.StatusMessage; got != "" {
+		t.Fatalf("StatusMessage = %q, want no warning for a valid KeePass root", got)
 	}
 }
 
@@ -8634,7 +8634,7 @@ func TestUIConsumesPendingSharedVaultImportOnStartup(t *testing.T) {
 	if err := reopened.openVaultAction(); err != nil {
 		t.Fatalf("openVaultAction(imported) error = %v", err)
 	}
-	reopened.state.NavigateToPath([]string{"Root", "Crew", "Internet"})
+	reopened.state.NavigateToPath([]string{"Internet"})
 	reopened.filter()
 	if got := reopened.filteredTitles(); !slices.Equal(got, []string{"Bellagio"}) {
 		t.Fatalf("filteredTitles() = %v, want [Bellagio]", got)

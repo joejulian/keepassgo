@@ -806,6 +806,227 @@ func TestKDBXKeepassRootEntriesPreserveAttachmentsWithTemplates(t *testing.T) {
 	}
 }
 
+func TestSaveKDBXWritesOneKeePassRootGroupWithStandardSpecialGroupMetadata(t *testing.T) {
+	t.Parallel()
+
+	model := Model{
+		Entries: []Entry{{
+			ID:    "danny-plan",
+			Title: "Danny Ocean's Bellagio Plan",
+			Path:  []string{"keepass", "Crew"},
+		}},
+		Templates: []Entry{{
+			ID:    "blueprint-template",
+			Title: "Bellagio Blueprint",
+			Path:  []string{"Templates", "Blueprints"},
+		}},
+		RecycleBin: []Entry{{
+			ID:    "retired-route",
+			Title: "Retired Escape Route",
+			Path:  []string{"keepass", "Archive"},
+		}},
+		Groups: [][]string{
+			{"keepass", "Crew"},
+			{"Templates", "Blueprints"},
+		},
+	}
+
+	var encoded bytes.Buffer
+	if err := SaveKDBX(&encoded, model, "eleven-person-crew"); err != nil {
+		t.Fatalf("SaveKDBX(model) error = %v", err)
+	}
+	db := decodeKDBXForTest(t, encoded.Bytes(), "eleven-person-crew")
+
+	if got := len(db.Content.Root.Groups); got != 1 {
+		t.Fatalf("len(SaveKDBX(model).Root.Groups) = %d, want 1 KeePass root group", got)
+	}
+	root := db.Content.Root.Groups[0]
+	if root.Name != "keepass" {
+		t.Errorf("SaveKDBX(model).Root.Groups[0].Name = %q, want %q", root.Name, "keepass")
+	}
+	templates := childGroupByName(t, root, "Templates")
+	recycleBin := childGroupByName(t, root, "Recycle Bin")
+	if got, want := db.Content.Meta.EntryTemplatesGroup, marshalUUID(templates.UUID); got != want {
+		t.Errorf("SaveKDBX(model).Meta.EntryTemplatesGroup = %q, want template group UUID %q", got, want)
+	}
+	if !db.Content.Meta.RecycleBinUUID.Compare(recycleBin.UUID) {
+		t.Errorf("SaveKDBX(model).Meta.RecycleBinUUID = %q, want recycle-bin group UUID %q", marshalUUID(db.Content.Meta.RecycleBinUUID), marshalUUID(recycleBin.UUID))
+	}
+
+	loaded, config, err := LoadKDBXWithConfig(bytes.NewReader(encoded.Bytes()), MasterKey{Password: "eleven-person-crew"})
+	if err != nil {
+		t.Fatalf("LoadKDBXWithConfig(saved model) error = %v", err)
+	}
+	var reopened bytes.Buffer
+	if err := SaveKDBXWithConfigAndKey(&reopened, loaded, MasterKey{Password: "eleven-person-crew"}, config); err != nil {
+		t.Fatalf("SaveKDBXWithConfigAndKey(reopened model) error = %v", err)
+	}
+	reopenedDB := decodeKDBXForTest(t, reopened.Bytes(), "eleven-person-crew")
+	if !reopenedDB.Content.Root.Groups[0].UUID.Compare(root.UUID) {
+		t.Errorf("reopened root UUID = %q, want preserved UUID %q", marshalUUID(reopenedDB.Content.Root.Groups[0].UUID), marshalUUID(root.UUID))
+	}
+}
+
+func TestLoadKDBXDoesNotTreatReservedRootNameAsACollection(t *testing.T) {
+	t.Parallel()
+
+	db := &gokeepasslib.Database{
+		Header:      gokeepasslib.NewHeader(),
+		Credentials: gokeepasslib.NewPasswordCredentials("eleven-person-crew"),
+		Content: &gokeepasslib.DBContent{
+			Meta: gokeepasslib.NewMetaData(),
+			Root: &gokeepasslib.RootData{Groups: []gokeepasslib.Group{
+				mustGroup("Templates", mustEntry("Rusty Ryan's Casino Login", "rusty", "https://casino.example.invalid", "inside-man")),
+			}},
+		},
+	}
+	encoded := encodeKDBXForTest(t, db)
+
+	model, err := LoadKDBX(bytes.NewReader(encoded), "eleven-person-crew")
+	if err != nil {
+		t.Fatalf("LoadKDBX(valid Templates-root vault) error = %v", err)
+	}
+	if got := len(model.Entries); got != 1 {
+		t.Errorf("len(LoadKDBX(valid Templates-root vault).Entries) = %d, want 1 ordinary entry", got)
+	}
+	if got := len(model.Templates); got != 0 {
+		t.Errorf("len(LoadKDBX(valid Templates-root vault).Templates) = %d, want 0 without template metadata", got)
+	}
+}
+
+func TestLoadKDBXUsesGroupUUIDMetadataForTemplatesAndRecycleBin(t *testing.T) {
+	t.Parallel()
+
+	templates := mustGroup("Blueprint Library", mustEntry("Bellagio Blueprint", "linus", "https://blueprints.example.invalid", "vault-drill"))
+	recycleBin := mustGroup("Discarded Plans", mustEntry("Retired Escape Route", "basher", "https://routes.example.invalid", "pinch"))
+	root := mustGroup("Ocean's Eleven", templates, recycleBin)
+	meta := gokeepasslib.NewMetaData()
+	meta.EntryTemplatesGroup = marshalUUID(templates.UUID)
+	meta.RecycleBinEnabled = w.NewBoolWrapper(true)
+	meta.RecycleBinUUID = recycleBin.UUID
+	db := &gokeepasslib.Database{
+		Header:      gokeepasslib.NewHeader(),
+		Credentials: gokeepasslib.NewPasswordCredentials("eleven-person-crew"),
+		Content: &gokeepasslib.DBContent{
+			Meta: meta,
+			Root: &gokeepasslib.RootData{Groups: []gokeepasslib.Group{root}},
+		},
+	}
+	encoded := encodeKDBXForTest(t, db)
+
+	model, err := LoadKDBX(bytes.NewReader(encoded), "eleven-person-crew")
+	if err != nil {
+		t.Fatalf("LoadKDBX(UUID-role vault) error = %v", err)
+	}
+	if got := len(model.Templates); got != 1 || model.Templates[0].Title != "Bellagio Blueprint" {
+		t.Errorf("LoadKDBX(UUID-role vault).Templates = %#v, want Bellagio Blueprint", model.Templates)
+	}
+	if got := len(model.RecycleBin); got != 1 || model.RecycleBin[0].Title != "Retired Escape Route" {
+		t.Errorf("LoadKDBX(UUID-role vault).RecycleBin = %#v, want Retired Escape Route", model.RecycleBin)
+	}
+	if got := len(model.Entries); got != 0 {
+		t.Errorf("len(LoadKDBX(UUID-role vault).Entries) = %d, want 0 special-group entries in ordinary entries", got)
+	}
+}
+
+func TestLoadKDBXTreatsDisabledRecycleBinAsOrdinaryGroup(t *testing.T) {
+	t.Parallel()
+
+	discardedPlans := mustGroup("Discarded Plans", mustEntry("Unused Route", "linus", "https://routes.example.invalid", "pinch"))
+	meta := gokeepasslib.NewMetaData()
+	meta.RecycleBinEnabled = w.NewBoolWrapper(false)
+	meta.RecycleBinUUID = discardedPlans.UUID
+	db := &gokeepasslib.Database{
+		Header:      gokeepasslib.NewHeader(),
+		Credentials: gokeepasslib.NewPasswordCredentials("eleven-person-crew"),
+		Content: &gokeepasslib.DBContent{
+			Meta: meta,
+			Root: &gokeepasslib.RootData{Groups: []gokeepasslib.Group{
+				mustGroup("Ocean's Eleven", discardedPlans),
+			}},
+		},
+	}
+	encoded := encodeKDBXForTest(t, db)
+
+	model, err := LoadKDBX(bytes.NewReader(encoded), "eleven-person-crew")
+	if err != nil {
+		t.Fatalf("LoadKDBX(disabled recycle-bin vault) error = %v", err)
+	}
+	if got := len(model.Entries); got != 1 {
+		t.Errorf("len(LoadKDBX(disabled recycle-bin vault).Entries) = %d, want 1 ordinary entry", got)
+	}
+	if got := len(model.RecycleBin); got != 0 {
+		t.Errorf("len(LoadKDBX(disabled recycle-bin vault).RecycleBin) = %d, want 0", got)
+	}
+}
+
+func TestLegacyKeePassGOMultiRootVaultMigratesOnSave(t *testing.T) {
+	t.Parallel()
+
+	legacy := &gokeepasslib.Database{
+		Header:      gokeepasslib.NewHeader(),
+		Credentials: gokeepasslib.NewPasswordCredentials("eleven-person-crew"),
+		Content: &gokeepasslib.DBContent{
+			Meta: gokeepasslib.NewMetaData(),
+			Root: &gokeepasslib.RootData{Groups: []gokeepasslib.Group{
+				mustGroup("keepass", mustGroup("Crew", mustEntry("Danny Ocean", "danny", "https://bellagio.example.invalid", "eleven"))),
+				mustGroup("Templates", mustEntry("Casino Login Blueprint", "linus", "https://templates.example.invalid", "blueprint")),
+				mustGroup("Recycle Bin", mustGroup("Archive", mustEntry("Retired Inside Man", "saul", "https://archive.example.invalid", "retired"))),
+			}},
+		},
+	}
+	legacyBytes := encodeKDBXForTest(t, legacy)
+
+	model, config, err := LoadKDBXWithConfig(bytes.NewReader(legacyBytes), MasterKey{Password: "eleven-person-crew"})
+	if err != nil {
+		t.Fatalf("LoadKDBXWithConfig(legacy KeePassGO vault) error = %v", err)
+	}
+	var migrated bytes.Buffer
+	if err := SaveKDBXWithConfigAndKey(&migrated, model, MasterKey{Password: "eleven-person-crew"}, config); err != nil {
+		t.Fatalf("SaveKDBXWithConfigAndKey(legacy KeePassGO vault) error = %v", err)
+	}
+	raw := decodeKDBXForTest(t, migrated.Bytes(), "eleven-person-crew")
+	if got := len(raw.Content.Root.Groups); got != 1 {
+		t.Fatalf("len(migrated legacy vault.Root.Groups) = %d, want 1", got)
+	}
+	migratedRoot := raw.Content.Root.Groups[0]
+	if !migratedRoot.UUID.Compare(legacy.Content.Root.Groups[0].UUID) {
+		t.Errorf("migrated root UUID changed")
+	}
+	migratedCrew := childGroupByName(t, migratedRoot, "Crew")
+	legacyCrew := childGroupByName(t, legacy.Content.Root.Groups[0], "Crew")
+	if !migratedCrew.UUID.Compare(legacyCrew.UUID) {
+		t.Errorf("migrated Crew group UUID changed")
+	}
+	migratedTemplates := childGroupByName(t, migratedRoot, "Templates")
+	if !migratedTemplates.UUID.Compare(legacy.Content.Root.Groups[1].UUID) {
+		t.Errorf("migrated Templates group UUID changed")
+	}
+	migratedRecycleBin := childGroupByName(t, migratedRoot, "Recycle Bin")
+	if !migratedRecycleBin.UUID.Compare(legacy.Content.Root.Groups[2].UUID) {
+		t.Errorf("migrated Recycle Bin group UUID changed")
+	}
+	migratedArchive := childGroupByName(t, migratedRecycleBin, "Archive")
+	legacyArchive := childGroupByName(t, legacy.Content.Root.Groups[2], "Archive")
+	if !migratedArchive.UUID.Compare(legacyArchive.UUID) {
+		t.Errorf("migrated Archive group UUID changed")
+	}
+
+	reopened, err := LoadKDBX(bytes.NewReader(migrated.Bytes()), "eleven-person-crew")
+	if err != nil {
+		t.Fatalf("LoadKDBX(migrated legacy vault) error = %v", err)
+	}
+	if got := len(reopened.Entries); got != 1 {
+		t.Errorf("len(migrated legacy vault.Entries) = %d, want 1", got)
+	}
+	if got := len(reopened.Templates); got != 1 {
+		t.Errorf("len(migrated legacy vault.Templates) = %d, want 1", got)
+	}
+	if got := len(reopened.RecycleBin); got != 1 {
+		t.Errorf("len(migrated legacy vault.RecycleBin) = %d, want 1", got)
+	}
+}
+
 func mustGroup(name string, children ...any) gokeepasslib.Group {
 	group := gokeepasslib.NewGroup()
 	group.Name = name
@@ -820,6 +1041,42 @@ func mustGroup(name string, children ...any) gokeepasslib.Group {
 		}
 	}
 	return group
+}
+
+func encodeKDBXForTest(t *testing.T, db *gokeepasslib.Database) []byte {
+	t.Helper()
+	if err := db.LockProtectedEntries(); err != nil {
+		t.Fatalf("LockProtectedEntries(test database) error = %v", err)
+	}
+	var encoded bytes.Buffer
+	if err := gokeepasslib.NewEncoder(&encoded).Encode(db); err != nil {
+		t.Fatalf("Encode(test database) error = %v", err)
+	}
+	return encoded.Bytes()
+}
+
+func decodeKDBXForTest(t *testing.T, encoded []byte, password string) *gokeepasslib.Database {
+	t.Helper()
+	db := gokeepasslib.NewDatabase()
+	db.Credentials = gokeepasslib.NewPasswordCredentials(password)
+	if err := gokeepasslib.NewDecoder(bytes.NewReader(encoded)).Decode(db); err != nil {
+		t.Fatalf("Decode(test database) error = %v", err)
+	}
+	if err := db.UnlockProtectedEntries(); err != nil {
+		t.Fatalf("UnlockProtectedEntries(test database) error = %v", err)
+	}
+	return db
+}
+
+func childGroupByName(t *testing.T, parent gokeepasslib.Group, name string) gokeepasslib.Group {
+	t.Helper()
+	for _, group := range parent.Groups {
+		if group.Name == name {
+			return group
+		}
+	}
+	t.Fatalf("childGroupByName(%q, %q) did not find group", parent.Name, name)
+	return gokeepasslib.Group{}
 }
 
 func mustEntry(title, username, url, password string) gokeepasslib.Entry {

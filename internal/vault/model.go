@@ -49,6 +49,9 @@ type Model struct {
 	RecycleBin     []Entry
 	Groups         [][]string
 	RemoteProfiles []RemoteProfile
+	RootGroupName  string
+	TemplatesPath  []string
+	RecycleBinPath []string
 }
 
 func (m Model) ChildGroups(path []string) []string {
