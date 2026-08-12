@@ -191,7 +191,7 @@ func (m *Manager) SynchronizeFromLocal(path string) error {
 	if err != nil {
 		return err
 	}
-	merged, err := m.mergedWithPeer(other)
+	merged, err := m.mergedFromPeer(other)
 	if err != nil {
 		return err
 	}
@@ -203,7 +203,7 @@ func (m *Manager) SynchronizeFromLocalBytes(name string, content []byte) error {
 	if err != nil {
 		return err
 	}
-	merged, err := m.mergedWithPeer(other)
+	merged, err := m.mergedFromPeer(other)
 	if err != nil {
 		return err
 	}
@@ -215,7 +215,7 @@ func (m *Manager) SynchronizeToLocal(path string) error {
 	if err != nil {
 		return err
 	}
-	merged, err := m.mergedWithPeer(other)
+	merged, current, err := m.mergedToPeer(other)
 	if err != nil {
 		return err
 	}
@@ -223,6 +223,7 @@ func (m *Manager) SynchronizeToLocal(path string) error {
 	if err := saveModelToLocal(path, merged, m.key, configOrCurrent(config, m.config)); err != nil {
 		return err
 	}
+	copyTreeLayout(&merged, current)
 	m.model = normalizeUnderRoot(merged, m.vaultRoot)
 	m.locked = false
 	return nil
@@ -233,7 +234,7 @@ func (m *Manager) SynchronizeFromRemote(client webdav.Client, path string) error
 	if err != nil {
 		return err
 	}
-	merged, err := m.mergedWithPeer(other)
+	merged, err := m.mergedFromPeer(other)
 	if err != nil {
 		return err
 	}
@@ -245,7 +246,7 @@ func (m *Manager) SynchronizeToRemote(client webdav.Client, path string) error {
 	if err != nil {
 		return err
 	}
-	merged, err := m.mergedWithPeer(other)
+	merged, current, err := m.mergedToPeer(other)
 	if err != nil {
 		return err
 	}
@@ -253,6 +254,7 @@ func (m *Manager) SynchronizeToRemote(client webdav.Client, path string) error {
 	if err := saveModelToRemote(client, path, merged, m.key, configOrCurrent(config, m.config), version); err != nil {
 		return err
 	}
+	copyTreeLayout(&merged, current)
 	m.model = normalizeUnderRoot(merged, m.vaultRoot)
 	m.locked = false
 	return nil
@@ -631,12 +633,32 @@ func (m *Manager) baseModel() (vault.Model, error) {
 	return model, nil
 }
 
-func (m *Manager) mergedWithPeer(other vault.Model) (vault.Model, error) {
+func (m *Manager) mergedToPeer(other vault.Model) (vault.Model, vault.Model, error) {
+	current, err := m.currentModelForPersistence()
+	if err != nil {
+		return vault.Model{}, vault.Model{}, err
+	}
+	merged := mergePeerModels(current, other)
+	if other.RootGroupName == "" {
+		copyTreeLayout(&merged, current)
+	}
+	return merged, current, nil
+}
+
+func (m *Manager) mergedFromPeer(other vault.Model) (vault.Model, error) {
 	current, err := m.currentModelForPersistence()
 	if err != nil {
 		return vault.Model{}, err
 	}
-	return mergePeerModels(current, other), nil
+	merged := mergePeerModels(current, other)
+	copyTreeLayout(&merged, current)
+	return merged, nil
+}
+
+func copyTreeLayout(destination *vault.Model, source vault.Model) {
+	destination.RootGroupName = source.RootGroupName
+	destination.TemplatesPath = slices.Clone(source.TemplatesPath)
+	destination.RecycleBinPath = slices.Clone(source.RecycleBinPath)
 }
 
 func (m *Manager) persistMergedToCurrentSource(merged vault.Model) error {

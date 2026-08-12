@@ -1333,6 +1333,140 @@ func TestSynchronizeToLocalWritesMergedVaultToTarget(t *testing.T) {
 	}
 }
 
+func TestSynchronizeFromLocalPreservesCurrentKeePassTreeIdentity(t *testing.T) {
+	t.Parallel()
+
+	key := vault.MasterKey{Password: "eleven-person-crew"}
+	currentPath := filepath.Join(t.TempDir(), "oceans-eleven.kdbx")
+	otherPath := filepath.Join(t.TempDir(), "italian-job.kdbx")
+	writeKDBXTestFile(t, currentPath, vault.Model{
+		RootGroupName: "Ocean's Eleven",
+		Entries: []vault.Entry{{
+			ID:    "danny-plan",
+			Title: "Danny Ocean's Plan",
+			Path:  []string{"Ocean's Eleven", "Crew"},
+		}},
+	}, key)
+	writeKDBXTestFile(t, otherPath, vault.Model{
+		RootGroupName: "The Italian Job",
+		Entries: []vault.Entry{{
+			ID:    "charlie-plan",
+			Title: "Charlie Croker's Plan",
+			Path:  []string{"The Italian Job", "Crew"},
+		}},
+	}, key)
+
+	var sess Manager
+	if err := sess.Open(currentPath, key); err != nil {
+		t.Fatalf("Open(current KeePass tree) error = %v", err)
+	}
+	if err := sess.SynchronizeFromLocal(otherPath); err != nil {
+		t.Fatalf("SynchronizeFromLocal(other KeePass tree) error = %v", err)
+	}
+
+	saved, err := os.ReadFile(currentPath)
+	if err != nil {
+		t.Fatalf("ReadFile(synchronized current KeePass tree) error = %v", err)
+	}
+	model, err := vault.LoadKDBXWithKey(bytes.NewReader(saved), key)
+	if err != nil {
+		t.Fatalf("LoadKDBXWithKey(synchronized current KeePass tree) error = %v", err)
+	}
+	if model.RootGroupName != "Ocean's Eleven" {
+		t.Errorf("synchronized current root name = %q, want %q", model.RootGroupName, "Ocean's Eleven")
+	}
+}
+
+func TestSynchronizeToNewLocalPreservesSourceKeePassTreeIdentity(t *testing.T) {
+	t.Parallel()
+
+	key := vault.MasterKey{Password: "eleven-person-crew"}
+	dir := t.TempDir()
+	currentPath := filepath.Join(dir, "oceans-eleven.kdbx")
+	targetPath := filepath.Join(dir, "new-target.kdbx")
+	writeKDBXTestFile(t, currentPath, vault.Model{
+		RootGroupName: "Ocean's Eleven",
+		Entries: []vault.Entry{{
+			ID:    "danny-plan",
+			Title: "Danny Ocean's Plan",
+			Path:  []string{"Ocean's Eleven", "Crew"},
+		}},
+	}, key)
+
+	var sess Manager
+	if err := sess.Open(currentPath, key); err != nil {
+		t.Fatalf("Open(source KeePass tree) error = %v", err)
+	}
+	if err := sess.SynchronizeToLocal(targetPath); err != nil {
+		t.Fatalf("SynchronizeToLocal(new target) error = %v", err)
+	}
+
+	saved, err := os.ReadFile(targetPath)
+	if err != nil {
+		t.Fatalf("ReadFile(new synchronized target) error = %v", err)
+	}
+	model, err := vault.LoadKDBXWithKey(bytes.NewReader(saved), key)
+	if err != nil {
+		t.Fatalf("LoadKDBXWithKey(new synchronized target) error = %v", err)
+	}
+	if model.RootGroupName != "Ocean's Eleven" {
+		t.Errorf("new synchronized target root name = %q, want %q", model.RootGroupName, "Ocean's Eleven")
+	}
+}
+
+func TestSynchronizeToExistingLocalPreservesEachKeePassTreeIdentity(t *testing.T) {
+	t.Parallel()
+
+	key := vault.MasterKey{Password: "eleven-person-crew"}
+	dir := t.TempDir()
+	currentPath := filepath.Join(dir, "oceans-eleven.kdbx")
+	targetPath := filepath.Join(dir, "italian-job.kdbx")
+	writeKDBXTestFile(t, currentPath, vault.Model{
+		RootGroupName: "Ocean's Eleven",
+		Entries: []vault.Entry{{
+			ID:    "danny-plan",
+			Title: "Danny Ocean's Plan",
+			Path:  []string{"Ocean's Eleven", "Crew"},
+		}},
+	}, key)
+	writeKDBXTestFile(t, targetPath, vault.Model{
+		RootGroupName: "The Italian Job",
+		Entries: []vault.Entry{{
+			ID:    "charlie-plan",
+			Title: "Charlie Croker's Plan",
+			Path:  []string{"The Italian Job", "Crew"},
+		}},
+	}, key)
+
+	var sess Manager
+	if err := sess.Open(currentPath, key); err != nil {
+		t.Fatalf("Open(source KeePass tree) error = %v", err)
+	}
+	if err := sess.SynchronizeToLocal(targetPath); err != nil {
+		t.Fatalf("SynchronizeToLocal(existing target) error = %v", err)
+	}
+	if err := sess.Save(); err != nil {
+		t.Fatalf("Save(current tree after target synchronization) error = %v", err)
+	}
+
+	for path, wantRoot := range map[string]string{
+		currentPath: "Ocean's Eleven",
+		targetPath:  "The Italian Job",
+	} {
+		saved, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatalf("ReadFile(%s) error = %v", path, err)
+		}
+		model, err := vault.LoadKDBXWithKey(bytes.NewReader(saved), key)
+		if err != nil {
+			t.Fatalf("LoadKDBXWithKey(%s) error = %v", path, err)
+		}
+		if model.RootGroupName != wantRoot {
+			t.Errorf("root name for %s = %q, want %q", filepath.Base(path), model.RootGroupName, wantRoot)
+		}
+	}
+}
+
 func TestSynchronizeToRemoteWritesMergedVaultToTarget(t *testing.T) {
 	t.Parallel()
 
