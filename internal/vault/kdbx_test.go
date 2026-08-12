@@ -959,6 +959,107 @@ func TestLoadKDBXUsesGroupUUIDMetadataForTemplatesAndRecycleBin(t *testing.T) {
 	}
 }
 
+func TestLoadKDBXRejectsRecycleBinMetadataPointingAtDatabaseRoot(t *testing.T) {
+	t.Parallel()
+
+	root := mustGroup(
+		"Ocean's Eleven",
+		mustGroup("Crew", mustEntry("Danny Ocean", "danny", "https://bellagio.example.invalid", "eleven")),
+		mustGroup("Recycle Bin", mustEntry("Retired Escape Route", "basher", "https://routes.example.invalid", "pinch")),
+	)
+	meta := gokeepasslib.NewMetaData()
+	meta.RecycleBinEnabled = w.NewBoolWrapper(true)
+	meta.RecycleBinUUID = root.UUID
+	db := &gokeepasslib.Database{
+		Header:      gokeepasslib.NewHeader(),
+		Credentials: gokeepasslib.NewPasswordCredentials("eleven-person-crew"),
+		Content: &gokeepasslib.DBContent{
+			Meta: meta,
+			Root: &gokeepasslib.RootData{Groups: []gokeepasslib.Group{root}},
+		},
+	}
+	encoded := encodeKDBXForTest(t, db)
+
+	model, config, err := LoadKDBXWithConfig(bytes.NewReader(encoded), MasterKey{Password: "eleven-person-crew"})
+	if err != nil {
+		t.Fatalf("LoadKDBXWithConfig(root-marked-as-recycle vault) error = %v", err)
+	}
+	if got := len(model.Entries); got != 2 {
+		t.Errorf("len(LoadKDBX(root-marked-as-recycle vault).Entries) = %d, want 2 ordinary entries", got)
+	}
+	if got := len(model.RecycleBin); got != 0 {
+		t.Errorf("len(LoadKDBX(root-marked-as-recycle vault).RecycleBin) = %d, want 0 because root metadata is invalid", got)
+	}
+
+	var synchronized bytes.Buffer
+	if err := SaveKDBXWithConfigAndKey(&synchronized, model, MasterKey{Password: "eleven-person-crew"}, config); err != nil {
+		t.Fatalf("SaveKDBXWithConfigAndKey(root-marked-as-recycle vault) error = %v", err)
+	}
+	saved := decodeKDBXForTest(t, synchronized.Bytes(), "eleven-person-crew")
+	if got := len(saved.Content.Root.Groups); got != 1 {
+		t.Fatalf("len(saved root-marked-as-recycle vault.Root.Groups) = %d, want 1", got)
+	}
+	savedRoot := saved.Content.Root.Groups[0]
+	crew := childGroupByName(t, savedRoot, "Crew")
+	if got := len(crew.Entries); got != 1 {
+		t.Errorf("len(saved root-marked-as-recycle vault Crew.Entries) = %d, want 1", got)
+	}
+}
+
+func TestLoadKDBXUnwrapsDuplicateRootRecycleBinContainer(t *testing.T) {
+	t.Parallel()
+
+	root := mustGroup("Ocean's Eleven")
+	recycleWrapper := mustGroup(
+		"Recycle Bin",
+		mustEntry("Rusty Ryan", "rusty", "https://bellagio.example.invalid", "eleven"),
+		mustGroup("Crew", mustEntry("Danny Ocean", "danny", "https://vault.example.invalid", "inside-man")),
+		mustGroup("Recycle Bin", mustEntry("Retired Escape Route", "basher", "https://routes.example.invalid", "pinch")),
+	)
+	recycleWrapper.UUID = root.UUID
+	root.Groups = []gokeepasslib.Group{recycleWrapper}
+	meta := gokeepasslib.NewMetaData()
+	meta.RecycleBinEnabled = w.NewBoolWrapper(true)
+	meta.RecycleBinUUID = root.UUID
+	db := &gokeepasslib.Database{
+		Header:      gokeepasslib.NewHeader(),
+		Credentials: gokeepasslib.NewPasswordCredentials("eleven-person-crew"),
+		Content: &gokeepasslib.DBContent{
+			Meta: meta,
+			Root: &gokeepasslib.RootData{Groups: []gokeepasslib.Group{root}},
+		},
+	}
+	encoded := encodeKDBXForTest(t, db)
+
+	model, config, err := LoadKDBXWithConfig(bytes.NewReader(encoded), MasterKey{Password: "eleven-person-crew"})
+	if err != nil {
+		t.Fatalf("LoadKDBXWithConfig(duplicate-root recycle wrapper) error = %v", err)
+	}
+	if !config.InvalidRecycleRootTree {
+		t.Error("LoadKDBXWithConfig(duplicate-root recycle wrapper).InvalidRecycleRootTree = false, want true")
+	}
+	if got := len(model.Entries); got != 3 {
+		t.Errorf("len(LoadKDBX(duplicate-root recycle wrapper).Entries) = %d, want 3 recovered ordinary entries", got)
+	}
+	if got := len(model.RecycleBin); got != 0 {
+		t.Errorf("len(LoadKDBX(duplicate-root recycle wrapper).RecycleBin) = %d, want 0 after rejecting invalid metadata", got)
+	}
+
+	var recovered bytes.Buffer
+	if err := SaveKDBXWithConfigAndKey(&recovered, model, MasterKey{Password: "eleven-person-crew"}, config); err != nil {
+		t.Fatalf("SaveKDBXWithConfigAndKey(recovered duplicate-root recycle wrapper) error = %v", err)
+	}
+	saved := decodeKDBXForTest(t, recovered.Bytes(), "eleven-person-crew")
+	savedRoot := saved.Content.Root.Groups[0]
+	crew := childGroupByName(t, savedRoot, "Crew")
+	if got := len(crew.Entries); got != 1 {
+		t.Errorf("len(recovered duplicate-root vault Crew.Entries) = %d, want 1", got)
+	}
+	if got := len(savedRoot.Entries); got != 1 {
+		t.Errorf("len(recovered duplicate-root vault root.Entries) = %d, want 1", got)
+	}
+}
+
 func TestLoadKDBXTreatsDisabledRecycleBinAsOrdinaryGroup(t *testing.T) {
 	t.Parallel()
 

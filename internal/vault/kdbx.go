@@ -18,12 +18,13 @@ import (
 )
 
 type KDBXConfig struct {
-	Header              *gokeepasslib.DBHeader
-	InnerHeader         *gokeepasslib.InnerHeader
-	GroupUUIDs          map[string]gokeepasslib.UUID
-	TemplatesGroupUUID  gokeepasslib.UUID
-	RecycleBinGroupUUID gokeepasslib.UUID
-	LegacyMultiRootTree bool
+	Header                 *gokeepasslib.DBHeader
+	InnerHeader            *gokeepasslib.InnerHeader
+	GroupUUIDs             map[string]gokeepasslib.UUID
+	TemplatesGroupUUID     gokeepasslib.UUID
+	RecycleBinGroupUUID    gokeepasslib.UUID
+	LegacyMultiRootTree    bool
+	InvalidRecycleRootTree bool
 }
 
 var ErrInvalidMasterKey = errors.New("invalid master key")
@@ -574,6 +575,7 @@ func LoadKDBXWithConfig(r io.Reader, key MasterKey) (Model, *KDBXConfig, error) 
 		return Model{}, nil, fmt.Errorf("unlock protected entries: %w", err)
 	}
 
+	invalidRecycleRootTree := repairInvalidRecycleRootTree(db)
 	tree := loadTreeContextForDatabase(db)
 	model := Model{RootGroupName: tree.rootName}
 	for _, group := range db.Content.Root.Groups {
@@ -582,13 +584,40 @@ func LoadKDBXWithConfig(r io.Reader, key MasterKey) (Model, *KDBXConfig, error) 
 	model.RemoteProfiles = remoteProfilesFromMeta(db.Content.Meta)
 
 	return model, &KDBXConfig{
-		Header:              cloneHeader(db.Header),
-		InnerHeader:         cloneInnerHeader(db.Content.InnerHeader),
-		GroupUUIDs:          tree.groupUUIDs,
-		TemplatesGroupUUID:  tree.templatesUUID,
-		RecycleBinGroupUUID: tree.recycleBinUUID,
-		LegacyMultiRootTree: tree.legacyMultiRoot,
+		Header:                 cloneHeader(db.Header),
+		InnerHeader:            cloneInnerHeader(db.Content.InnerHeader),
+		GroupUUIDs:             tree.groupUUIDs,
+		TemplatesGroupUUID:     tree.templatesUUID,
+		RecycleBinGroupUUID:    tree.recycleBinUUID,
+		LegacyMultiRootTree:    tree.legacyMultiRoot,
+		InvalidRecycleRootTree: invalidRecycleRootTree,
 	}, nil
+}
+
+func repairInvalidRecycleRootTree(db *gokeepasslib.Database) bool {
+	if db.Content == nil || db.Content.Root == nil || db.Content.Meta == nil || len(db.Content.Root.Groups) != 1 {
+		return false
+	}
+	root := &db.Content.Root.Groups[0]
+	meta := db.Content.Meta
+	if !meta.RecycleBinEnabled.Bool || !root.UUID.Compare(meta.RecycleBinUUID) {
+		return false
+	}
+
+	// A KeePass recycle bin must be a descendant of the database root. Older
+	// KeePassGO builds could instead assign the root UUID to both the recycle-bin
+	// metadata and a generated wrapper. Unwrap that exact invalid shape so all
+	// entries remain visible, then clear the unusable recycle-bin designation.
+	if len(root.Entries) == 0 && len(root.Groups) == 1 {
+		wrapper := root.Groups[0]
+		if wrapper.Name == recycleBinRoot && wrapper.UUID.Compare(root.UUID) {
+			root.Entries = wrapper.Entries
+			root.Groups = wrapper.Groups
+		}
+	}
+	meta.RecycleBinEnabled = w.NewBoolWrapper(false)
+	meta.RecycleBinUUID = gokeepasslib.UUID{}
+	return true
 }
 
 func loadTreeContextForDatabase(db *gokeepasslib.Database) loadTreeContext {
@@ -601,11 +630,13 @@ func loadTreeContextForDatabase(db *gokeepasslib.Database) loadTreeContext {
 	}
 
 	if db.Content.Meta != nil {
-		if uuid, ok := parseUUID(db.Content.Meta.EntryTemplatesGroup); ok {
+		if uuid, ok := parseUUID(db.Content.Meta.EntryTemplatesGroup); ok && !isSoleDatabaseRootUUID(groups, uuid) {
 			tree.templatesUUID = uuid
 			tree.hasTemplates = true
 		}
-		if db.Content.Meta.RecycleBinEnabled.Bool && !isZeroUUID(db.Content.Meta.RecycleBinUUID) {
+		if db.Content.Meta.RecycleBinEnabled.Bool &&
+			!isZeroUUID(db.Content.Meta.RecycleBinUUID) &&
+			!isSoleDatabaseRootUUID(groups, db.Content.Meta.RecycleBinUUID) {
 			tree.recycleBinUUID = db.Content.Meta.RecycleBinUUID
 			tree.hasRecycleBin = true
 		}
@@ -627,6 +658,10 @@ func loadTreeContextForDatabase(db *gokeepasslib.Database) loadTreeContext {
 		}
 	}
 	return tree
+}
+
+func isSoleDatabaseRootUUID(groups []gokeepasslib.Group, uuid gokeepasslib.UUID) bool {
+	return len(groups) == 1 && groups[0].UUID.Compare(uuid)
 }
 
 func rootContextForGroups(groups []gokeepasslib.Group) (string, bool) {

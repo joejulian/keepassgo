@@ -17,6 +17,7 @@ KeePassGO supports the following KDBX security workflows today:
 - preserve an existing KeePass root group's name and UUID across open/save cycles
 - identify template and recycle-bin groups through KeePass metadata UUIDs instead of reserved names
 - automatically migrate legacy KeePassGO files that used sibling `keepass`, `Templates`, and `Recycle Bin` root groups
+- automatically repair vaults written with the database root incorrectly designated as the recycle bin, including the duplicate-root wrapper emitted by affected KeePassGO builds
 
 What "preserve" means:
 
@@ -24,6 +25,7 @@ What "preserve" means:
 - this applies to local and WebDAV-backed vault sessions
 - local legacy-tree migration uses an atomic file replacement
 - WebDAV legacy-tree migration uses the fetched ETag; if migration cannot be saved, the vault still opens and reports that migration is deferred until a later save
+- invalid recycle-root repair makes every recovered subtree visible as ordinary vault data and disables the invalid recycle-bin marker rather than guessing which recovered entries were deleted
 
 Current explicit limitations:
 
