@@ -929,6 +929,37 @@ func TestLoadKDBXUsesGroupUUIDMetadataForTemplatesAndRecycleBin(t *testing.T) {
 	}
 }
 
+func TestLoadKDBXTreatsDisabledRecycleBinAsOrdinaryGroup(t *testing.T) {
+	t.Parallel()
+
+	discardedPlans := mustGroup("Discarded Plans", mustEntry("Unused Route", "linus", "https://routes.example.invalid", "pinch"))
+	meta := gokeepasslib.NewMetaData()
+	meta.RecycleBinEnabled = w.NewBoolWrapper(false)
+	meta.RecycleBinUUID = discardedPlans.UUID
+	db := &gokeepasslib.Database{
+		Header:      gokeepasslib.NewHeader(),
+		Credentials: gokeepasslib.NewPasswordCredentials("eleven-person-crew"),
+		Content: &gokeepasslib.DBContent{
+			Meta: meta,
+			Root: &gokeepasslib.RootData{Groups: []gokeepasslib.Group{
+				mustGroup("Ocean's Eleven", discardedPlans),
+			}},
+		},
+	}
+	encoded := encodeKDBXForTest(t, db)
+
+	model, err := LoadKDBX(bytes.NewReader(encoded), "eleven-person-crew")
+	if err != nil {
+		t.Fatalf("LoadKDBX(disabled recycle-bin vault) error = %v", err)
+	}
+	if got := len(model.Entries); got != 1 {
+		t.Errorf("len(LoadKDBX(disabled recycle-bin vault).Entries) = %d, want 1 ordinary entry", got)
+	}
+	if got := len(model.RecycleBin); got != 0 {
+		t.Errorf("len(LoadKDBX(disabled recycle-bin vault).RecycleBin) = %d, want 0", got)
+	}
+}
+
 func TestLegacyKeePassGOMultiRootVaultMigratesOnSave(t *testing.T) {
 	t.Parallel()
 

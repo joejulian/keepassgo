@@ -616,7 +616,7 @@ func loadTreeContextForDatabase(db *gokeepasslib.Database) loadTreeContext {
 			tree.templatesUUID = uuid
 			tree.hasTemplates = true
 		}
-		if !isZeroUUID(db.Content.Meta.RecycleBinUUID) {
+		if db.Content.Meta.RecycleBinEnabled.Bool && !isZeroUUID(db.Content.Meta.RecycleBinUUID) {
 			tree.recycleBinUUID = db.Content.Meta.RecycleBinUUID
 			tree.hasRecycleBin = true
 		}
