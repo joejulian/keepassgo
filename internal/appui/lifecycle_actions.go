@@ -21,6 +21,21 @@ import (
 
 var pendingSharedLookupURLPattern = regexp.MustCompile(`https?://[^\s<>"']+`)
 
+// finishOpeningVault runs the bookkeeping every create/open/unlock
+// completion path needs once the vault is current: leave edit mode,
+// repair any entry left with an empty ID by an older build (which
+// collides with the empty-string "nothing selected" sentinel), and
+// refresh the visible entry list.
+func (u *ui) finishOpeningVault() error {
+	u.editingEntry = false
+	u.clearPendingEntryTransition()
+	if err := u.state.RepairEmptyEntryIDs(); err != nil {
+		return err
+	}
+	u.filter()
+	return nil
+}
+
 func (u *ui) createVaultAction() error {
 	key, err := u.currentMasterKey()
 	defer u.clearMasterPassword()
@@ -53,9 +68,7 @@ func (u *ui) createVaultAction() error {
 	u.resetPasswordPeek()
 	u.adoptStateCurrentPath()
 	u.loadSecuritySettingsFromSession()
-	u.editingEntry = false
-	u.filter()
-	return nil
+	return u.finishOpeningVault()
 }
 
 func (u *ui) openVaultAction() error {
@@ -80,8 +93,9 @@ func (u *ui) openVaultAction() error {
 		u.showStatusMessage("Remote sync on open failed: " + err.Error())
 	}
 	u.loadSecuritySettingsFromSession()
-	u.editingEntry = false
-	u.filter()
+	if err := u.finishOpeningVault(); err != nil {
+		return err
+	}
 	u.applyPendingSharedLookup()
 	u.applyPendingLifecycleOpenIntent()
 	return nil
@@ -123,8 +137,9 @@ func (u *ui) startOpenVaultAction() {
 				u.showStatusMessage("Remote sync on open failed: " + err.Error())
 			}
 			u.loadSecuritySettingsFromSession()
-			u.editingEntry = false
-			u.filter()
+			if err := u.finishOpeningVault(); err != nil {
+				return err
+			}
 			u.applyPendingSharedLookup()
 			u.applyPendingLifecycleOpenIntent()
 			return nil
@@ -209,9 +224,7 @@ func (u *ui) openRemoteAction() error {
 		u.resetPasswordPeek()
 		u.restoreRecentRemoteGroup(resolved.Profile.BaseURL, resolved.Profile.Path)
 		u.loadSecuritySettingsFromSession()
-		u.editingEntry = false
-		u.filter()
-		return nil
+		return u.finishOpeningVault()
 	}
 	client := webdav.Client{
 		BaseURL:  strings.TrimSpace(u.remoteBaseURL.Text()),
@@ -231,9 +244,7 @@ func (u *ui) openRemoteAction() error {
 	u.resetPasswordPeek()
 	u.restoreRecentRemoteGroup(strings.TrimSpace(u.remoteBaseURL.Text()), strings.TrimSpace(u.remotePath.Text()))
 	u.loadSecuritySettingsFromSession()
-	u.editingEntry = false
-	u.filter()
-	return nil
+	return u.finishOpeningVault()
 }
 
 func (u *ui) startOpenRemoteAction() {
@@ -287,9 +298,7 @@ func (u *ui) startOpenRemoteAction() {
 				u.resetPasswordPeek()
 				u.restoreRecentRemoteGroup(resolved.Profile.BaseURL, resolved.Profile.Path)
 				u.loadSecuritySettingsFromSession()
-				u.editingEntry = false
-				u.filter()
-				return nil
+				return u.finishOpeningVault()
 			}, nil
 		}
 		if u.hasOpenVault() {
@@ -322,8 +331,9 @@ func (u *ui) startOpenRemoteAction() {
 			u.resetPasswordPeek()
 			u.restoreRecentRemoteGroup(strings.TrimSpace(u.remoteBaseURL.Text()), remotePath)
 			u.loadSecuritySettingsFromSession()
-			u.editingEntry = false
-			u.filter()
+			if err := u.finishOpeningVault(); err != nil {
+				return err
+			}
 			return nil
 		}, nil
 	})
@@ -337,7 +347,10 @@ func (u *ui) lockAction() error {
 	u.requestMasterPassFocus = true
 	u.adoptStateCurrentPath()
 	u.resetPasswordPeek()
+	// Lock is never blocked by an unsaved draft. Security takes precedence;
+	// locking explicitly discards editor-only changes and pending navigation.
 	u.editingEntry = false
+	u.clearPendingEntryTransition()
 	u.filter()
 	return nil
 }
@@ -354,9 +367,7 @@ func (u *ui) unlockAction() error {
 	u.resetPasswordPeek()
 	u.adoptStateCurrentPath()
 	u.loadSecuritySettingsFromSession()
-	u.editingEntry = false
-	u.filter()
-	return nil
+	return u.finishOpeningVault()
 }
 
 func (u *ui) startUnlockAction() {
@@ -383,9 +394,7 @@ func (u *ui) startUnlockAction() {
 			u.resetPasswordPeek()
 			u.adoptStateCurrentPath()
 			u.loadSecuritySettingsFromSession()
-			u.editingEntry = false
-			u.filter()
-			return nil
+			return u.finishOpeningVault()
 		}, nil
 	})
 }

@@ -150,6 +150,10 @@ func (u *ui) accessibilityLabel(id focusID) string {
 	switch {
 	case id == focusSearch:
 		return "Search vault"
+	case id == focusKeepEditingEntry:
+		return "Keep editing the current entry"
+	case id == focusDiscardEntryChanges:
+		return "Discard changes and continue"
 	case strings.HasPrefix(string(id), "breadcrumb:"):
 		index := focusIndex(id)
 		crumbs := u.breadcrumbLabels()

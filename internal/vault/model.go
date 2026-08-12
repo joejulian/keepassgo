@@ -2,6 +2,7 @@ package vault
 
 import (
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 )
@@ -52,6 +53,25 @@ type Model struct {
 	RootGroupName  string
 	TemplatesPath  []string
 	RecycleBinPath []string
+}
+
+// Clone returns a deep copy whose entries and collection storage can be
+// mutated without changing the original model.
+func (m Model) Clone() Model {
+	clone := m
+	clone.Entries = cloneHistory(m.Entries)
+	clone.Templates = cloneHistory(m.Templates)
+	clone.RecycleBin = cloneHistory(m.RecycleBin)
+	clone.RemoteProfiles = slices.Clone(m.RemoteProfiles)
+	if len(m.Groups) == 0 {
+		clone.Groups = nil
+		return clone
+	}
+	clone.Groups = make([][]string, len(m.Groups))
+	for i := range m.Groups {
+		clone.Groups[i] = slices.Clone(m.Groups[i])
+	}
+	return clone
 }
 
 func (m Model) ChildGroups(path []string) []string {
@@ -170,6 +190,106 @@ func (m Model) Search(query string) []SearchResult {
 		}
 	})
 	return results
+}
+
+const maxUniqueEntryIDAttempts = 32
+
+type entryCollection uint8
+
+const (
+	entryCollectionEntries entryCollection = iota + 1
+	entryCollectionTemplates
+	entryCollectionRecycleBin
+)
+
+type entryIDAssignment struct {
+	collection entryCollection
+	index      int
+	id         string
+}
+
+// NewUniqueEntryID returns a cryptographically random ID that does not collide
+// with an entry, template, recycled entry, or history version in the model.
+func (m Model) NewUniqueEntryID() (string, error) {
+	return m.newUniqueEntryID(m.entryIDSet(), NewEntryID)
+}
+
+// RepairEmptyEntryIDs assigns collision-free IDs to entries, templates, and
+// recycled entries whose IDs are empty. It leaves the model unchanged if ID
+// generation fails.
+func (m *Model) RepairEmptyEntryIDs() (int, error) {
+	return m.repairEmptyEntryIDs(NewEntryID)
+}
+
+func (m *Model) repairEmptyEntryIDs(generate func() (string, error)) (int, error) {
+	used := m.entryIDSet()
+	var assignments []entryIDAssignment
+	collect := func(collection entryCollection, entries []Entry) error {
+		for i := range entries {
+			if strings.TrimSpace(entries[i].ID) != "" {
+				continue
+			}
+			id, err := m.newUniqueEntryID(used, generate)
+			if err != nil {
+				return err
+			}
+			used[id] = true
+			assignments = append(assignments, entryIDAssignment{collection: collection, index: i, id: id})
+		}
+		return nil
+	}
+	if err := collect(entryCollectionEntries, m.Entries); err != nil {
+		return 0, err
+	}
+	if err := collect(entryCollectionTemplates, m.Templates); err != nil {
+		return 0, err
+	}
+	if err := collect(entryCollectionRecycleBin, m.RecycleBin); err != nil {
+		return 0, err
+	}
+
+	for _, assignment := range assignments {
+		switch assignment.collection {
+		case entryCollectionEntries:
+			m.Entries[assignment.index].ID = assignment.id
+		case entryCollectionTemplates:
+			m.Templates[assignment.index].ID = assignment.id
+		case entryCollectionRecycleBin:
+			m.RecycleBin[assignment.index].ID = assignment.id
+		}
+	}
+	return len(assignments), nil
+}
+
+func (m Model) newUniqueEntryID(used map[string]bool, generate func() (string, error)) (string, error) {
+	for range maxUniqueEntryIDAttempts {
+		id, err := generate()
+		if err != nil {
+			return "", err
+		}
+		if strings.TrimSpace(id) == "" || used[id] {
+			continue
+		}
+		return id, nil
+	}
+	return "", fmt.Errorf("generate unique entry ID after %d attempts", maxUniqueEntryIDAttempts)
+}
+
+func (m Model) entryIDSet() map[string]bool {
+	used := make(map[string]bool, len(m.Entries)+len(m.Templates)+len(m.RecycleBin))
+	var collect func([]Entry)
+	collect = func(entries []Entry) {
+		for _, entry := range entries {
+			if id := strings.TrimSpace(entry.ID); id != "" {
+				used[id] = true
+			}
+			collect(entry.History)
+		}
+	}
+	collect(m.Entries)
+	collect(m.Templates)
+	collect(m.RecycleBin)
+	return used
 }
 
 func (m *Model) UpsertEntry(entry Entry) {

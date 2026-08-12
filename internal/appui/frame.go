@@ -574,7 +574,11 @@ func (u *ui) syncPhoneGroupBrowser(path []string) {
 	u.phoneGroupBrowserExpanded = len(u.displayEntryPath(path)) == 0
 }
 
-func (u *ui) setCurrentPath(path []string) {
+func (u *ui) setCurrentPath(path []string) bool {
+	return u.requestEntryTransition(entryTransition{kind: entryTransitionPath, path: path})
+}
+
+func (u *ui) applyCurrentPath(path []string) {
 	u.currentPath = append([]string(nil), path...)
 	u.state.NavigateToPath(path)
 	u.syncedPath = append([]string(nil), path...)
@@ -701,6 +705,7 @@ func (u *ui) layout(gtx layout.Context) layout.Dimensions {
 	u.phoneMainMenuCall = op.CallOp{}
 	u.syncHostedAPI()
 	u.filter()
+	u.handleEntryInputUpdates(gtx)
 	u.processShortcuts(gtx)
 	u.clearPendingFocusIfRequested(gtx)
 	u.handleLifecycleClicks(gtx)
@@ -1243,17 +1248,22 @@ func (u *ui) handleVaultAndEntryClicks(gtx layout.Context) {
 func (u *ui) handleEntryEditorClicks(gtx layout.Context) {
 	for u.editEntry.Clicked(gtx) {
 		u.editingEntry = true
+		u.clearPendingEntryTransition()
 		u.loadSelectedEntryIntoEditor()
 	}
 	for u.cancelEdit.Clicked(gtx) {
 		u.editingEntry = false
+		u.clearPendingEntryTransition()
 		u.loadSelectedEntryIntoEditor()
 	}
 	for u.addEntry.Clicked(gtx) {
-		u.state.BeginNewEntry()
-		u.loadSelectedEntryIntoEditor()
-		u.entryPath.SetText(strings.Join(u.displayPath(), " / "))
-		u.editingEntry = true
+		u.requestEntryTransition(entryTransition{kind: entryTransitionNew})
+	}
+	for u.confirmSwitchEntry.Clicked(gtx) {
+		u.confirmPendingEntryTransition()
+	}
+	for u.cancelSwitchEntry.Clicked(gtx) {
+		u.cancelPendingEntryTransition()
 	}
 }
 
@@ -1382,6 +1392,39 @@ func (u *ui) handleInputUpdates(gtx layout.Context) {
 	}
 	if _, changed := u.search.Update(gtx); changed {
 		u.filter()
+	}
+}
+
+// handleEntryInputUpdates applies queued editor and IME changes before click
+// handlers inspect draft state. On Android, tapping a navigation target can
+// commit an active composition in the same frame as the click; processing the
+// editors first prevents the navigation guard from seeing stale text.
+func (u *ui) handleEntryInputUpdates(gtx layout.Context) {
+	editors := []*widget.Editor{
+		&u.entryID,
+		&u.entryTitle,
+		&u.entryUsername,
+		&u.entryPassword,
+		&u.entryURL,
+		&u.entryNotes,
+		&u.entryTags,
+		&u.entryPath,
+		&u.entryFields,
+		&u.passwordProfile,
+		&u.historyIndex,
+	}
+	for i := range u.customFieldKeys {
+		editors = append(editors, &u.customFieldKeys[i])
+	}
+	for i := range u.customFieldValues {
+		editors = append(editors, &u.customFieldValues[i])
+	}
+	for _, editor := range editors {
+		for {
+			if _, ok := editor.Update(gtx); !ok {
+				break
+			}
+		}
 	}
 }
 

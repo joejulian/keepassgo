@@ -1064,6 +1064,52 @@ func (u *ui) entryEditorPanel(gtx layout.Context) layout.Dimensions {
 	)
 }
 
+// pendingSwitchEntryBanner presents a fixed confirmation above the scrollable
+// editor so the decision remains visible on desktop, phone, and tablet layouts.
+func (u *ui) pendingSwitchEntryBanner(gtx layout.Context) layout.Dimensions {
+	label := u.pendingEntryTransitionLabel()
+	if label == "" {
+		return layout.Dimensions{}
+	}
+	return compactCard(gtx, func(gtx layout.Context) layout.Dimensions {
+		return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+				lbl := material.Label(u.theme, unit.Sp(12), label)
+				lbl.Color = mutedColor
+				return lbl.Layout(gtx)
+			}),
+			layout.Rigid(layout.Spacer{Height: unit.Dp(6)}.Layout),
+			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+				return layout.Flex{Spacing: layout.SpaceStart}.Layout(gtx,
+					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+						return u.entryTransitionConfirmationButton(gtx, &u.cancelSwitchEntry, "Keep Editing", focusKeepEditingEntry, false)
+					}),
+					layout.Rigid(layout.Spacer{Width: unit.Dp(6)}.Layout),
+					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+						return u.entryTransitionConfirmationButton(gtx, &u.confirmSwitchEntry, "Discard Changes", focusDiscardEntryChanges, true)
+					}),
+				)
+			}),
+		)
+	})
+}
+
+func (u *ui) entryTransitionConfirmationButton(gtx layout.Context, click *widget.Clickable, label string, focus focusID, destructive bool) layout.Dimensions {
+	button := material.Button(u.theme, click, label)
+	button.Background, button.Color = buttonFocusColors(u.accessibilityPrefs, u.isFocused(focus))
+	if destructive {
+		button.Background = color.NRGBA{R: 246, G: 226, B: 224, A: 255}
+		button.Color = color.NRGBA{R: 128, G: 39, B: 34, A: 255}
+		if u.isFocused(focus) {
+			button.Background = color.NRGBA{R: 237, G: 207, B: 203, A: 255}
+		}
+	}
+	button.CornerRadius = unit.Dp(10)
+	button.TextSize = unit.Sp(14)
+	button.Inset = layout.Inset{Top: 7, Bottom: 7, Left: 10, Right: 10}
+	return button.Layout(gtx)
+}
+
 func labeledEditor(th *material.Theme, label string, editor *widget.Editor, sensitive bool) layout.Widget {
 	return labeledEditorWithFocus(th, defaultAccessibilityPreferences(), label, editor, sensitive, false)
 }

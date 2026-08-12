@@ -190,6 +190,36 @@ func TestSaveKDBXRoundTripsModel(t *testing.T) {
 	}
 }
 
+func TestLegacyBlankEntryIDBecomesStableAcrossKDBXSaveAndReopen(t *testing.T) {
+	t.Parallel()
+
+	model := Model{Entries: []Entry{{Title: "Danny Ocean", Path: []string{"Root", "Bellagio"}}}}
+	var first bytes.Buffer
+	if err := SaveKDBX(&first, model, "eleven-person-crew"); err != nil {
+		t.Fatalf("SaveKDBX(legacy model) error = %v", err)
+	}
+	loaded, err := LoadKDBX(bytes.NewReader(first.Bytes()), "eleven-person-crew")
+	if err != nil {
+		t.Fatalf("LoadKDBX(legacy model) error = %v", err)
+	}
+	if len(loaded.Entries) != 1 || loaded.Entries[0].ID == "" {
+		t.Fatalf("LoadKDBX(legacy model).Entries = %#v, want one entry with a repaired ID", loaded.Entries)
+	}
+	firstID := loaded.Entries[0].ID
+
+	var second bytes.Buffer
+	if err := SaveKDBX(&second, loaded, "eleven-person-crew"); err != nil {
+		t.Fatalf("SaveKDBX(repaired model) error = %v", err)
+	}
+	reopened, err := LoadKDBX(bytes.NewReader(second.Bytes()), "eleven-person-crew")
+	if err != nil {
+		t.Fatalf("LoadKDBX(repaired model) error = %v", err)
+	}
+	if len(reopened.Entries) != 1 || reopened.Entries[0].ID != firstID {
+		t.Fatalf("reopened entry ID = %q, want stable repaired ID %q", reopened.Entries[0].ID, firstID)
+	}
+}
+
 func TestSaveKDBXRoundTripsTemplates(t *testing.T) {
 	t.Parallel()
 

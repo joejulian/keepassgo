@@ -869,6 +869,134 @@ func TestUpsertEntryPersistsEntryAndSelectsIt(t *testing.T) {
 	}
 }
 
+// A brand-new entry from the "Add Entry" flow reaches UpsertEntry with an
+// empty ID (nothing ever assigned one). Storing it with ID == "" collides
+// with the empty-string sentinel this app uses everywhere for "nothing
+// selected", making the entry impossible to deselect and impossible to
+// hide behind a blank "add another entry" form afterward.
+func TestUpsertEntryAssignsAFreshIDWhenEntryHasNone(t *testing.T) {
+	t.Parallel()
+
+	sess := &mutableStubSession{model: vault.Model{}}
+	state := State{Session: sess}
+
+	entry := vault.Entry{Title: "Danny Ocean"}
+	if err := state.UpsertEntry(entry); err != nil {
+		t.Fatalf("UpsertEntry() error = %v", err)
+	}
+
+	if state.SelectedEntryID == "" {
+		t.Fatal("SelectedEntryID is empty after creating a new entry, want a real generated ID")
+	}
+
+	got, err := state.VisibleEntries()
+	if err != nil {
+		t.Fatalf("VisibleEntries() error = %v", err)
+	}
+	if len(got) != 1 || got[0].ID == "" {
+		t.Fatalf("VisibleEntries() = %#v, want one entry with a non-empty ID", got)
+	}
+	if got[0].ID != state.SelectedEntryID {
+		t.Fatalf("stored entry ID %q does not match SelectedEntryID %q", got[0].ID, state.SelectedEntryID)
+	}
+}
+
+func TestRepairEmptyEntryIDsFixesAnAlreadyCorruptedVault(t *testing.T) {
+	t.Parallel()
+
+	sess := &mutableStubSession{
+		model: vault.Model{
+			Entries: []vault.Entry{{ID: "", Title: "Danny Ocean"}},
+		},
+	}
+	state := State{Session: sess}
+
+	if err := state.RepairEmptyEntryIDs(); err != nil {
+		t.Fatalf("RepairEmptyEntryIDs() error = %v", err)
+	}
+
+	got, err := state.VisibleEntries()
+	if err != nil {
+		t.Fatalf("VisibleEntries() error = %v", err)
+	}
+	if len(got) != 1 || got[0].ID == "" {
+		t.Fatalf("VisibleEntries() = %#v, want one entry with a non-empty ID", got)
+	}
+	if !state.Dirty {
+		t.Fatal("Dirty = false, want true after repairing a corrupted vault")
+	}
+}
+
+func TestRepairEmptyEntryIDsAutoSavesLocalVault(t *testing.T) {
+	t.Parallel()
+
+	sess := &mutableSaveableStubSession{
+		model:         vault.Model{Entries: []vault.Entry{{Title: "Rusty Ryan"}}},
+		hasSaveTarget: true,
+	}
+	state := State{Session: sess}
+
+	if err := state.RepairEmptyEntryIDs(); err != nil {
+		t.Fatalf("RepairEmptyEntryIDs() error = %v", err)
+	}
+	if sess.saveCalls != 1 {
+		t.Errorf("Save() calls = %d, want 1", sess.saveCalls)
+	}
+	if state.Dirty {
+		t.Error("Dirty = true after successful local autosave, want false")
+	}
+	if gotID := sess.model.Entries[0].ID; gotID == "" {
+		t.Error("repaired Rusty Ryan entry ID is empty")
+	}
+}
+
+func TestRepairEmptyEntryIDsKeepsRemoteRepairLocalWhenRemoteAutoSaveIsDisabled(t *testing.T) {
+	t.Parallel()
+
+	sess := &mutableSaveableStubSession{
+		model:         vault.Model{Entries: []vault.Entry{{Title: "Linus Caldwell"}}},
+		hasSaveTarget: true,
+		remote:        true,
+	}
+	state := State{Session: sess, AutoSaveRemote: false}
+
+	if err := state.RepairEmptyEntryIDs(); err != nil {
+		t.Fatalf("RepairEmptyEntryIDs() error = %v", err)
+	}
+	if sess.saveCalls != 0 {
+		t.Errorf("Save() calls = %d, want 0 while remote autosave is disabled", sess.saveCalls)
+	}
+	if !state.Dirty {
+		t.Error("Dirty = false after local-only remote repair, want true")
+	}
+	if gotID := sess.model.Entries[0].ID; gotID == "" {
+		t.Error("repaired Linus Caldwell entry ID is empty")
+	}
+}
+
+func TestRepairEmptyEntryIDsRollsBackWhenAutoSaveFails(t *testing.T) {
+	t.Parallel()
+
+	wantErr := errors.New("Bellagio vault write failed")
+	sess := &mutableSaveableStubSession{
+		model:         vault.Model{Entries: []vault.Entry{{Title: "Basher Tarr"}}},
+		saveErr:       wantErr,
+		hasSaveTarget: true,
+	}
+	state := State{Session: sess}
+
+	err := state.RepairEmptyEntryIDs()
+	if !errors.Is(err, wantErr) {
+		t.Fatalf("RepairEmptyEntryIDs() error = %v, want errors.Is(_, %v)", err, wantErr)
+	}
+	if gotID := sess.model.Entries[0].ID; gotID != "" {
+		t.Errorf("entry ID after failed autosave = %q, want rolled back to empty", gotID)
+	}
+	if state.Dirty {
+		t.Error("Dirty = true after rolled-back repair, want original false state")
+	}
+}
+
 func TestInstantiateTemplateCreatesEntryAndSelectsIt(t *testing.T) {
 	t.Parallel()
 

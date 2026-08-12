@@ -4,6 +4,8 @@ import (
 	"errors"
 	"slices"
 	"testing"
+
+	"github.com/tobischo/gokeepasslib/v3"
 )
 
 func testModel() Model {
@@ -339,5 +341,135 @@ func TestDeleteEmptyGroupRemovesItFromNavigation(t *testing.T) {
 	want := []string{"Home Assistant", "Internet"}
 	if !slices.Equal(got, want) {
 		t.Fatalf("ChildGroups() = %v, want %v", got, want)
+	}
+}
+
+func TestNewEntryIDReturnsUniqueNonEmptyIDs(t *testing.T) {
+	a, err := NewEntryID()
+	if err != nil {
+		t.Fatalf("NewEntryID() error = %v", err)
+	}
+	b, err := NewEntryID()
+	if err != nil {
+		t.Fatalf("NewEntryID() error = %v", err)
+	}
+
+	if a == "" || b == "" {
+		t.Fatalf("NewEntryID() returned an empty ID: %q, %q", a, b)
+	}
+	if a == b {
+		t.Fatalf("NewEntryID() returned the same ID twice: %q", a)
+	}
+	if uuid := uuidForEntryID(a); uuid == (gokeepasslib.UUID{}) {
+		t.Fatalf("uuidForEntryID(%q) returned the zero UUID -- NewEntryID's format doesn't round-trip", a)
+	}
+}
+
+func TestNewEntryIDReportsEntropyFailure(t *testing.T) {
+	wantErr := errors.New("the Bellagio entropy source is unavailable")
+	_, err := newEntryID(errorReader{err: wantErr})
+	if !errors.Is(err, wantErr) {
+		t.Fatalf("newEntryID(errorReader) error = %v, want errors.Is(_, %v)", err, wantErr)
+	}
+}
+
+type errorReader struct {
+	err error
+}
+
+func (r errorReader) Read([]byte) (int, error) {
+	return 0, r.err
+}
+
+// An empty entry ID collides with the "nothing selected" sentinel used
+// throughout the app (an empty SelectedEntryID), which makes the affected
+// entry impossible to deselect or to hide behind a blank "add entry" form.
+func TestRepairEmptyEntryIDsAssignsFreshIDsToBlankOnes(t *testing.T) {
+	model := Model{
+		Entries:    []Entry{{ID: "", Title: "Danny Ocean"}, {ID: "2", Title: "Bellagio Vault Console"}},
+		Templates:  []Entry{{ID: "", Title: "Casino Login"}},
+		RecycleBin: []Entry{{ID: "", Title: "Discarded Floor Plan"}},
+	}
+
+	got, err := model.RepairEmptyEntryIDs()
+	if err != nil {
+		t.Fatalf("RepairEmptyEntryIDs() error = %v", err)
+	}
+	if got != 3 {
+		t.Fatalf("RepairEmptyEntryIDs() = %d, want 3", got)
+	}
+
+	if model.Entries[0].ID == "" {
+		t.Error("Entries[0].ID still empty after repair")
+	}
+	if model.Entries[1].ID != "2" {
+		t.Errorf("Entries[1].ID = %q, want unchanged (2)", model.Entries[1].ID)
+	}
+	if model.Templates[0].ID == "" {
+		t.Error("Templates[0].ID still empty after repair")
+	}
+	if model.RecycleBin[0].ID == "" {
+		t.Error("RecycleBin[0].ID still empty after repair")
+	}
+	if model.Entries[0].ID == model.Templates[0].ID || model.Entries[0].ID == model.RecycleBin[0].ID {
+		t.Error("repaired IDs collided with each other")
+	}
+}
+
+func TestRepairEmptyEntryIDsIsNoopWhenNothingIsBlank(t *testing.T) {
+	model := testModel()
+
+	got, err := model.RepairEmptyEntryIDs()
+	if err != nil {
+		t.Fatalf("RepairEmptyEntryIDs() error = %v", err)
+	}
+	if got != 0 {
+		t.Fatalf("RepairEmptyEntryIDs() = %d, want 0", got)
+	}
+}
+
+func TestRepairEmptyEntryIDsRetriesCollisionsAcrossVaultCollections(t *testing.T) {
+	model := Model{
+		Entries: []Entry{
+			{ID: "crew-id", Title: "Rusty Ryan", History: []Entry{{ID: "history-id", Title: "Rusty Ryan Before the Heist"}}},
+			{Title: "Linus Caldwell"},
+		},
+		Templates:  []Entry{{ID: "template-id", Title: "Bellagio Blueprint"}},
+		RecycleBin: []Entry{{ID: "recycle-id", Title: "Discarded Casino Map"}},
+	}
+	generated := []string{"crew-id", "template-id", "history-id", "recycle-id", "fresh-linus-id"}
+	next := 0
+
+	got, err := model.repairEmptyEntryIDs(func() (string, error) {
+		id := generated[next]
+		next++
+		return id, nil
+	})
+	if err != nil {
+		t.Fatalf("repairEmptyEntryIDs() error = %v", err)
+	}
+	if got != 1 {
+		t.Fatalf("repairEmptyEntryIDs() = %d, want 1", got)
+	}
+	if gotID := model.Entries[1].ID; gotID != "fresh-linus-id" {
+		t.Errorf("model.Entries[1].ID = %q, want %q", gotID, "fresh-linus-id")
+	}
+}
+
+func TestRepairEmptyEntryIDsDoesNotMutateOnEntropyFailure(t *testing.T) {
+	wantErr := errors.New("the vault drill jammed")
+	model := Model{Entries: []Entry{{Title: "Basher Tarr"}}}
+
+	got, err := model.repairEmptyEntryIDs(func() (string, error) {
+		return "", wantErr
+	})
+	if !errors.Is(err, wantErr) {
+		t.Fatalf("repairEmptyEntryIDs() error = %v, want errors.Is(_, %v)", err, wantErr)
+	}
+	if got != 0 {
+		t.Errorf("repairEmptyEntryIDs() = %d, want 0", got)
+	}
+	if gotID := model.Entries[0].ID; gotID != "" {
+		t.Errorf("model.Entries[0].ID = %q, want empty after failed repair", gotID)
 	}
 }
