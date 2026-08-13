@@ -8,42 +8,62 @@ on:
         required: true
         type: string
 
-permissions:
-  contents: write
+concurrency:
+  group: audited-release-${{ inputs.release_tag }}
+  cancel-in-progress: false
 
 env:
   GO_VERSION: "1.26.1"
   ANDROID_SDK_ROOT: /opt/android-sdk
   ANDROID_NDK_ROOT: /opt/android-sdk/ndk
+  ORIGINAL_APK_CERT_SHA256: 78c608c54795c11a6899aa51a5c4b9ba9cf44674eb25a97db8fd436061657bd5
+  SUCCESSOR_APK_CERT_SHA256: 8775d2eca7e1be4019050d00ceae56a735038627305cb977d5cc03ac47f423cb
 
 jobs:
-  rebuild-release:
+  build-historical:
+    permissions:
+      contents: read
+      releases: none
     runs-on: keepassgo-android
+    outputs:
+      manifest_sha256: ${{ steps.package.outputs.manifest_sha256 }}
     steps:
       - name: Checkout trusted release tooling
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          ref: main
+          ref: ${{ gitea.sha }}
           fetch-depth: 0
           path: release-tools
+          persist-credentials: false
 
-      - name: Validate audited release tag
+      - name: Validate dispatch and audited release tag
         working-directory: release-tools
         shell: bash
         env:
-          RELEASE_TAG: ${{ inputs.release_tag }}
+          DISPATCH_REF: ${{ gitea.ref }}
+          DISPATCH_SHA: ${{ gitea.sha }}
+          RELEASE_TAG_INPUT: ${{ inputs.release_tag }}
         run: |
           set -euo pipefail
-          expected_commit="$(scripts/validate_release_rebuild.sh "${RELEASE_TAG}")"
+          if [[ "${DISPATCH_REF}" != refs/heads/main ]]; then
+            echo "Historical release rebuilds must be dispatched from main." >&2
+            exit 1
+          fi
+          if [[ "$(git rev-parse HEAD)" != "${DISPATCH_SHA}" ]]; then
+            echo "Trusted release tooling does not match the dispatched commit." >&2
+            exit 1
+          fi
+          expected_commit="$(scripts/validate_release_rebuild.sh "${RELEASE_TAG_INPUT}")"
           printf 'EXPECTED_RELEASE_COMMIT=%s\n' "${expected_commit}" >> "${GITHUB_ENV}"
-          printf 'RELEASE_TAG=%s\n' "${RELEASE_TAG}" >> "${GITHUB_ENV}"
+          printf 'RELEASE_TAG=%s\n' "${RELEASE_TAG_INPUT}" >> "${GITHUB_ENV}"
 
       - name: Checkout audited historical source
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ inputs.release_tag }}
           fetch-depth: 0
           path: release-source
+          persist-credentials: false
 
       - name: Verify checked-out release source
         shell: bash
@@ -55,19 +75,32 @@ jobs:
             exit 1
           fi
 
+      - name: Prepare rebuild output
+        shell: bash
+        run: mkdir -p rebuild-output
+
+      - name: Generate pristine historical source SBOM
+        uses: anchore/sbom-action@e22c389904149dbc22b58101806040fa8d37a610 # v0
+        with:
+          format: spdx-json
+          output-file: rebuild-output/keepassgo-source.spdx.json
+          path: release-source
+          upload-artifact: false
+          upload-release-assets: false
+
       - name: Setup Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version: ${{ env.GO_VERSION }}
 
       - name: Setup Java
-        uses: actions/setup-java@v5
+        uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
         with:
           distribution: temurin
           java-version: "25"
 
       - name: Setup Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "22"
 
@@ -91,9 +124,9 @@ jobs:
             libxcursor-dev \
             libxfixes-dev
 
-      - name: Install web-ext
+      - name: Install pinned web-ext
         shell: bash
-        run: npm install -g web-ext
+        run: npm install -g web-ext@10.6.0
 
       - name: Test audited source
         working-directory: release-source
@@ -102,7 +135,7 @@ jobs:
           set -euo pipefail
           state_dir="$(mktemp -d)"
           cleanup_state() {
-            if [ -d "${state_dir}" ]; then
+            if [[ -d "${state_dir}" ]]; then
               rm -r -- "${state_dir}"
             fi
           }
@@ -111,25 +144,12 @@ jobs:
           KEEPASSGO_STATE_DIR="${state_dir}" go test -tags nox11,nowayland,novulkan ./...
           make browser-extension-firefox-lint
 
-      - name: Prepare release output
-        shell: bash
-        run: mkdir -p release-tools/dist
-
-      - name: Generate historical source SBOM
-        uses: anchore/sbom-action@v0
-        with:
-          format: spdx-json
-          output-file: release-tools/dist/keepassgo-source.spdx.json
-          path: release-source
-          upload-artifact: false
-          upload-release-assets: false
-
       - name: Build desktop binaries
         working-directory: release-source
         shell: bash
         run: |
           set -euo pipefail
-          output_dir="$(cd ../release-tools/dist && pwd)"
+          output_dir="$(cd ../rebuild-output && pwd)"
           for target in \
             "linux amd64" \
             "windows amd64" \
@@ -140,38 +160,162 @@ jobs:
             goarch="$2"
             ext=""
             cgo_enabled=0
-            if [[ "${goos}" == "linux" ]]; then
+            if [[ "${goos}" == linux ]]; then
               cgo_enabled=1
             fi
-            if [[ "${goos}" == "windows" ]]; then
+            if [[ "${goos}" == windows ]]; then
               ext=".exe"
             fi
             out="${output_dir}/keepassgo-${goos}-${goarch}${ext}"
             GOOS="${goos}" GOARCH="${goarch}" CGO_ENABLED="${cgo_enabled}" \
-              go build -ldflags "-X git.julianfamily.org/keepassgo/internal/appui.appVersion=${RELEASE_TAG}" -o "${out}" ./cmd/keepassgo
+              go build \
+                -ldflags "-X git.julianfamily.org/keepassgo/internal/appui.appVersion=${RELEASE_TAG}" \
+                -o "${out}" \
+                ./cmd/keepassgo
           done
 
-      - name: Build Android helper jar without forced removal
+      - name: Build unsigned APK with trusted tooling
+        shell: bash
+        run: |
+          set -euo pipefail
+          release-tools/scripts/build_audited_unsigned_apk.sh \
+            release-source \
+            "${RELEASE_TAG}" \
+            rebuild-output/keepassgo-unsigned.apk
+
+      - name: Build Firefox extension
         working-directory: release-source
         shell: bash
         run: |
           set -euo pipefail
-          classes_dir="$(mktemp -d)"
-          cleanup_classes() {
-            if [ -d "${classes_dir}" ]; then
-              rm -r -- "${classes_dir}"
-            fi
-          }
-          trap cleanup_classes EXIT
-          mkdir -p android
-          "${JAVA_HOME}/bin/javac" \
-            -classpath "${ANDROID_SDK_ROOT}/platforms/android-35/android.jar" \
-            -d "${classes_dir}" \
-            $(find androidsrc -name '*.java' | sort)
-          "${JAVA_HOME}/bin/jar" --create --file "$(pwd)/android/keepassgo-android.jar" -C "${classes_dir}" .
+          make browser-extension-firefox-build
+          cp build/browser-extension/keepassgo_browser-0.8.2.zip ../rebuild-output/
 
-      - name: Build APK with rotated signing lineage
-        working-directory: release-source
+      - name: Manifest immutable rebuild inputs
+        id: package
+        shell: bash
+        run: |
+          set -euo pipefail
+          expected_files=(
+            keepassgo-linux-amd64
+            keepassgo-windows-amd64.exe
+            keepassgo-windows-arm64.exe
+            keepassgo-unsigned.apk
+            keepassgo-source.spdx.json
+            keepassgo_browser-0.8.2.zip
+          )
+          for expected_file in "${expected_files[@]}"; do
+            if [[ ! -f "rebuild-output/${expected_file}" || -L "rebuild-output/${expected_file}" ]]; then
+              printf 'missing or unsafe rebuild input: %s\n' "${expected_file}" >&2
+              exit 1
+            fi
+          done
+          actual_names="$(find rebuild-output -mindepth 1 -maxdepth 1 -type f -printf '%f\n' | sort)"
+          expected_names="$(printf '%s\n' "${expected_files[@]}" | sort)"
+          if [[ "${actual_names}" != "${expected_names}" ]]; then
+            echo "Rebuild output contains an unexpected file set." >&2
+            exit 1
+          fi
+          (
+            cd rebuild-output
+            sha256sum "${expected_files[@]}" > rebuild-inputs.sha256
+          )
+          manifest_sha256="$(sha256sum rebuild-output/rebuild-inputs.sha256 | awk '{print $1}')"
+          printf 'manifest_sha256=%s\n' "${manifest_sha256}" >> "${GITHUB_OUTPUT}"
+
+      - name: Upload unsigned rebuild inputs
+        uses: christopherhx/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7 # v4
+        env:
+          NODE_OPTIONS: --use-system-ca
+          SSL_CERT_FILE: /etc/ssl/certs/ca-certificates.crt
+        with:
+          name: audited-release-inputs
+          path: rebuild-output/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+  publish-release:
+    needs: build-historical
+    permissions:
+      contents: read
+      releases: none
+    runs-on: keepassgo-android
+    steps:
+      - name: Checkout trusted release tooling
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ gitea.sha }}
+          fetch-depth: 0
+          path: release-tools
+          persist-credentials: false
+
+      - name: Validate trusted publication context
+        working-directory: release-tools
+        shell: bash
+        env:
+          DISPATCH_REF: ${{ gitea.ref }}
+          DISPATCH_SHA: ${{ gitea.sha }}
+          RELEASE_TAG_INPUT: ${{ inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          if [[ "${DISPATCH_REF}" != refs/heads/main || "$(git rev-parse HEAD)" != "${DISPATCH_SHA}" ]]; then
+            echo "Release publication tooling is not the dispatched main commit." >&2
+            exit 1
+          fi
+          scripts/validate_release_rebuild.sh "${RELEASE_TAG_INPUT}" >/dev/null
+          printf 'RELEASE_TAG=%s\n' "${RELEASE_TAG_INPUT}" >> "${GITHUB_ENV}"
+
+      - name: Download unsigned rebuild inputs
+        uses: christopherhx/gitea-download-artifact@75635f32b4c1c41c4b3d64e8f85210112ed4c9c7 # v4
+        with:
+          name: audited-release-inputs
+          path: rebuild-download
+
+      - name: Verify and extract immutable rebuild inputs
+        shell: bash
+        env:
+          EXPECTED_MANIFEST_SHA256: ${{ needs.build-historical.outputs.manifest_sha256 }}
+        run: |
+          set -euo pipefail
+          manifest_path=rebuild-download/rebuild-inputs.sha256
+          if [[ ! "${EXPECTED_MANIFEST_SHA256}" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "Build job did not emit a valid manifest digest." >&2
+            exit 1
+          fi
+          actual_sha256="$(sha256sum "${manifest_path}" | awk '{print $1}')"
+          if [[ "${actual_sha256}" != "${EXPECTED_MANIFEST_SHA256}" ]]; then
+            echo "Downloaded rebuild manifest does not match the build job digest." >&2
+            exit 1
+          fi
+          expected_entries="$(printf '%s\n' \
+            keepassgo-linux-amd64 \
+            keepassgo-windows-amd64.exe \
+            keepassgo-windows-arm64.exe \
+            keepassgo-unsigned.apk \
+            keepassgo-source.spdx.json \
+            keepassgo_browser-0.8.2.zip \
+            rebuild-inputs.sha256 | sort)"
+          actual_entries="$(find rebuild-download -mindepth 1 -maxdepth 1 -type f -printf '%f\n' | sort)"
+          if [[ "${actual_entries}" != "${expected_entries}" ]]; then
+            echo "Downloaded rebuild inputs contain an unexpected file set." >&2
+            exit 1
+          fi
+          if find rebuild-download -mindepth 1 -maxdepth 1 ! -type f -print -quit | grep -q .; then
+            echo "Downloaded rebuild inputs contain a non-regular entry." >&2
+            exit 1
+          fi
+          (cd rebuild-download && sha256sum -c rebuild-inputs.sha256)
+          mkdir -p release-tools/dist
+          cp rebuild-download/keepassgo-linux-amd64 release-tools/dist/
+          cp rebuild-download/keepassgo-windows-amd64.exe release-tools/dist/
+          cp rebuild-download/keepassgo-windows-arm64.exe release-tools/dist/
+          cp rebuild-download/keepassgo-unsigned.apk release-tools/dist/
+          cp rebuild-download/keepassgo-source.spdx.json release-tools/dist/
+          cp rebuild-download/keepassgo_browser-0.8.2.zip release-tools/dist/
+
+      - name: Sign APK with trusted rotated lineage tooling
+        working-directory: release-tools
         shell: bash
         env:
           APK_SIGNKEY_B64: ${{ secrets.APK_SIGNKEY_B64 }}
@@ -180,18 +324,17 @@ jobs:
         run: |
           set -euo pipefail
           umask 077
-          signing_dir="$(cd ../release-tools && pwd)/build/rebuild-signing"
-          mkdir -p "${signing_dir}"
+          signing_dir="$(mktemp -d)"
           signkey_path="${signing_dir}/android-release.keystore"
           signpass_path="${signing_dir}/android-release.pass"
           signlineage_path="${signing_dir}/android-release.lineage"
           cleanup_signing_material() {
             for secret_path in "${signkey_path}" "${signpass_path}" "${signlineage_path}"; do
-              if [ -f "${secret_path}" ]; then
+              if [[ -f "${secret_path}" ]]; then
                 rm -- "${secret_path}"
               fi
             done
-            if [ -d "${signing_dir}" ]; then
+            if [[ -d "${signing_dir}" ]]; then
               rmdir -- "${signing_dir}"
             fi
           }
@@ -199,27 +342,18 @@ jobs:
           printf '%s' "${APK_SIGNKEY_B64}" | base64 -d > "${signkey_path}"
           printf '%s' "${APK_SIGNPASS}" > "${signpass_path}"
           printf '%s' "${APK_SIGNLINEAGE_B64}" | base64 -d > "${signlineage_path}"
-          make apk-release \
-            APP_VERSION="${RELEASE_TAG}" \
-            RELEASE_SIGNKEY="${signkey_path}" \
-            RELEASE_SIGNPASS_FILE="${signpass_path}"
-          ANDROID_SDK_ROOT="${ANDROID_SDK_ROOT}" \
-            ../release-tools/scripts/sign_android_apk.sh \
-              "$(pwd)/build/keepassgo.apk" \
-              "${signkey_path}" \
-              "${signpass_path}" \
-              "${signlineage_path}"
-          cp build/keepassgo.apk ../release-tools/dist/keepassgo.apk
+          ANDROID_SDK_ROOT="${ANDROID_SDK_ROOT}" scripts/sign_android_apk.sh \
+            dist/keepassgo-unsigned.apk \
+            "${signkey_path}" \
+            "${signpass_path}" \
+            "${signlineage_path}"
+          mv dist/keepassgo-unsigned.apk dist/keepassgo.apk
+          scripts/verify_android_signing_lineage.sh \
+            dist/keepassgo.apk \
+            "${ORIGINAL_APK_CERT_SHA256}" \
+            "${SUCCESSOR_APK_CERT_SHA256}"
 
-      - name: Build Firefox extension
-        working-directory: release-source
-        shell: bash
-        run: |
-          set -euo pipefail
-          make browser-extension-firefox-build
-          cp build/browser-extension/*.zip ../release-tools/dist/
-
-      - name: Generate checksums
+      - name: Generate release checksums
         working-directory: release-tools/dist
         shell: bash
         run: |
@@ -230,10 +364,10 @@ jobs:
             keepassgo-windows-arm64.exe \
             keepassgo.apk \
             keepassgo-source.spdx.json \
-            *.zip > checksums.txt
+            keepassgo_browser-0.8.2.zip > checksums.txt
 
       - name: Install cosign
-        uses: sigstore/cosign-installer@v3.10.1
+        uses: sigstore/cosign-installer@7e8b541eb2e61bf99390e1afd4be13a184e9ebc5 # v3.10.1
         with:
           cosign-release: "v2.6.1"
 
@@ -245,9 +379,10 @@ jobs:
           COSIGN_PASSWORD: ${{ secrets.COSIGN_PASSWORD }}
         run: |
           set -euo pipefail
+          umask 077
           signkey_path="$(mktemp)"
           cleanup_cosign_key() {
-            if [ -f "${signkey_path}" ]; then
+            if [[ -f "${signkey_path}" ]]; then
               rm -- "${signkey_path}"
             fi
           }
@@ -260,30 +395,13 @@ jobs:
           cosign verify-blob --key cosign.pub \
             --signature dist/checksums.txt.sig \
             dist/checksums.txt
-          apksigner_bin="$(find "${ANDROID_SDK_ROOT}/build-tools" -mindepth 2 -maxdepth 2 -type f -name apksigner -print | sort -V | tail -n 1)"
-          test -n "${apksigner_bin}"
-          "${apksigner_bin}" verify --min-sdk-version 28 dist/keepassgo.apk
+          scripts/verify_android_signing_lineage.sh \
+            dist/keepassgo.apk \
+            "${ORIGINAL_APK_CERT_SHA256}" \
+            "${SUCCESSOR_APK_CERT_SHA256}"
 
-      - name: Upload rebuilt CI artifacts
-        uses: christopherhx/gitea-upload-artifact@v4
-        env:
-          NODE_OPTIONS: --use-system-ca
-          SSL_CERT_FILE: /etc/ssl/certs/ca-certificates.crt
-        with:
-          name: keepassgo-rebuild-${{ inputs.release_tag }}-${{ gitea.sha }}
-          path: |
-            release-tools/dist/keepassgo-linux-amd64
-            release-tools/dist/keepassgo-windows-amd64.exe
-            release-tools/dist/keepassgo-windows-arm64.exe
-            release-tools/dist/keepassgo.apk
-            release-tools/dist/*.zip
-            release-tools/dist/checksums.txt
-            release-tools/dist/checksums.txt.sig
-            release-tools/dist/keepassgo-source.spdx.json
-            release-tools/cosign.pub
-          retention-days: 30
-
-      - name: Replace historical release assets
+      - name: Transactionally replace historical release assets
+        working-directory: release-tools
         shell: bash
         env:
           GITEA_TOKEN: ${{ secrets.KEEPASSGO_RELEASE_TOKEN }}
@@ -294,19 +412,39 @@ jobs:
         run: |
           set -euo pipefail
           release_artifacts=(
-            release-tools/dist/keepassgo-linux-amd64
-            release-tools/dist/keepassgo-windows-amd64.exe
-            release-tools/dist/keepassgo-windows-arm64.exe
-            release-tools/dist/keepassgo.apk
-            release-tools/dist/*.zip
-            release-tools/dist/checksums.txt
-            release-tools/dist/checksums.txt.sig
-            release-tools/dist/keepassgo-source.spdx.json
-            release-tools/cosign.pub
+            dist/keepassgo-linux-amd64
+            dist/keepassgo-windows-amd64.exe
+            dist/keepassgo-windows-arm64.exe
+            dist/keepassgo.apk
+            dist/keepassgo_browser-0.8.2.zip
+            dist/checksums.txt
+            dist/checksums.txt.sig
+            dist/keepassgo-source.spdx.json
+            cosign.pub
           )
-          python3 release-tools/scripts/gitea_release.py \
+          python3 scripts/gitea_release.py \
             --server "${GITEA_SERVER_URL}" \
             --repo "${GITEA_REPOSITORY}" \
             --token "${GITEA_TOKEN}" \
             --tag "${RELEASE_TAG}" \
             "${release_artifacts[@]}"
+
+      - name: Upload verified rebuilt CI artifacts
+        uses: christopherhx/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7 # v4
+        env:
+          NODE_OPTIONS: --use-system-ca
+          SSL_CERT_FILE: /etc/ssl/certs/ca-certificates.crt
+        with:
+          name: keepassgo-rebuild-${{ inputs.release_tag }}-${{ gitea.sha }}
+          path: |
+            release-tools/dist/keepassgo-linux-amd64
+            release-tools/dist/keepassgo-windows-amd64.exe
+            release-tools/dist/keepassgo-windows-arm64.exe
+            release-tools/dist/keepassgo.apk
+            release-tools/dist/keepassgo_browser-0.8.2.zip
+            release-tools/dist/checksums.txt
+            release-tools/dist/checksums.txt.sig
+            release-tools/dist/keepassgo-source.spdx.json
+            release-tools/cosign.pub
+          if-no-files-found: error
+          retention-days: 30

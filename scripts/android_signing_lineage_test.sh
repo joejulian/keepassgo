@@ -3,6 +3,7 @@ set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 sign_script="${repo_root}/scripts/sign_android_apk.sh"
+verify_script="${repo_root}/scripts/verify_android_signing_lineage.sh"
 test_dir="$(mktemp -d)"
 
 cleanup() {
@@ -103,9 +104,11 @@ APKSIGNER="${apksigner_bin}" "${sign_script}" \
   "${lineage_file}"
 
 verify_output="$("${apksigner_bin}" verify --min-sdk-version 28 --verbose --print-certs "${apk_path}")"
+old_digest="$("${keytool_bin}" -list -v -keystore "${old_keystore}" -storepass:file "${old_password_file}" | sed -n -E 's/^[[:space:]]*SHA256: //p' | tr -d ':')"
 new_digest="$("${keytool_bin}" -list -v -keystore "${new_keystore}" -storepass:file "${new_password_file}" | sed -n -E 's/^[[:space:]]*SHA256: //p' | tr -d ':')"
 
 printf '%s\n' "${verify_output}" | grep -Fqi "certificate SHA-256 digest: ${new_digest}"
 printf '%s\n' "${verify_output}" | grep -Fq 'Verified using v3 scheme (APK Signature Scheme v3): true'
+APKSIGNER="${apksigner_bin}" "${verify_script}" "${apk_path}" "${old_digest}" "${new_digest}"
 
 printf '%s\n' 'Android signing-lineage behavior test passed.'

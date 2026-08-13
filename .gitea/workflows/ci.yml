@@ -13,34 +13,38 @@ on:
       - main
 
 permissions:
-  contents: write
+  contents: read
+  releases: none
 
 env:
   GO_VERSION: "1.26.1"
   ANDROID_SDK_ROOT: /opt/android-sdk
   ANDROID_NDK_ROOT: /opt/android-sdk/ndk
   DIST_DIR: dist
+  ORIGINAL_APK_CERT_SHA256: 78c608c54795c11a6899aa51a5c4b9ba9cf44674eb25a97db8fd436061657bd5
+  SUCCESSOR_APK_CERT_SHA256: 8775d2eca7e1be4019050d00ceae56a735038627305cb977d5cc03ac47f423cb
 
 jobs:
   lint-test:
     runs-on: keepassgo-android
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Test release versioning
         shell: bash
         run: hack/next-version_test.sh
 
       - name: Setup Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version: ${{ env.GO_VERSION }}
 
       - name: Setup Java
-        uses: actions/setup-java@v5
+        uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
         with:
           distribution: temurin
           java-version: "25"
@@ -53,8 +57,12 @@ jobs:
         shell: bash
         run: scripts/release_rebuild_guard_test.sh
 
+      - name: Test transactional release publication
+        shell: bash
+        run: python3 -m unittest -v scripts/test_gitea_release.py
+
       - name: Setup Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "22"
 
@@ -82,7 +90,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          npm install -g web-ext
+          npm install -g web-ext@10.6.0
 
       - name: Lint
         shell: bash
@@ -111,12 +119,13 @@ jobs:
     runs-on: keepassgo-android
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Generate SBOM
-        uses: anchore/sbom-action@v0
+        uses: anchore/sbom-action@e22c389904149dbc22b58101806040fa8d37a610 # v0
         with:
           format: spdx-json
           output-file: keepassgo-source.spdx.json
@@ -125,18 +134,18 @@ jobs:
           upload-release-assets: false
 
       - name: Setup Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version: ${{ env.GO_VERSION }}
 
       - name: Setup Java
-        uses: actions/setup-java@v5
+        uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
         with:
           distribution: temurin
           java-version: "25"
 
       - name: Setup Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "22"
 
@@ -164,7 +173,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          npm install -g web-ext
+          npm install -g web-ext@10.6.0
 
       - name: Prepare dist directory
         shell: bash
@@ -241,6 +250,10 @@ jobs:
             RELEASE_SIGNKEY="$signkey_path" \
             RELEASE_SIGNPASS_FILE="$signpass_path" \
             RELEASE_SIGNLINEAGE="$signlineage_path"
+          scripts/verify_android_signing_lineage.sh \
+            build/keepassgo.apk \
+            "${ORIGINAL_APK_CERT_SHA256}" \
+            "${SUCCESSOR_APK_CERT_SHA256}"
           cp build/keepassgo.apk "${DIST_DIR}/keepassgo.apk"
 
       - name: Build Firefox extension
@@ -273,7 +286,7 @@ jobs:
 
       - name: Install cosign
         if: steps.release-signing.outputs.enabled == 'true'
-        uses: sigstore/cosign-installer@v3.10.1
+        uses: sigstore/cosign-installer@7e8b541eb2e61bf99390e1afd4be13a184e9ebc5 # v3.10.1
         with:
           cosign-release: "v2.6.1"
 
@@ -296,26 +309,9 @@ jobs:
           cosign sign-blob --yes --key="$signkey_path" \
             --output-signature="${DIST_DIR}/checksums.txt.sig" \
             "${DIST_DIR}/checksums.txt"
-
-      - name: Upload CI artifacts
-        uses: christopherhx/gitea-upload-artifact@v4
-        env:
-          NODE_OPTIONS: --use-system-ca
-          SSL_CERT_FILE: /etc/ssl/certs/ca-certificates.crt
-        with:
-          name: keepassgo-${{ gitea.sha }}
-          path: |
-            dist/keepassgo-linux-amd64
-            dist/keepassgo-windows-amd64.exe
-            dist/keepassgo-windows-arm64.exe
-            dist/keepassgo.apk
-            dist/*.zip
-            dist/checksums.txt
-            dist/keepassgo-source.spdx.json
-          retention-days: 30
-          # checksums.txt.sig is deliberately not listed here: it only exists once
-          # COSIGN_KEY_B64/COSIGN_PASSWORD are configured, and this step's upload
-          # (unlike the release-publish step below) doesn't tolerate a missing path.
+          cosign verify-blob --key cosign.pub \
+            --signature "${DIST_DIR}/checksums.txt.sig" \
+            "${DIST_DIR}/checksums.txt"
 
       - name: Publish release artifacts
         if: startsWith(gitea.ref, 'refs/tags/') || (gitea.ref == 'refs/heads/main' && gitea.event_name == 'push')
@@ -363,3 +359,24 @@ jobs:
             --token "${GITEA_TOKEN}" \
             --tag "${release_tag}" \
             "${release_artifacts[@]}"
+
+      - name: Upload verified CI artifacts
+        uses: christopherhx/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7 # v4
+        env:
+          NODE_OPTIONS: --use-system-ca
+          SSL_CERT_FILE: /etc/ssl/certs/ca-certificates.crt
+        with:
+          name: keepassgo-${{ gitea.sha }}
+          path: |
+            dist/keepassgo-linux-amd64
+            dist/keepassgo-windows-amd64.exe
+            dist/keepassgo-windows-arm64.exe
+            dist/keepassgo.apk
+            dist/*.zip
+            dist/checksums.txt
+            dist/keepassgo-source.spdx.json
+          if-no-files-found: error
+          retention-days: 30
+          # checksums.txt.sig is deliberately not listed here: it only exists once
+          # COSIGN_KEY_B64/COSIGN_PASSWORD are configured, and this upload action
+          # does not tolerate a missing path.
