@@ -61,6 +61,10 @@ jobs:
         shell: bash
         run: python3 -m unittest -v scripts/test_gitea_release.py
 
+      - name: Test CI secret boundaries
+        shell: bash
+        run: python3 scripts/workflow_secret_boundary_test.py
+
       - name: Setup Node
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
@@ -117,6 +121,8 @@ jobs:
   build:
     needs: lint-test
     runs-on: keepassgo-android
+    outputs:
+      inputs_manifest_sha256: ${{ steps.package.outputs.inputs_manifest_sha256 }}
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -213,48 +219,22 @@ jobs:
             fi
             out="${DIST_DIR}/keepassgo-${goos}-${goarch}${ext}"
             GOOS="${goos}" GOARCH="${goarch}" CGO_ENABLED="${cgo_enabled}" \
-              go build -ldflags "-X git.julianfamily.org/keepassgo.appVersion=${app_version}" -o "${out}" ./cmd/keepassgo
+              go build -ldflags "-X git.julianfamily.org/keepassgo/internal/appui.appVersion=${app_version}" -o "${out}" ./cmd/keepassgo
           done
 
-      - name: Build APK
+      - name: Build unsigned APK
         shell: bash
         env:
           GITEA_REF: ${{ gitea.ref }}
           GITEA_REF_NAME: ${{ gitea.ref_name }}
-          APK_SIGNKEY_B64: ${{ secrets.APK_SIGNKEY_B64 }}
-          APK_SIGNPASS: ${{ secrets.APK_SIGNPASS }}
-          APK_SIGNLINEAGE_B64: ${{ secrets.APK_SIGNLINEAGE_B64 }}
         run: |
           set -euo pipefail
-          umask 077
-          mkdir -p build/ci-signing
-          signkey_path="$(pwd)/build/ci-signing/android-release.keystore"
-          signpass_path="$(pwd)/build/ci-signing/android-release.pass"
-          signlineage_path="$(pwd)/build/ci-signing/android-release.lineage"
-          cleanup_signing_material() {
-            for secret_path in "$signkey_path" "$signpass_path" "$signlineage_path"; do
-              if [ -f "$secret_path" ]; then
-                rm -- "$secret_path"
-              fi
-            done
-          }
-          trap cleanup_signing_material EXIT
-          printf '%s' "${APK_SIGNKEY_B64}" | base64 -d > "$signkey_path"
-          printf '%s' "${APK_SIGNPASS}" > "$signpass_path"
-          printf '%s' "${APK_SIGNLINEAGE_B64}" | base64 -d > "$signlineage_path"
           export APP_VERSION="$(hack/next-version.sh)"
           if [ "${APP_VERSION}" = "skip" ]; then
             export APP_VERSION="$(git describe --tags --always --dirty)"
           fi
-          make apk-release \
-            RELEASE_SIGNKEY="$signkey_path" \
-            RELEASE_SIGNPASS_FILE="$signpass_path" \
-            RELEASE_SIGNLINEAGE="$signlineage_path"
-          scripts/verify_android_signing_lineage.sh \
-            build/keepassgo.apk \
-            "${ORIGINAL_APK_CERT_SHA256}" \
-            "${SUCCESSOR_APK_CERT_SHA256}"
-          cp build/keepassgo.apk "${DIST_DIR}/keepassgo.apk"
+          make apk
+          cp build/keepassgo.apk "${DIST_DIR}/keepassgo-unsigned.apk"
 
       - name: Build Firefox extension
         shell: bash
@@ -263,58 +243,202 @@ jobs:
           make browser-extension-firefox-build
           cp build/browser-extension/*.zip "${DIST_DIR}/"
 
-      - name: Generate checksums
+      - name: Manifest unsigned build inputs
+        id: package
         shell: bash
         run: |
           set -euo pipefail
-          (cd "${DIST_DIR}" && sha256sum keepassgo-linux-amd64 keepassgo-windows-amd64.exe keepassgo-windows-arm64.exe keepassgo.apk keepassgo-source.spdx.json *.zip > checksums.txt)
-          cat "${DIST_DIR}/checksums.txt"
+          expected_files=(
+            keepassgo-linux-amd64
+            keepassgo-windows-amd64.exe
+            keepassgo-windows-arm64.exe
+            keepassgo-unsigned.apk
+            keepassgo-source.spdx.json
+            keepassgo_browser-0.8.2.zip
+          )
+          for expected_file in "${expected_files[@]}"; do
+            if [[ ! -f "${DIST_DIR}/${expected_file}" || -L "${DIST_DIR}/${expected_file}" ]]; then
+              printf 'missing or unsafe build input: %s\n' "${expected_file}" >&2
+              exit 1
+            fi
+          done
+          actual_names="$(find "${DIST_DIR}" -mindepth 1 -maxdepth 1 -type f -printf '%f\n' | sort)"
+          expected_names="$(printf '%s\n' "${expected_files[@]}" | sort)"
+          if [[ "${actual_names}" != "${expected_names}" ]]; then
+            echo "Build output contains an unexpected file set." >&2
+            exit 1
+          fi
+          (
+            cd "${DIST_DIR}"
+            sha256sum "${expected_files[@]}" > build-inputs.sha256
+          )
+          manifest_sha256="$(sha256sum "${DIST_DIR}/build-inputs.sha256" | awk '{print $1}')"
+          printf 'inputs_manifest_sha256=%s\n' "${manifest_sha256}" >> "${GITHUB_OUTPUT}"
 
-      - name: Check release signing configuration
-        id: release-signing
+      - name: Upload unsigned build inputs
+        uses: christopherhx/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7 # v4
+        env:
+          NODE_OPTIONS: --use-system-ca
+          SSL_CERT_FILE: /etc/ssl/certs/ca-certificates.crt
+        with:
+          name: keepassgo-build-inputs-${{ gitea.sha }}
+          path: dist/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+  publish-release:
+    needs: build
+    if: startsWith(gitea.ref, 'refs/tags/') || (gitea.ref == 'refs/heads/main' && gitea.event_name == 'push')
+    runs-on: keepassgo-android
+    steps:
+      - name: Checkout trusted release tooling
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ gitea.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Setup Java
+        uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        with:
+          distribution: temurin
+          java-version: "25"
+
+      - name: Download unsigned build inputs
+        uses: christopherhx/gitea-download-artifact@75635f32b4c1c41c4b3d64e8f85210112ed4c9c7 # v4
+        with:
+          name: keepassgo-build-inputs-${{ gitea.sha }}
+          path: build-inputs
+
+      - name: Verify immutable build inputs
         shell: bash
         env:
-          COSIGN_KEY_B64: ${{ secrets.COSIGN_KEY_B64 }}
-          COSIGN_PASSWORD: ${{ secrets.COSIGN_PASSWORD }}
+          EXPECTED_MANIFEST_SHA256: ${{ needs.build.outputs.inputs_manifest_sha256 }}
         run: |
-          if [ -n "${COSIGN_KEY_B64}" ] && [ -n "${COSIGN_PASSWORD}" ]; then
-            echo "enabled=true" >> "${GITHUB_OUTPUT}"
-          else
-            echo "enabled=false" >> "${GITHUB_OUTPUT}"
-            echo "COSIGN_KEY_B64/COSIGN_PASSWORD are not configured yet -- skipping release signing."
+          set -euo pipefail
+          manifest_path=build-inputs/build-inputs.sha256
+          if [[ ! "${EXPECTED_MANIFEST_SHA256}" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "Build job did not emit a valid manifest digest." >&2
+            exit 1
           fi
+          actual_sha256="$(sha256sum "${manifest_path}" | awk '{print $1}')"
+          if [[ "${actual_sha256}" != "${EXPECTED_MANIFEST_SHA256}" ]]; then
+            echo "Downloaded build manifest does not match the build job digest." >&2
+            exit 1
+          fi
+          expected_entries="$(printf '%s\n' \
+            keepassgo-linux-amd64 \
+            keepassgo-windows-amd64.exe \
+            keepassgo-windows-arm64.exe \
+            keepassgo-unsigned.apk \
+            keepassgo-source.spdx.json \
+            keepassgo_browser-0.8.2.zip \
+            build-inputs.sha256 | sort)"
+          actual_entries="$(find build-inputs -mindepth 1 -maxdepth 1 -type f -printf '%f\n' | sort)"
+          if [[ "${actual_entries}" != "${expected_entries}" ]]; then
+            echo "Downloaded build inputs contain an unexpected file set." >&2
+            exit 1
+          fi
+          if find build-inputs -mindepth 1 -maxdepth 1 ! -type f -print -quit | grep -q .; then
+            echo "Downloaded build inputs contain a non-regular entry." >&2
+            exit 1
+          fi
+          (cd build-inputs && sha256sum -c build-inputs.sha256)
+          mkdir -p "${DIST_DIR}"
+          cp build-inputs/keepassgo-linux-amd64 "${DIST_DIR}/"
+          cp build-inputs/keepassgo-windows-amd64.exe "${DIST_DIR}/"
+          cp build-inputs/keepassgo-windows-arm64.exe "${DIST_DIR}/"
+          cp build-inputs/keepassgo-unsigned.apk "${DIST_DIR}/keepassgo.apk"
+          cp build-inputs/keepassgo-source.spdx.json "${DIST_DIR}/"
+          cp build-inputs/keepassgo_browser-0.8.2.zip "${DIST_DIR}/"
+
+      - name: Sign release APK
+        shell: bash
+        env:
+          APK_SIGNKEY_B64: ${{ secrets.APK_SIGNKEY_B64 }}
+          APK_SIGNPASS: ${{ secrets.APK_SIGNPASS }}
+          APK_SIGNLINEAGE_B64: ${{ secrets.APK_SIGNLINEAGE_B64 }}
+        run: |
+          set -euo pipefail
+          umask 077
+          signing_dir="$(mktemp -d)"
+          signkey_path="${signing_dir}/android-release.keystore"
+          signpass_path="${signing_dir}/android-release.pass"
+          signlineage_path="${signing_dir}/android-release.lineage"
+          cleanup_signing_material() {
+            for secret_path in "${signkey_path}" "${signpass_path}" "${signlineage_path}"; do
+              if [[ -f "${secret_path}" ]]; then
+                rm -- "${secret_path}"
+              fi
+            done
+            if [[ -d "${signing_dir}" ]]; then
+              rmdir -- "${signing_dir}"
+            fi
+          }
+          trap cleanup_signing_material EXIT
+          printf '%s' "${APK_SIGNKEY_B64}" | base64 -d > "${signkey_path}"
+          printf '%s' "${APK_SIGNPASS}" > "${signpass_path}"
+          printf '%s' "${APK_SIGNLINEAGE_B64}" | base64 -d > "${signlineage_path}"
+          scripts/sign_android_apk.sh \
+            "${DIST_DIR}/keepassgo.apk" \
+            "${signkey_path}" \
+            "${signpass_path}" \
+            "${signlineage_path}"
+          scripts/verify_android_signing_lineage.sh \
+            "${DIST_DIR}/keepassgo.apk" \
+            "${ORIGINAL_APK_CERT_SHA256}" \
+            "${SUCCESSOR_APK_CERT_SHA256}"
+
+      - name: Generate release checksums
+        shell: bash
+        run: |
+          set -euo pipefail
+          (
+            cd "${DIST_DIR}"
+            sha256sum \
+              keepassgo-linux-amd64 \
+              keepassgo-windows-amd64.exe \
+              keepassgo-windows-arm64.exe \
+              keepassgo.apk \
+              keepassgo-source.spdx.json \
+              keepassgo_browser-0.8.2.zip > checksums.txt
+          )
 
       - name: Install cosign
-        if: steps.release-signing.outputs.enabled == 'true'
         uses: sigstore/cosign-installer@7e8b541eb2e61bf99390e1afd4be13a184e9ebc5 # v3.10.1
         with:
           cosign-release: "v2.6.1"
 
-      - name: Sign checksums
-        if: steps.release-signing.outputs.enabled == 'true'
+      - name: Sign and verify release checksums
         shell: bash
         env:
           COSIGN_KEY_B64: ${{ secrets.COSIGN_KEY_B64 }}
           COSIGN_PASSWORD: ${{ secrets.COSIGN_PASSWORD }}
         run: |
           set -euo pipefail
+          umask 077
           signkey_path="$(mktemp)"
           cleanup_cosign_key() {
-            if [ -f "$signkey_path" ]; then
-              rm -- "$signkey_path"
+            if [[ -f "${signkey_path}" ]]; then
+              rm -- "${signkey_path}"
             fi
           }
           trap cleanup_cosign_key EXIT
-          printf '%s' "${COSIGN_KEY_B64}" | base64 -d > "$signkey_path"
-          cosign sign-blob --yes --key="$signkey_path" \
+          printf '%s' "${COSIGN_KEY_B64}" | base64 -d > "${signkey_path}"
+          cosign sign-blob --yes --key="${signkey_path}" \
             --output-signature="${DIST_DIR}/checksums.txt.sig" \
             "${DIST_DIR}/checksums.txt"
+          (cd "${DIST_DIR}" && sha256sum -c checksums.txt)
           cosign verify-blob --key cosign.pub \
             --signature "${DIST_DIR}/checksums.txt.sig" \
             "${DIST_DIR}/checksums.txt"
+          scripts/verify_android_signing_lineage.sh \
+            "${DIST_DIR}/keepassgo.apk" \
+            "${ORIGINAL_APK_CERT_SHA256}" \
+            "${SUCCESSOR_APK_CERT_SHA256}"
 
       - name: Publish release artifacts
-        if: startsWith(gitea.ref, 'refs/tags/') || (gitea.ref == 'refs/heads/main' && gitea.event_name == 'push')
         env:
           GITEA_TOKEN: ${{ secrets.KEEPASSGO_RELEASE_TOKEN }}
           GITEA_SERVER_URL: ${{ gitea.server_url }}
@@ -327,7 +451,7 @@ jobs:
         run: |
           set -euo pipefail
           release_tag="$(hack/next-version.sh)"
-          if [ "${release_tag}" = "skip" ]; then
+          if [[ "${release_tag}" = "skip" ]]; then
             echo "No release-worthy conventional commits since the last tag."
             exit 0
           fi
@@ -344,15 +468,12 @@ jobs:
             "${DIST_DIR}/keepassgo-windows-amd64.exe"
             "${DIST_DIR}/keepassgo-windows-arm64.exe"
             "${DIST_DIR}/keepassgo.apk"
-            "${DIST_DIR}"/*.zip
+            "${DIST_DIR}/keepassgo_browser-0.8.2.zip"
             "${DIST_DIR}/checksums.txt"
+            "${DIST_DIR}/checksums.txt.sig"
             "${DIST_DIR}/keepassgo-source.spdx.json"
             cosign.pub
           )
-          # checksums.txt.sig only exists once COSIGN_KEY_B64/COSIGN_PASSWORD are configured.
-          if [ -f "${DIST_DIR}/checksums.txt.sig" ]; then
-            release_artifacts+=("${DIST_DIR}/checksums.txt.sig")
-          fi
           python3 scripts/gitea_release.py \
             --server "${GITEA_SERVER_URL}" \
             --repo "${GITEA_REPOSITORY}" \
@@ -360,23 +481,22 @@ jobs:
             --tag "${release_tag}" \
             "${release_artifacts[@]}"
 
-      - name: Upload verified CI artifacts
+      - name: Upload verified release artifacts
         uses: christopherhx/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7 # v4
         env:
           NODE_OPTIONS: --use-system-ca
           SSL_CERT_FILE: /etc/ssl/certs/ca-certificates.crt
         with:
-          name: keepassgo-${{ gitea.sha }}
+          name: keepassgo-release-${{ gitea.sha }}
           path: |
             dist/keepassgo-linux-amd64
             dist/keepassgo-windows-amd64.exe
             dist/keepassgo-windows-arm64.exe
             dist/keepassgo.apk
-            dist/*.zip
+            dist/keepassgo_browser-0.8.2.zip
             dist/checksums.txt
+            dist/checksums.txt.sig
             dist/keepassgo-source.spdx.json
+            cosign.pub
           if-no-files-found: error
           retention-days: 30
-          # checksums.txt.sig is deliberately not listed here: it only exists once
-          # COSIGN_KEY_B64/COSIGN_PASSWORD are configured, and this upload action
-          # does not tolerate a missing path.
