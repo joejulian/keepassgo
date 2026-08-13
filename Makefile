@@ -130,7 +130,7 @@ android/keepassgo-android.jar: $(shell find androidsrc -type f | sort)
 	@test -f "$(ANDROID_SDK_ROOT)/platforms/android-$(ANDROID_TARGET_SDK)/android.jar" || { echo "Android platform android-$(ANDROID_TARGET_SDK) is missing"; exit 1; }
 	@mkdir -p android
 	@sh -ec 'tmpdir=$$(mktemp -d); \
-		trap "rm -rf $$tmpdir" EXIT; \
+		trap "rm -r -- $$tmpdir" EXIT; \
 		"$(JAVA_HOME)/bin/javac" \
 			-classpath "$(ANDROID_SDK_ROOT)/platforms/android-$(ANDROID_TARGET_SDK)/android.jar" \
 			-d "$$tmpdir" \

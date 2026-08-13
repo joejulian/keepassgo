@@ -4,7 +4,7 @@ set -euo pipefail
 script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 version_script="${script_dir}/next-version.sh"
 test_root="$(mktemp -d)"
-trap 'rm -rf -- "${test_root}"' EXIT
+trap 'rm -r -- "${test_root}"' EXIT
 
 new_repo() {
   local name="$1"

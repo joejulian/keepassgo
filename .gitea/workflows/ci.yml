@@ -27,6 +27,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Test release versioning
         shell: bash
@@ -46,6 +48,10 @@ jobs:
       - name: Test Android signing lineage
         shell: bash
         run: make android-signing-lineage-test
+
+      - name: Test historical release rebuild guard
+        shell: bash
+        run: scripts/release_rebuild_guard_test.sh
 
       - name: Setup Node
         uses: actions/setup-node@v4
@@ -83,7 +89,7 @@ jobs:
         run: |
           set -euo pipefail
           state_dir="$(mktemp -d)"
-          trap 'rm -rf -- "$state_dir"' EXIT
+          trap 'rm -r -- "$state_dir"' EXIT
           KEEPASSGO_STATE_DIR="$state_dir" go tool golangci-lint run --timeout=10m --build-tags nox11,nowayland,novulkan ./...
 
       - name: Test
@@ -91,7 +97,7 @@ jobs:
         run: |
           set -euo pipefail
           state_dir="$(mktemp -d)"
-          trap 'rm -rf -- "$state_dir"' EXIT
+          trap 'rm -r -- "$state_dir"' EXIT
           KEEPASSGO_STATE_DIR="$state_dir" go test -tags nox11,nowayland,novulkan ./...
 
       - name: Firefox extension lint
@@ -206,8 +212,12 @@ jobs:
         env:
           GITEA_REF: ${{ gitea.ref }}
           GITEA_REF_NAME: ${{ gitea.ref_name }}
+          APK_SIGNKEY_B64: ${{ secrets.APK_SIGNKEY_B64 }}
+          APK_SIGNPASS: ${{ secrets.APK_SIGNPASS }}
+          APK_SIGNLINEAGE_B64: ${{ secrets.APK_SIGNLINEAGE_B64 }}
         run: |
           set -euo pipefail
+          umask 077
           mkdir -p build/ci-signing
           signkey_path="$(pwd)/build/ci-signing/android-release.keystore"
           signpass_path="$(pwd)/build/ci-signing/android-release.pass"
@@ -220,9 +230,9 @@ jobs:
             done
           }
           trap cleanup_signing_material EXIT
-          printf '%s' '${{ secrets.APK_SIGNKEY_B64 }}' | base64 -d > "$signkey_path"
-          printf '%s' '${{ secrets.APK_SIGNPASS }}' > "$signpass_path"
-          printf '%s' '${{ secrets.APK_SIGNLINEAGE_B64 }}' | base64 -d > "$signlineage_path"
+          printf '%s' "${APK_SIGNKEY_B64}" | base64 -d > "$signkey_path"
+          printf '%s' "${APK_SIGNPASS}" > "$signpass_path"
+          printf '%s' "${APK_SIGNLINEAGE_B64}" | base64 -d > "$signlineage_path"
           export APP_VERSION="$(hack/next-version.sh)"
           if [ "${APP_VERSION}" = "skip" ]; then
             export APP_VERSION="$(git describe --tags --always --dirty)"
@@ -276,7 +286,12 @@ jobs:
         run: |
           set -euo pipefail
           signkey_path="$(mktemp)"
-          trap 'rm -f "$signkey_path"' EXIT
+          cleanup_cosign_key() {
+            if [ -f "$signkey_path" ]; then
+              rm -- "$signkey_path"
+            fi
+          }
+          trap cleanup_cosign_key EXIT
           printf '%s' "${COSIGN_KEY_B64}" | base64 -d > "$signkey_path"
           cosign sign-blob --yes --key="$signkey_path" \
             --output-signature="${DIST_DIR}/checksums.txt.sig" \
