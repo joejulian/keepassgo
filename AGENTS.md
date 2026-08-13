@@ -214,20 +214,21 @@ These features are product requirements, not “nice to have” ideas.
   its own; a merge commit with an unprefixed subject still counts its
   squashed/merged commits when computing the next tag.
 - On every push to `main`, the CI build job runs `hack/next-version.sh` to
-  compute the next tag from commits since the last `vX.Y.Z` tag. After every
-  build and artifact gate passes, that same job pushes a release-worthy tag
-  and publishes the release. Keeping both operations in one job is required
-  because pushes made with Gitea's job token do not recursively start another
-  workflow. No `release/vX.Y.Z` bump-commit branch is needed anymore.
+  compute the next tag from commits since the last `vX.Y.Z` tag. The build job
+  has no signing or publication secrets and transfers an exact hash-manifested
+  unsigned artifact set to a separate `main`/tag-only publication job. After
+  the artifact gate passes, the publication job signs the APK and checksum
+  manifest, pushes a release-worthy tag, and publishes the release. No
+  `release/vX.Y.Z` bump-commit branch is needed anymore.
 - The build/release path produces cross-compiled desktop binaries, the Android
   APK, and the Firefox extension zip; generates `checksums.txt` and a source
   SBOM (`keepassgo-source.spdx.json`, SPDX JSON via `anchore/sbom-action`);
-  signs `checksums.txt` with `cosign sign-blob` (skipped with a clear log line
-  if `COSIGN_KEY_B64`/`COSIGN_PASSWORD` are not configured yet); and publishes
-  everything via `scripts/gitea_release.py`. Manually pushed version tags use
-  the same path, and rerunning a tagged commit retries release publication.
+  signs `checksums.txt` with `cosign sign-blob`; and publishes everything via
+  `scripts/gitea_release.py`. Release signing fails closed if its required
+  secrets are missing. Manually pushed version tags use the same path, and
+  rerunning a tagged commit retries release publication.
 - `cosign.pub` at the repo root is the verification key for `checksums.txt.sig`
-  on any release that has one: `cosign verify-blob --key cosign.pub --signature checksums.txt.sig checksums.txt`.
+  on remediated and future releases: `cosign verify-blob --key cosign.pub --signature checksums.txt.sig checksums.txt`.
 - The private signing key lives outside this repo as the `COSIGN_KEY_B64`
   (base64 of the encrypted `cosign.key`) and `COSIGN_PASSWORD` Gitea Action
   secrets. Rotate by generating a fresh `cosign generate-key-pair`, updating
