@@ -6,6 +6,7 @@ from pathlib import Path
 
 
 WORKFLOW = Path(".gitea/workflows/ci.yml")
+REBUILD_WORKFLOW = Path(".gitea/workflows/rebuild-release.yml")
 STEP_PREFIX = "      - name: "
 PUBLISH_JOB_MARKER = "  publish-release:\n"
 PUBLISH_EVENT_GUARD = (
@@ -58,6 +59,21 @@ def main() -> None:
     unsigned_apk_block = step_block(workflow, "Build unsigned APK")
     if SECRET_REFERENCE.search(unsigned_apk_block):
         raise AssertionError("unsigned APK build references a repository secret")
+
+    for path, expected_setup_go_steps in (
+        (WORKFLOW, 2),
+        (REBUILD_WORKFLOW, 1),
+    ):
+        contents = path.read_text(encoding="utf-8")
+        setup_go_steps = re.findall(
+            r"uses: actions/setup-go@[0-9a-f]{40}.*?(?=\n      - name:|\Z)",
+            contents,
+            flags=re.DOTALL,
+        )
+        if len(setup_go_steps) != expected_setup_go_steps:
+            raise AssertionError(f"unexpected setup-go step count in {path}")
+        if any("cache: false" not in step for step in setup_go_steps):
+            raise AssertionError(f"setup-go cache is enabled in {path}")
 
 
 if __name__ == "__main__":
