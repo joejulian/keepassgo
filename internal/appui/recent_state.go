@@ -1527,6 +1527,10 @@ func (u *ui) runAction(label string, action func() error) {
 	if strings.TrimSpace(u.loadingMessage) != "" {
 		return
 	}
+	if suppressStatusMessage(label) {
+		u.state.StatusMessage = ""
+		u.statusExpiresAt = time.Time{}
+	}
 	u.loadingMessage = actionLoadingLabel(label)
 	u.loadingActionLabel = strings.TrimSpace(label)
 	if err := action(); err != nil {
@@ -1542,8 +1546,9 @@ func (u *ui) runAction(label string, action func() error) {
 	u.syncAutofillCache()
 	u.state.ErrorMessage = ""
 	if suppressStatusMessage(label) {
-		u.state.StatusMessage = ""
-		u.statusExpiresAt = time.Time{}
+		if strings.TrimSpace(u.state.StatusMessage) == "" {
+			u.statusExpiresAt = time.Time{}
+		}
 		return
 	}
 	u.showStatusMessage(label + " complete")
@@ -1600,8 +1605,9 @@ func (u *ui) applyBackgroundResult(result backgroundActionResult) {
 	u.syncAutofillCache()
 	u.state.ErrorMessage = ""
 	if suppressStatusMessage(result.label) {
-		u.state.StatusMessage = ""
-		u.statusExpiresAt = time.Time{}
+		if strings.TrimSpace(u.state.StatusMessage) == "" {
+			u.statusExpiresAt = time.Time{}
+		}
 		return
 	}
 	u.showStatusMessage(result.label + " complete")
@@ -1781,6 +1787,35 @@ func (u *ui) synchronizeSelectedRemoteBindingOnSave() error {
 	}
 	u.noteRecentRemote(resolved.Profile.BaseURL, resolved.Profile.Path)
 	return nil
+}
+
+func (u *ui) synchronizeSelectedRemoteBinding() (bool, error) {
+	if u.currentSessionIsRemote() {
+		return false, nil
+	}
+	binding, resolved, ok, err := u.resolvedSelectedVaultRemoteBindingForAutoSync()
+	if err != nil || !ok {
+		return false, err
+	}
+	client := webdav.Client{
+		BaseURL:  resolved.Profile.BaseURL,
+		Username: resolved.Credentials.Username,
+		Password: resolved.Credentials.Password,
+	}
+	if err := u.state.SynchronizeFromRemote(client, resolved.Profile.Path); err != nil {
+		return true, err
+	}
+	if err := u.state.SynchronizeToRemote(client, resolved.Profile.Path); err != nil {
+		return true, err
+	}
+	if err := u.reapplyResolvedRemoteBinding(binding, resolved); err != nil {
+		return true, err
+	}
+	if err := u.state.Save(); err != nil {
+		return true, err
+	}
+	u.noteRecentRemote(resolved.Profile.BaseURL, resolved.Profile.Path)
+	return true, nil
 }
 
 func (u *ui) reapplyResolvedRemoteBinding(binding appstate.RemoteBinding, resolved appstate.ResolvedRemoteBinding) error {

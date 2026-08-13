@@ -649,6 +649,71 @@ func TestUIRunBackgroundActionIgnoresDuplicateWhileLoading(t *testing.T) {
 	}
 }
 
+func TestUIApplyBackgroundOpenResultPreservesTreeRepairWarning(t *testing.T) {
+	t.Parallel()
+
+	u := newUIWithState("desktop", &session.Manager{}, statePaths{
+		DefaultSaveAsPath: filepath.Join(t.TempDir(), "bellagio-default.kdbx"),
+		RecentVaultsPath:  filepath.Join(t.TempDir(), "bellagio-recent-vaults.json"),
+		RecentRemotesPath: filepath.Join(t.TempDir(), "bellagio-recent-remotes.json"),
+		UIPreferencesPath: filepath.Join(t.TempDir(), "bellagio-ui-preferences.json"),
+	})
+	warning := "Automatically repaired the Bellagio vault tree."
+	u.runBackgroundAction("open vault", func() (func() error, error) {
+		return func() error {
+			u.showStatusMessage(warning)
+			return nil
+		}, nil
+	})
+
+	result := waitForBackgroundResult(t, u)
+	u.applyBackgroundResult(result)
+
+	if got := u.state.StatusMessage; got != warning {
+		t.Errorf("applyBackgroundResult(open vault).StatusMessage = %q, want %q", got, warning)
+	}
+}
+
+func TestUIRunOpenActionPreservesTreeRepairWarning(t *testing.T) {
+	t.Parallel()
+
+	u := newUIWithModel("desktop", vault.Model{})
+	warning := "Automatically repaired the Bellagio vault tree."
+	u.state.StatusMessage = "Previous casino status."
+
+	u.runAction("open vault", func() error {
+		u.showStatusMessage(warning)
+		return nil
+	})
+
+	if got := u.state.StatusMessage; got != warning {
+		t.Errorf("runAction(open vault).StatusMessage = %q, want %q", got, warning)
+	}
+}
+
+func TestUIConsumeSessionWarningShowsPreparedTreeRepair(t *testing.T) {
+	t.Parallel()
+
+	manager := &session.Manager{}
+	u := newUIWithState("desktop", manager, statePaths{
+		DefaultSaveAsPath: filepath.Join(t.TempDir(), "bellagio-default.kdbx"),
+		RecentVaultsPath:  filepath.Join(t.TempDir(), "bellagio-recent-vaults.json"),
+		RecentRemotesPath: filepath.Join(t.TempDir(), "bellagio-recent-remotes.json"),
+		UIPreferencesPath: filepath.Join(t.TempDir(), "bellagio-ui-preferences.json"),
+	})
+	warning := "Automatically repaired the Bellagio vault tree."
+	manager.ApplyPreparedLocalOpen(session.PreparedLocalOpen{
+		Model:   vault.Model{RootGroupName: "Ocean's Eleven"},
+		Warning: warning,
+	})
+
+	u.consumeSessionWarning()
+
+	if got := u.state.StatusMessage; got != warning {
+		t.Errorf("consumeSessionWarning().StatusMessage = %q, want %q", got, warning)
+	}
+}
+
 func TestUICancelLifecycleBusyStateIgnoresLateResultAndKeepsRetryAvailable(t *testing.T) {
 	t.Parallel()
 
@@ -3030,6 +3095,104 @@ func TestUISaveActionAutomaticallySynchronizesToRemoteBinding(t *testing.T) {
 	}
 	if _, err := loaded.EntryByID("entry-1"); err != nil {
 		t.Fatalf("EntryByID(entry-1) error = %v, want saved entry on remote", err)
+	}
+}
+
+func TestUISynchronizeActionPullsAndPushesSavedRemoteBinding(t *testing.T) {
+	t.Parallel()
+
+	key := vault.MasterKey{Password: "eleven-person-crew"}
+	path := filepath.Join(t.TempDir(), "bellagio-local.kdbx")
+	localModel := vault.Model{
+		Entries: []vault.Entry{
+			{ID: "remote-creds-1", Title: "Bellagio WebDAV Sign-In", Username: "linuscaldwell", Password: "bellagio-pass-1", Path: []string{"Root", "Crew"}},
+			{ID: "local-blueprint", Title: "Bellagio Blueprint", Path: []string{"Root", "Plans"}},
+		},
+		RemoteProfiles: []vault.RemoteProfile{{
+			ID:      "bellagio-webdav",
+			Name:    "Bellagio Vault",
+			Backend: vault.RemoteBackendWebDAV,
+			Path:    "vaults/bellagio.kdbx",
+		}},
+	}
+
+	var remoteBytes bytes.Buffer
+	if err := vault.SaveKDBXWithKey(&remoteBytes, vault.Model{
+		Entries: []vault.Entry{{ID: "remote-route", Title: "The Pinch Escape Route", Path: []string{"Root", "Plans"}}},
+	}, key); err != nil {
+		t.Fatalf("SaveKDBXWithKey(remote Bellagio vault) error = %v", err)
+	}
+	etag := `"bellagio-v1"`
+	getCount := 0
+	putCount := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		username, password, ok := r.BasicAuth()
+		if !ok || username != "linuscaldwell" || password != "bellagio-pass-1" {
+			t.Errorf("BasicAuth() = (%q, %q, %t), want (linuscaldwell, bellagio-pass-1, true)", username, password, ok)
+		}
+		switch r.Method {
+		case http.MethodGet:
+			getCount++
+			w.Header().Set("ETag", etag)
+			_, _ = w.Write(remoteBytes.Bytes())
+		case http.MethodPut:
+			putCount++
+			payload, err := io.ReadAll(r.Body)
+			if err != nil {
+				t.Errorf("ReadAll(Bellagio sync PUT body) error = %v", err)
+			}
+			remoteBytes.Reset()
+			_, _ = remoteBytes.Write(payload)
+			etag = `"bellagio-v2"`
+			w.Header().Set("ETag", etag)
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			t.Errorf("Bellagio sync method = %s, want GET or PUT", r.Method)
+			w.WriteHeader(http.StatusMethodNotAllowed)
+		}
+	}))
+	defer server.Close()
+	localModel.RemoteProfiles[0].BaseURL = server.URL
+	writeKDBXMainTestFile(t, path, localModel, key)
+
+	u := newUIWithState("desktop", &session.Manager{}, statePaths{
+		DefaultSaveAsPath: filepath.Join(t.TempDir(), "bellagio-default.kdbx"),
+		RecentVaultsPath:  filepath.Join(t.TempDir(), "bellagio-recent-vaults.json"),
+		RecentRemotesPath: filepath.Join(t.TempDir(), "bellagio-recent-remotes.json"),
+		UIPreferencesPath: filepath.Join(t.TempDir(), "bellagio-ui-prefs.json"),
+	})
+	u.recentRemotes = []recentRemoteRecord{{
+		BaseURL:           server.URL,
+		Path:              "vaults/bellagio.kdbx",
+		LocalVaultPath:    path,
+		RemoteProfileID:   "bellagio-webdav",
+		CredentialEntryID: "remote-creds-1",
+		SyncMode:          string(appstate.SyncModeManual),
+	}}
+	u.vaultPath.SetText(path)
+	u.masterPassword.SetText(key.Password)
+	if err := u.openVaultAction(); err != nil {
+		t.Fatalf("openVaultAction(Bellagio local vault) error = %v", err)
+	}
+
+	if err := u.synchronizeAction(); err != nil {
+		t.Fatalf("synchronizeAction(Bellagio saved remote binding) error = %v", err)
+	}
+	if getCount != 2 {
+		t.Errorf("synchronizeAction(Bellagio saved remote binding) GET count = %d, want 2", getCount)
+	}
+	if putCount != 1 {
+		t.Errorf("synchronizeAction(Bellagio saved remote binding) PUT count = %d, want 1", putCount)
+	}
+
+	remoteModel, err := vault.LoadKDBXWithKey(bytes.NewReader(remoteBytes.Bytes()), key)
+	if err != nil {
+		t.Fatalf("LoadKDBXWithKey(synchronized Bellagio remote) error = %v", err)
+	}
+	for _, id := range []string{"local-blueprint", "remote-route"} {
+		if _, err := remoteModel.EntryByID(id); err != nil {
+			t.Errorf("synchronized Bellagio remote EntryByID(%q) error = %v, want merged entry", id, err)
+		}
 	}
 }
 

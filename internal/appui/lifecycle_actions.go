@@ -128,6 +128,7 @@ func (u *ui) startOpenVaultAction() {
 		}
 		return func() error {
 			manager.ApplyPreparedLocalOpen(prepared)
+			u.consumeSessionWarning()
 			u.noteRecentVault(path)
 			u.resetPasswordPeek()
 			u.adoptStateCurrentPath()
@@ -288,10 +289,12 @@ func (u *ui) startOpenRemoteAction() {
 			}
 			return func() error {
 				manager.ApplyPreparedLocalOpen(preparedLocal)
+				u.consumeSessionWarning()
 				u.vaultPath.SetText(binding.LocalVaultPath)
 				u.noteRecentVault(binding.LocalVaultPath)
 				u.restoreRecentVaultGroup(binding.LocalVaultPath)
 				manager.ApplyPreparedRemoteOpen(preparedRemote)
+				u.consumeSessionWarning()
 				u.remoteBaseURL.SetText(resolved.Profile.BaseURL)
 				u.remotePath.SetText(resolved.Profile.Path)
 				u.noteRecentRemote(resolved.Profile.BaseURL, resolved.Profile.Path)
@@ -321,6 +324,7 @@ func (u *ui) startOpenRemoteAction() {
 		}
 		return func() error {
 			manager.ApplyPreparedRemoteOpen(prepared)
+			u.consumeSessionWarning()
 			if err := u.materializeCurrentRemoteCache(); err != nil {
 				return err
 			}
@@ -391,6 +395,7 @@ func (u *ui) startUnlockAction() {
 		}
 		return func() error {
 			manager.ApplyPreparedUnlock(prepared)
+			u.consumeSessionWarning()
 			u.resetPasswordPeek()
 			u.adoptStateCurrentPath()
 			u.loadSecuritySettingsFromSession()
@@ -417,12 +422,29 @@ func (u *ui) loadSecuritySettingsFromSession() {
 	u.securityKDF.SetText(settings.KDF)
 }
 
+func (u *ui) consumeSessionWarning() {
+	warningSession, ok := u.state.Session.(appstate.WarningSession)
+	if !ok {
+		return
+	}
+	if warning := strings.TrimSpace(warningSession.ConsumeWarning()); warning != "" {
+		u.showStatusMessage(warning)
+	}
+}
+
 func (u *ui) clearMasterPassword() {
 	u.masterPassword.SetText("")
 }
 
 func (u *ui) synchronizeAction() error {
-	if err := u.state.Synchronize(); err != nil {
+	synchronizedBinding, err := u.synchronizeSelectedRemoteBinding()
+	if err != nil {
+		return err
+	}
+	if !synchronizedBinding {
+		err = u.state.Synchronize()
+	}
+	if err != nil {
 		return err
 	}
 	u.syncMenuOpen = false

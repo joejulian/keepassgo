@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -230,6 +231,7 @@ func (m *Manager) SynchronizeToLocal(path string) error {
 }
 
 func (m *Manager) SynchronizeFromRemote(client webdav.Client, path string) error {
+	slog.Info("vault synchronization started", "operation", "pull", "source", "webdav")
 	other, _, _, err := loadRemoteSource(client, path, m.key)
 	if err != nil {
 		return err
@@ -238,10 +240,15 @@ func (m *Manager) SynchronizeFromRemote(client webdav.Client, path string) error
 	if err != nil {
 		return err
 	}
-	return m.persistMergedToCurrentSource(merged)
+	if err := m.persistMergedToCurrentSource(merged); err != nil {
+		return err
+	}
+	logVaultModel("vault synchronization completed", "pull", "webdav", merged)
+	return nil
 }
 
 func (m *Manager) SynchronizeToRemote(client webdav.Client, path string) error {
+	slog.Info("vault synchronization started", "operation", "push", "source", "webdav")
 	other, config, version, err := loadRemoteSourceOrEmpty(client, path, m.key)
 	if err != nil {
 		return err
@@ -257,6 +264,7 @@ func (m *Manager) SynchronizeToRemote(client webdav.Client, path string) error {
 	copyTreeLayout(&merged, current)
 	m.model = normalizeUnderRoot(merged, m.vaultRoot)
 	m.locked = false
+	logVaultModel("vault synchronization completed", "push", "webdav", merged)
 	return nil
 }
 
@@ -354,15 +362,19 @@ func PrepareLocalOpen(path string, key vault.MasterKey) (PreparedLocalOpen, erro
 	if err != nil {
 		return PreparedLocalOpen{}, fmt.Errorf("open %s: %w", path, err)
 	}
+	logVaultModel("vault opened", "open", "local", model)
 	warning := normalizationWarning(config)
 	if config.LegacyMultiRootTree || config.InvalidRecycleRootTree {
+		logVaultModel("vault tree repair started", "open", "local", model)
 		migrated, err := encodeModelWithConfig(model, key, config)
 		if err == nil {
 			err = replaceFileAtomically(path, migrated)
 		}
 		if err != nil {
+			slog.Warn("vault tree repair could not be saved", "source", "local")
 			warning = migrationDeferredWarning(err)
 		} else {
+			logVaultModel("vault tree repair saved", "open", "local", model)
 			content = migrated
 			config.LegacyMultiRootTree = false
 			config.InvalidRecycleRootTree = false
@@ -388,15 +400,19 @@ func PrepareRemoteOpen(client webdav.Client, path string, key vault.MasterKey) (
 	if err != nil {
 		return PreparedRemoteOpen{}, fmt.Errorf("decode remote %s: %w", path, err)
 	}
+	logVaultModel("vault opened", "open", "webdav", model)
 	warning := normalizationWarning(config)
 	if config.LegacyMultiRootTree || config.InvalidRecycleRootTree {
+		logVaultModel("vault tree repair started", "open", "webdav", model)
 		migrated, err := encodeModelWithConfig(model, key, config)
 		if err == nil {
 			version, err = client.Save(path, bytes.NewReader(migrated), version)
 		}
 		if err != nil {
+			slog.Warn("vault tree repair could not be saved", "source", "webdav")
 			warning = migrationDeferredWarning(err)
 		} else {
+			logVaultModel("vault tree repair saved", "open", "webdav", model)
 			content = migrated
 			config.LegacyMultiRootTree = false
 			config.InvalidRecycleRootTree = false
@@ -415,11 +431,24 @@ func PrepareRemoteOpen(client webdav.Client, path string, key vault.MasterKey) (
 	}, nil
 }
 
+func logVaultModel(message, operation, source string, model vault.Model) {
+	slog.Info(
+		message,
+		"operation", operation,
+		"source", source,
+		"entry_count", len(model.Entries),
+		"group_count", len(model.Groups),
+		"template_count", len(model.Templates),
+		"recycle_entry_count", len(model.RecycleBin),
+	)
+}
+
 func PrepareUnlock(encoded []byte, key vault.MasterKey) (PreparedUnlock, error) {
 	model, config, err := vault.LoadKDBXWithConfig(bytes.NewReader(encoded), key)
 	if err != nil {
 		return PreparedUnlock{}, fmt.Errorf("unlock vault: %w", err)
 	}
+	logVaultModel("vault unlocked", "unlock", "memory", model)
 	return PreparedUnlock{
 		Model:     normalizeUnderRoot(model, vaultview.KeepassRoot),
 		Config:    config,
