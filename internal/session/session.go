@@ -66,6 +66,12 @@ type PreparedUnlock struct {
 	Warning   string
 }
 
+// PreparedSynchronization holds a completed session snapshot that can be
+// transferred back to the UI thread after background synchronization.
+type PreparedSynchronization struct {
+	manager Manager
+}
+
 func (m *Manager) SecuritySettings() vault.SecuritySettings {
 	return vault.DetectSecuritySettings(m.config)
 }
@@ -185,6 +191,58 @@ func (m *Manager) Synchronize() error {
 	default:
 		return ErrNoPath
 	}
+}
+
+// PrepareSynchronization performs the current session's configured
+// synchronization against an isolated snapshot. The caller may run it in a
+// worker goroutine while the live Manager remains safe for UI reads.
+func PrepareSynchronization(current *Manager) (PreparedSynchronization, error) {
+	if current == nil {
+		return PreparedSynchronization{}, fmt.Errorf("session manager is required")
+	}
+	prepared := current.cloneForBackground()
+	if err := prepared.Synchronize(); err != nil {
+		return PreparedSynchronization{}, err
+	}
+	return PreparedSynchronization{manager: prepared}, nil
+}
+
+// PrepareRemoteBindingSynchronization pulls and then pushes a saved WebDAV
+// binding against an isolated session snapshot.
+func PrepareRemoteBindingSynchronization(
+	current *Manager,
+	client webdav.Client,
+	path string,
+) (PreparedSynchronization, error) {
+	if current == nil {
+		return PreparedSynchronization{}, fmt.Errorf("session manager is required")
+	}
+	prepared := current.cloneForBackground()
+	if err := prepared.SynchronizeFromRemote(client, path); err != nil {
+		return PreparedSynchronization{}, err
+	}
+	if err := prepared.SynchronizeToRemote(client, path); err != nil {
+		return PreparedSynchronization{}, err
+	}
+	return PreparedSynchronization{manager: prepared}, nil
+}
+
+// ApplyPreparedSynchronization transfers a completed synchronization result
+// to the live session. Callers must invoke it on the UI thread.
+func (m *Manager) ApplyPreparedSynchronization(prepared PreparedSynchronization) {
+	*m = prepared.manager
+}
+
+func (m *Manager) cloneForBackground() Manager {
+	clone := *m
+	clone.model = cloneModel(m.model)
+	clone.encoded = slices.Clone(m.encoded)
+	clone.key.KeyFileData = slices.Clone(m.key.KeyFileData)
+	if m.remoteClient != nil {
+		client := *m.remoteClient
+		clone.remoteClient = &client
+	}
+	return clone
 }
 
 func (m *Manager) SynchronizeFromLocal(path string) error {
@@ -916,6 +974,7 @@ func cloneModel(model vault.Model) vault.Model {
 	out.Entries = cloneHistory(model.Entries)
 	out.Templates = cloneHistory(model.Templates)
 	out.RecycleBin = cloneHistory(model.RecycleBin)
+	out.RemoteProfiles = slices.Clone(model.RemoteProfiles)
 	if len(model.Groups) > 0 {
 		out.Groups = make([][]string, len(model.Groups))
 		for i := range model.Groups {

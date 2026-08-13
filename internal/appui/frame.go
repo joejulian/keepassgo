@@ -785,7 +785,7 @@ func (u *ui) handleHeaderActionClicks(gtx layout.Context) {
 		u.runAction("change master key", u.changeMasterKeyAction)
 	}
 	for u.synchronizeVault.Clicked(gtx) {
-		u.runAction("synchronize vault", u.synchronizeAction)
+		u.startSynchronizeAction()
 	}
 	for u.toggleSyncMenu.Clicked(gtx) {
 		u.syncMenuOpen = !u.syncMenuOpen
