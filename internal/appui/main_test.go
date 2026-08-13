@@ -3125,6 +3125,8 @@ func TestUISynchronizeActionPullsAndPushesSavedRemoteBinding(t *testing.T) {
 	etag := `"bellagio-v1"`
 	getCount := 0
 	putCount := 0
+	firstRequestStarted := make(chan struct{})
+	releaseFirstRequest := make(chan struct{})
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		username, password, ok := r.BasicAuth()
 		if !ok || username != "linuscaldwell" || password != "bellagio-pass-1" {
@@ -3133,6 +3135,10 @@ func TestUISynchronizeActionPullsAndPushesSavedRemoteBinding(t *testing.T) {
 		switch r.Method {
 		case http.MethodGet:
 			getCount++
+			if getCount == 1 {
+				close(firstRequestStarted)
+				<-releaseFirstRequest
+			}
 			w.Header().Set("ETag", etag)
 			_, _ = w.Write(remoteBytes.Bytes())
 		case http.MethodPut:
@@ -3175,8 +3181,31 @@ func TestUISynchronizeActionPullsAndPushesSavedRemoteBinding(t *testing.T) {
 		t.Fatalf("openVaultAction(Bellagio local vault) error = %v", err)
 	}
 
-	if err := u.synchronizeAction(); err != nil {
-		t.Fatalf("synchronizeAction(Bellagio saved remote binding) error = %v", err)
+	u.startSynchronizeAction()
+	select {
+	case <-firstRequestStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("startSynchronizeAction() did not begin the Bellagio WebDAV request")
+	}
+	if got := u.loadingMessage; got != "Synchronize vault..." {
+		t.Errorf("startSynchronizeAction().loadingMessage = %q, want %q while WebDAV is blocked", got, "Synchronize vault...")
+	}
+	liveModel, err := u.state.Session.Current()
+	if err != nil {
+		t.Errorf("Current() while Bellagio WebDAV is blocked error = %v", err)
+	} else {
+		if _, err := liveModel.EntryByID("local-blueprint"); err != nil {
+			t.Errorf("Current().EntryByID(local-blueprint) while WebDAV is blocked error = %v, want live vault readable", err)
+		}
+		if _, err := liveModel.EntryByID("remote-route"); err == nil {
+			t.Error("Current().EntryByID(remote-route) while WebDAV is blocked error = nil, want worker result unapplied")
+		}
+	}
+	close(releaseFirstRequest)
+	result := waitForBackgroundResult(t, u)
+	u.applyBackgroundResult(result)
+	if got := u.state.ErrorMessage; got != "" {
+		t.Fatalf("startSynchronizeAction(Bellagio saved remote binding).ErrorMessage = %q, want empty", got)
 	}
 	if getCount != 2 {
 		t.Errorf("synchronizeAction(Bellagio saved remote binding) GET count = %d, want 2", getCount)
@@ -3192,6 +3221,15 @@ func TestUISynchronizeActionPullsAndPushesSavedRemoteBinding(t *testing.T) {
 	for _, id := range []string{"local-blueprint", "remote-route"} {
 		if _, err := remoteModel.EntryByID(id); err != nil {
 			t.Errorf("synchronized Bellagio remote EntryByID(%q) error = %v, want merged entry", id, err)
+		}
+	}
+	liveModel, err = u.state.Session.Current()
+	if err != nil {
+		t.Fatalf("Current() after Bellagio sync error = %v", err)
+	}
+	for _, id := range []string{"local-blueprint", "remote-route"} {
+		if _, err := liveModel.EntryByID(id); err != nil {
+			t.Errorf("Current().EntryByID(%q) after Bellagio sync error = %v, want applied worker result", id, err)
 		}
 	}
 }

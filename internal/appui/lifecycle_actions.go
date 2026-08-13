@@ -452,6 +452,60 @@ func (u *ui) synchronizeAction() error {
 	return nil
 }
 
+func (u *ui) startSynchronizeAction() {
+	manager, ok := u.state.Session.(*session.Manager)
+	if !ok {
+		u.runAction("synchronize vault", u.synchronizeAction)
+		return
+	}
+
+	var (
+		binding    appstate.RemoteBinding
+		resolved   appstate.ResolvedRemoteBinding
+		hasBinding bool
+	)
+	if !u.currentSessionIsRemote() {
+		var err error
+		binding, resolved, hasBinding, err = u.resolvedSelectedVaultRemoteBindingForAutoSync()
+		if err != nil {
+			u.state.ErrorMessage = u.describeActionError("synchronize vault", err)
+			return
+		}
+	}
+
+	u.runBackgroundAction("synchronize vault", func() (func() error, error) {
+		var (
+			prepared session.PreparedSynchronization
+			err      error
+		)
+		if hasBinding {
+			prepared, err = session.PrepareRemoteBindingSynchronization(manager, webdav.Client{
+				BaseURL:  resolved.Profile.BaseURL,
+				Username: resolved.Credentials.Username,
+				Password: resolved.Credentials.Password,
+			}, resolved.Profile.Path)
+		} else {
+			prepared, err = session.PrepareSynchronization(manager)
+		}
+		if err != nil {
+			return nil, err
+		}
+		return func() error {
+			manager.ApplyPreparedSynchronization(prepared)
+			u.state.Dirty = false
+			if hasBinding {
+				if err := u.reapplyResolvedRemoteBinding(binding, resolved); err != nil {
+					return err
+				}
+				u.noteRecentRemote(resolved.Profile.BaseURL, resolved.Profile.Path)
+			}
+			u.syncMenuOpen = false
+			u.filter()
+			return nil
+		}, nil
+	})
+}
+
 func (u *ui) openAdvancedSyncDialog() {
 	u.syncDialogOpen = true
 	u.syncMenuOpen = false
