@@ -43,6 +43,10 @@ jobs:
           distribution: temurin
           java-version: "25"
 
+      - name: Test Android signing lineage
+        shell: bash
+        run: make android-signing-lineage-test
+
       - name: Setup Node
         uses: actions/setup-node@v4
         with:
@@ -207,14 +211,26 @@ jobs:
           mkdir -p build/ci-signing
           signkey_path="$(pwd)/build/ci-signing/android-release.keystore"
           signpass_path="$(pwd)/build/ci-signing/android-release.pass"
-          trap 'rm -f -- "$signkey_path" "$signpass_path"' EXIT
+          signlineage_path="$(pwd)/build/ci-signing/android-release.lineage"
+          cleanup_signing_material() {
+            for secret_path in "$signkey_path" "$signpass_path" "$signlineage_path"; do
+              if [ -f "$secret_path" ]; then
+                rm -- "$secret_path"
+              fi
+            done
+          }
+          trap cleanup_signing_material EXIT
           printf '%s' '${{ secrets.APK_SIGNKEY_B64 }}' | base64 -d > "$signkey_path"
           printf '%s' '${{ secrets.APK_SIGNPASS }}' > "$signpass_path"
+          printf '%s' '${{ secrets.APK_SIGNLINEAGE_B64 }}' | base64 -d > "$signlineage_path"
           export APP_VERSION="$(hack/next-version.sh)"
           if [ "${APP_VERSION}" = "skip" ]; then
             export APP_VERSION="$(git describe --tags --always --dirty)"
           fi
-          make apk-release RELEASE_SIGNKEY="$signkey_path" RELEASE_SIGNPASS_FILE="$signpass_path"
+          make apk-release \
+            RELEASE_SIGNKEY="$signkey_path" \
+            RELEASE_SIGNPASS_FILE="$signpass_path" \
+            RELEASE_SIGNLINEAGE="$signlineage_path"
           cp build/keepassgo.apk "${DIST_DIR}/keepassgo.apk"
 
       - name: Build Firefox extension
@@ -289,7 +305,7 @@ jobs:
       - name: Publish release artifacts
         if: startsWith(gitea.ref, 'refs/tags/') || (gitea.ref == 'refs/heads/main' && gitea.event_name == 'push')
         env:
-          GITEA_TOKEN: ${{ secrets.GITEA_TOKEN }}
+          GITEA_TOKEN: ${{ secrets.KEEPASSGO_RELEASE_TOKEN }}
           GITEA_SERVER_URL: ${{ gitea.server_url }}
           GITEA_REPOSITORY: ${{ gitea.repository }}
           GITEA_REF: ${{ gitea.ref }}

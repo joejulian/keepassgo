@@ -16,6 +16,7 @@ SIGNPASS ?=
 SIGNPASS_FILE ?=
 RELEASE_SIGNKEY ?= $(HOME)/.config/keepassgo/android-release.keystore
 RELEASE_SIGNPASS_FILE ?= $(HOME)/.config/keepassgo/android-release.pass
+RELEASE_SIGNLINEAGE ?= $(HOME)/.config/keepassgo/android-release.lineage
 ARCH_PKG_DIR ?= packaging/archlinux/keepassgo-git
 ARCH_PKG_TMPL ?= $(ARCH_PKG_DIR)/PKGBUILD.tmpl
 ARCH_PKGBUILD ?= $(ARCH_PKG_DIR)/PKGBUILD
@@ -48,7 +49,7 @@ CONTAINER_SIGNPASSFILE_MOUNT += -v "$(dir $(abspath $(SIGNPASS_FILE))):$(dir $(a
 CONTAINER_SIGN_ARGS += SIGNPASS_FILE="$(abspath $(SIGNPASS_FILE))"
 endif
 
-.PHONY: apk apk-local apk-release apk-container apk-container-image archlinux-pkgbuild browser-bridge browser-extension-validate browser-extension-firefox-dir browser-extension-firefox-lint browser-extension-firefox-build browser-extension-firefox-run browser-extension-firefox-sign
+.PHONY: apk apk-local apk-release android-signing-lineage-test apk-container apk-container-image archlinux-pkgbuild browser-bridge browser-extension-validate browser-extension-firefox-dir browser-extension-firefox-lint browser-extension-firefox-build browser-extension-firefox-run browser-extension-firefox-sign
 apk:
 	@if [ -x "$(JAVA_HOME)/bin/java" ] && "$(JAVA_HOME)/bin/java" -version 2>&1 | grep -q 'version "25'; then \
 		$(MAKE) apk-local JAVA_HOME="$(JAVA_HOME)"; \
@@ -91,7 +92,16 @@ apk-local: android/keepassgo-android.jar
 apk-release:
 	@test -f "$(RELEASE_SIGNKEY)" || { echo "Release signing key not found at $(RELEASE_SIGNKEY)"; exit 1; }
 	@test -f "$(RELEASE_SIGNPASS_FILE)" || { echo "Release signing password file not found at $(RELEASE_SIGNPASS_FILE)"; exit 1; }
+	@test -f "$(RELEASE_SIGNLINEAGE)" || { echo "Release signing lineage not found at $(RELEASE_SIGNLINEAGE)"; exit 1; }
 	@$(MAKE) apk SIGNKEY="$(abspath $(RELEASE_SIGNKEY))" SIGNPASS_FILE="$(abspath $(RELEASE_SIGNPASS_FILE))" JAVA_HOME="$(JAVA_HOME)"
+	@ANDROID_SDK_ROOT="$(ANDROID_SDK_ROOT)" scripts/sign_android_apk.sh \
+		"$(abspath $(APK_OUT))" \
+		"$(abspath $(RELEASE_SIGNKEY))" \
+		"$(abspath $(RELEASE_SIGNPASS_FILE))" \
+		"$(abspath $(RELEASE_SIGNLINEAGE))"
+
+android-signing-lineage-test:
+	@ANDROID_SDK_ROOT="$(ANDROID_SDK_ROOT)" JAVA_HOME="$(JAVA_HOME)" scripts/android_signing_lineage_test.sh
 
 apk-container: apk-container-image
 	@command -v docker >/dev/null 2>&1 || { echo "docker is required for apk-container"; exit 1; }

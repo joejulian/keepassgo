@@ -107,8 +107,13 @@ make apk-release
 
 `make apk-release` is the production-signing path. It requires a dedicated
 release keystore at `~/.config/keepassgo/android-release.keystore` and a
-password file at `~/.config/keepassgo/android-release.pass`, unless you
-override `RELEASE_SIGNKEY` and `RELEASE_SIGNPASS_FILE`.
+password file at `~/.config/keepassgo/android-release.pass`. It also requires
+the certificate-rotation proof at
+`~/.config/keepassgo/android-release.lineage`. Override `RELEASE_SIGNKEY`,
+`RELEASE_SIGNPASS_FILE`, and `RELEASE_SIGNLINEAGE` when those files live
+elsewhere. Release APKs are signed with the rotated certificate for the
+application's supported Android versions while retaining the proof required to
+upgrade installations signed by the original certificate.
 
 ## Automation
 
