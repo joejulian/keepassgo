@@ -12,8 +12,26 @@ fi
 
 release_tag="$1"
 repo_root="$(git -C "$(dirname "${BASH_SOURCE[0]}")/.." rev-parse --show-toplevel)"
+expected_type=tag
 
 case "${release_tag}" in
+  v0.8.3)
+    expected_type=commit
+    expected_tag_object=8bd3da6c5dd8786da01eff712b4422416e505e92
+    expected_commit=8bd3da6c5dd8786da01eff712b4422416e505e92
+    ;;
+  v0.9.0)
+    expected_tag_object=3e8c9d36210821e595b7d67acf4540893db28180
+    expected_commit=c3ff3ea5c0eb5a4b8b2d92009373f782f87ad97a
+    ;;
+  v0.9.1)
+    expected_tag_object=9b96d3645f9658396281c5af0bfd81b1533cc8c0
+    expected_commit=578855b8e92ae9503284b4529f08e3b85d04c137
+    ;;
+  v0.9.2)
+    expected_tag_object=f3d13d4dab74f13bf8869706b8cb9ae2a15ebf2e
+    expected_commit=a74dc52bcd0ffb840f10318a50a32f41402729cf
+    ;;
   v0.9.3)
     expected_tag_object=0dded04787c367abced312c460e3b5807e94120b
     expected_commit=2db6cab63e6eb16cf0dd675f5ac2280c1583070e
@@ -50,8 +68,8 @@ actual_tag_object="$(git -C "${repo_root}" rev-parse "${tag_ref}")"
 actual_commit="$(git -C "${repo_root}" rev-parse "${tag_ref}^{commit}")"
 actual_type="$(git -C "${repo_root}" cat-file -t "${tag_ref}")"
 
-if [[ "${actual_type}" != tag ]]; then
-  printf 'audited release ref is not an annotated tag: %s\n' "${release_tag}" >&2
+if [[ "${actual_type}" != "${expected_type}" ]]; then
+  printf 'audited release ref has the wrong object type for %s\n' "${release_tag}" >&2
   exit 1
 fi
 if [[ "${actual_tag_object}" != "${expected_tag_object}" ]]; then

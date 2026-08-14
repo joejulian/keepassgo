@@ -18,7 +18,15 @@ SECRET_STEPS = {
     "Sign and verify release checksums",
     "Publish release artifacts",
 }
+REBUILD_SECRET_STEPS = {
+    "Sign APK with trusted rotated lineage tooling",
+    "Sign and verify rebuilt artifacts",
+    "Transactionally replace historical release assets",
+}
 SECRET_REFERENCE = re.compile(r"\$\{\{\s*secrets\.")
+AUTOMATIC_TOKEN_BINDING = "GITEA_TOKEN: ${{ secrets.GITEA_TOKEN }}"
+LEGACY_RELEASE_TOKEN = "KEEPASSGO_RELEASE_TOKEN"
+COSIGN_RELEASE = 'cosign-release: "v2.6.3"'
 
 
 def step_block(workflow: str, name: str) -> str:
@@ -32,18 +40,49 @@ def step_block(workflow: str, name: str) -> str:
     return workflow[start:end]
 
 
-def main() -> None:
-    workflow = WORKFLOW.read_text(encoding="utf-8")
+def assert_publish_permissions(job_header: str, path: Path) -> None:
+    permissions = re.search(
+        r"^    permissions:\n((?:^      [a-z-]+: [a-z]+\n)+)",
+        job_header,
+        flags=re.MULTILINE,
+    )
+    if permissions is None:
+        raise AssertionError(f"publish-release job has no permissions in {path}")
+    permission_lines = permissions.group(1).splitlines()
+    if permission_lines != ["      contents: write"]:
+        raise AssertionError(
+            f"publish-release permissions are not contents: write only in {path}"
+        )
+
+
+def assert_secret_boundary(
+    path: Path,
+    expected_secret_steps: set[str],
+    required_event_guard: str | None = None,
+) -> str:
+    workflow = path.read_text(encoding="utf-8")
+    if LEGACY_RELEASE_TOKEN in workflow:
+        raise AssertionError(f"legacy release token is still referenced in {path}")
+
     publish_start = workflow.find(PUBLISH_JOB_MARKER)
     if publish_start < 0:
-        raise AssertionError("missing publish-release job")
+        raise AssertionError(f"missing publish-release job in {path}")
 
     untrusted_jobs = workflow[:publish_start]
     publish_job = workflow[publish_start:]
+    job_header = publish_job.split("    steps:\n", maxsplit=1)[0]
     if SECRET_REFERENCE.search(untrusted_jobs):
-        raise AssertionError("a pull-request-capable job references a repository secret")
-    if PUBLISH_EVENT_GUARD not in publish_job.split("    steps:\n", maxsplit=1)[0]:
-        raise AssertionError("publish-release job is not restricted to trusted events")
+        raise AssertionError(f"a build job references a repository secret in {path}")
+    if "contents: write" in untrusted_jobs:
+        raise AssertionError(f"a non-publication job can write repository contents in {path}")
+    if required_event_guard is not None and required_event_guard not in job_header:
+        raise AssertionError(f"publish-release job is not restricted to trusted events in {path}")
+    assert_publish_permissions(job_header, path)
+
+    if publish_job.count(AUTOMATIC_TOKEN_BINDING) != 1:
+        raise AssertionError(
+            f"publish-release must use exactly one automatic GITEA_TOKEN in {path}"
+        )
 
     secret_steps = {
         line.removeprefix(STEP_PREFIX)
@@ -51,10 +90,20 @@ def main() -> None:
         if SECRET_REFERENCE.search(block)
         for line in block.splitlines()[:1]
     }
-    if secret_steps != SECRET_STEPS:
+    if secret_steps != expected_secret_steps:
         raise AssertionError(
-            f"unexpected set of secret-bearing CI steps: {sorted(secret_steps)}"
+            f"unexpected set of secret-bearing steps in {path}: {sorted(secret_steps)}"
         )
+    return workflow
+
+
+def main() -> None:
+    workflow = assert_secret_boundary(
+        WORKFLOW,
+        SECRET_STEPS,
+        required_event_guard=PUBLISH_EVENT_GUARD,
+    )
+    assert_secret_boundary(REBUILD_WORKFLOW, REBUILD_SECRET_STEPS)
 
     unsigned_apk_block = step_block(workflow, "Build unsigned APK")
     if SECRET_REFERENCE.search(unsigned_apk_block):
@@ -65,6 +114,8 @@ def main() -> None:
         (REBUILD_WORKFLOW, 1),
     ):
         contents = path.read_text(encoding="utf-8")
+        if contents.count(COSIGN_RELEASE) != 1:
+            raise AssertionError(f"{path} does not pin the patched Cosign release")
         setup_go_steps = re.findall(
             r"uses: actions/setup-go@[0-9a-f]{40}.*?(?=\n      - name:|\Z)",
             contents,

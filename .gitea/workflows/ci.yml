@@ -22,7 +22,7 @@ env:
   ANDROID_NDK_ROOT: /opt/android-sdk/ndk
   DIST_DIR: dist
   ORIGINAL_APK_CERT_SHA256: 78c608c54795c11a6899aa51a5c4b9ba9cf44674eb25a97db8fd436061657bd5
-  SUCCESSOR_APK_CERT_SHA256: 8775d2eca7e1be4019050d00ceae56a735038627305cb977d5cc03ac47f423cb
+  SUCCESSOR_APK_CERT_SHA256: 074760b9e86dee9ceca78ee6eec6cae4096042f8ac587be071d5068e727407d7
 
 jobs:
   lint-test:
@@ -292,6 +292,8 @@ jobs:
   publish-release:
     needs: build
     if: startsWith(gitea.ref, 'refs/tags/') || (gitea.ref == 'refs/heads/main' && gitea.event_name == 'push')
+    permissions:
+      contents: write
     runs-on: keepassgo-android
     steps:
       - name: Checkout trusted release tooling
@@ -410,7 +412,7 @@ jobs:
       - name: Install cosign
         uses: sigstore/cosign-installer@7e8b541eb2e61bf99390e1afd4be13a184e9ebc5 # v3.10.1
         with:
-          cosign-release: "v2.6.1"
+          cosign-release: "v2.6.3"
 
       - name: Sign and verify release checksums
         shell: bash
@@ -442,7 +444,7 @@ jobs:
 
       - name: Publish release artifacts
         env:
-          GITEA_TOKEN: ${{ secrets.KEEPASSGO_RELEASE_TOKEN }}
+          GITEA_TOKEN: ${{ secrets.GITEA_TOKEN }}
           GITEA_SERVER_URL: ${{ gitea.server_url }}
           GITEA_REPOSITORY: ${{ gitea.repository }}
           GITEA_REF: ${{ gitea.ref }}
