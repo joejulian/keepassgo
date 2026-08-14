@@ -10,6 +10,7 @@ if [[ "$#" -ne 3 ]]; then
   exit 2
 fi
 
+script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 source_dir="$(cd "$1" && pwd)"
 release_tag="$2"
 output_argument="$3"
@@ -24,6 +25,7 @@ fi
 android_sdk_root="${ANDROID_SDK_ROOT:-/opt/android-sdk}"
 android_ndk_root="${ANDROID_NDK_ROOT:-/opt/android-ndk}"
 java_home="${JAVA_HOME:-/usr/lib/jvm/java-25-openjdk}"
+apk_version="$("${script_dir}/../hack/android-version.sh" "${release_tag}" "${source_dir}")"
 
 for required_dir in \
   "${source_dir}/androidsrc" \
@@ -96,7 +98,7 @@ mkdir -p "${source_dir}/android"
       -appid org.julianfamily.keepassgo \
       -ldflags "-X git.julianfamily.org/keepassgo/internal/appui.appVersion=${release_tag}" \
       -o "${output_apk}" \
-      -version 0.8.2.298 \
+      -version "${apk_version}" \
       -minsdk 28 \
       -targetsdk 35 \
       -icon internal/assets/keepassgo-icon.png \
@@ -107,5 +109,6 @@ if [[ ! -s "${output_apk}" ]]; then
   printf 'unsigned APK build did not produce output: %s\n' "${output_apk}" >&2
   exit 1
 fi
+"${script_dir}/verify_android_apk_version.sh" "${output_apk}" "${apk_version}"
 
 printf 'Built audited unsigned APK from %s.\n' "${release_tag}"
