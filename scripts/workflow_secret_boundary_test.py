@@ -4,11 +4,9 @@
 import re
 from pathlib import Path
 
-
 WORKFLOW = Path(".gitea/workflows/ci.yml")
 REBUILD_WORKFLOW = Path(".gitea/workflows/rebuild-release.yml")
 STEP_PREFIX = "      - name: "
-PUBLISH_JOB_MARKER = "  publish-release:\n"
 PUBLISH_EVENT_GUARD = (
     "if: startsWith(gitea.ref, 'refs/tags/') || "
     "(gitea.ref == 'refs/heads/main' && gitea.event_name == 'push')"
@@ -27,6 +25,12 @@ SECRET_REFERENCE = re.compile(r"\$\{\{\s*secrets\.")
 AUTOMATIC_TOKEN_BINDING = "GITEA_TOKEN: ${{ secrets.GITEA_TOKEN }}"
 LEGACY_RELEASE_TOKEN = "KEEPASSGO_RELEASE_TOKEN"
 COSIGN_RELEASE = 'cosign-release: "v2.6.3"'
+BUILD_RUNNER_LABEL = "keepassgo-android"
+SIGNING_RUNNER_LABEL = "keepassgo-signing"
+EXPECTED_BUILD_JOBS = {
+    WORKFLOW: {"lint-test", "build"},
+    REBUILD_WORKFLOW: {"build-historical"},
+}
 
 
 def step_block(workflow: str, name: str) -> str:
@@ -38,6 +42,68 @@ def step_block(workflow: str, name: str) -> str:
     if end < 0:
         end = len(workflow)
     return workflow[start:end]
+
+
+def workflow_jobs(workflow: str, path: Path) -> dict[str, str]:
+    jobs_marker = "jobs:\n"
+    jobs_start = workflow.find(jobs_marker)
+    if jobs_start < 0:
+        raise AssertionError(f"missing jobs section in {path}")
+
+    jobs_body = workflow[jobs_start + len(jobs_marker) :]
+    job_markers = list(
+        re.finditer(r"^  ([a-z0-9-]+):\n", jobs_body, flags=re.MULTILINE)
+    )
+    if not job_markers:
+        raise AssertionError(f"missing workflow jobs in {path}")
+
+    return {
+        marker.group(1): jobs_body[
+            marker.start() : (
+                job_markers[index + 1].start()
+                if index + 1 < len(job_markers)
+                else len(jobs_body)
+            )
+        ]
+        for index, marker in enumerate(job_markers)
+    }
+
+
+def job_runner(job: str, name: str, path: Path) -> str:
+    runner = re.search(r"^    runs-on: ([^\s]+)\s*$", job, flags=re.MULTILINE)
+    if runner is None:
+        raise AssertionError(f"job {name} has no literal runs-on label in {path}")
+    return runner.group(1)
+
+
+def assert_runner_boundary(
+    jobs: dict[str, str], path: Path, expected_build_jobs: set[str]
+) -> None:
+    publish_job = jobs.get("publish-release")
+    if publish_job is None:
+        raise AssertionError(f"missing publish-release job in {path}")
+    if job_runner(publish_job, "publish-release", path) != SIGNING_RUNNER_LABEL:
+        raise AssertionError(
+            f"publish-release must run on {SIGNING_RUNNER_LABEL} in {path}"
+        )
+
+    for name in expected_build_jobs:
+        job = jobs.get(name)
+        if job is None:
+            raise AssertionError(f"missing build job {name} in {path}")
+        if job_runner(job, name, path) != BUILD_RUNNER_LABEL:
+            raise AssertionError(
+                f"build job {name} must run on {BUILD_RUNNER_LABEL} in {path}"
+            )
+
+    for name, job in jobs.items():
+        if (
+            SECRET_REFERENCE.search(job)
+            and job_runner(job, name, path) != SIGNING_RUNNER_LABEL
+        ):
+            raise AssertionError(
+                f"secret-bearing job {name} must run on {SIGNING_RUNNER_LABEL} in {path}"
+            )
 
 
 def assert_publish_permissions(job_header: str, path: Path) -> None:
@@ -64,19 +130,23 @@ def assert_secret_boundary(
     if LEGACY_RELEASE_TOKEN in workflow:
         raise AssertionError(f"legacy release token is still referenced in {path}")
 
-    publish_start = workflow.find(PUBLISH_JOB_MARKER)
-    if publish_start < 0:
-        raise AssertionError(f"missing publish-release job in {path}")
-
-    untrusted_jobs = workflow[:publish_start]
-    publish_job = workflow[publish_start:]
+    jobs = workflow_jobs(workflow, path)
+    assert_runner_boundary(jobs, path, EXPECTED_BUILD_JOBS[path])
+    publish_job = jobs["publish-release"]
+    untrusted_jobs = "".join(
+        job for name, job in jobs.items() if name != "publish-release"
+    )
     job_header = publish_job.split("    steps:\n", maxsplit=1)[0]
     if SECRET_REFERENCE.search(untrusted_jobs):
         raise AssertionError(f"a build job references a repository secret in {path}")
     if "contents: write" in untrusted_jobs:
-        raise AssertionError(f"a non-publication job can write repository contents in {path}")
+        raise AssertionError(
+            f"a non-publication job can write repository contents in {path}"
+        )
     if required_event_guard is not None and required_event_guard not in job_header:
-        raise AssertionError(f"publish-release job is not restricted to trusted events in {path}")
+        raise AssertionError(
+            f"publish-release job is not restricted to trusted events in {path}"
+        )
     assert_publish_permissions(job_header, path)
 
     if publish_job.count(AUTOMATIC_TOKEN_BINDING) != 1:

@@ -240,7 +240,7 @@ jobs:
     needs: build-historical
     permissions:
       contents: write
-    runs-on: keepassgo-android
+    runs-on: keepassgo-signing
     steps:
       - name: Checkout trusted release tooling
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
