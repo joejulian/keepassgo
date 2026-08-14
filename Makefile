@@ -5,8 +5,8 @@ PATH := $(JAVA_HOME)/bin:$(ANDROID_SDK_ROOT)/cmdline-tools/latest/bin:$(ANDROID_
 APK_BUILD_IMAGE ?= keepassgo/android-apk-build:java25
 APP_ID ?= org.julianfamily.keepassgo
 APK_OUT ?= build/keepassgo.apk
-APK_VERSION ?= 0.8.2.298
 APP_VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
+APK_VERSION ?= $(shell hack/android-version.sh "$(APP_VERSION)" .)
 GO_LDFLAGS ?= -X git.julianfamily.org/keepassgo/internal/appui.appVersion=$(APP_VERSION)
 APK_ARCH ?= arm64,amd64
 ANDROID_MIN_SDK ?= 28
@@ -119,7 +119,10 @@ apk-container: apk-container-image
 		-e ANDROID_NDK_ROOT="$(ANDROID_NDK_ROOT)" \
 		-e JAVA_HOME=/opt/java/openjdk \
 		$(APK_BUILD_IMAGE) \
-		make apk-local JAVA_HOME=/opt/java/openjdk $(CONTAINER_SIGN_ARGS)
+		make apk-local \
+			JAVA_HOME=/opt/java/openjdk \
+			APP_VERSION="$(APP_VERSION)" \
+			APK_VERSION="$(APK_VERSION)" $(CONTAINER_SIGN_ARGS)
 
 apk-container-image:
 	@command -v docker >/dev/null 2>&1 || { echo "docker is required for apk-container-image"; exit 1; }
