@@ -66,10 +66,16 @@ jobs:
         shell: bash
         run: python3 scripts/workflow_secret_boundary_test.py
 
-      - name: Setup Node
-        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
-        with:
-          node-version: "22"
+      - name: Verify bundled Node 24
+        shell: bash
+        run: |
+          set -euo pipefail
+          node_version="$(node --version)"
+          if [[ ! "${node_version}" =~ ^v24\. ]]; then
+            printf 'Expected bundled Node 24, got %s\n' "${node_version}" >&2
+            exit 1
+          fi
+          npm --version
 
       - name: Install native build dependencies
         shell: bash
@@ -152,10 +158,16 @@ jobs:
           distribution: temurin
           java-version: "25"
 
-      - name: Setup Node
-        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
-        with:
-          node-version: "22"
+      - name: Verify bundled Node 24
+        shell: bash
+        run: |
+          set -euo pipefail
+          node_version="$(node --version)"
+          if [[ ! "${node_version}" =~ ^v24\. ]]; then
+            printf 'Expected bundled Node 24, got %s\n' "${node_version}" >&2
+            exit 1
+          fi
+          npm --version
 
       - name: Install native build dependencies
         shell: bash

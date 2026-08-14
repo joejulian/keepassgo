@@ -29,7 +29,7 @@ BUILD_RUNNER_LABEL = "keepassgo-android"
 SIGNING_RUNNER_LABEL = "keepassgo-signing"
 CHECKOUT_NODE24_PIN = "fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09"
 SETUP_GO_NODE24_PIN = "924ae3a1cded613372ab5595356fb5720e22ba16"
-SETUP_NODE_NODE24_PIN = "249970729cb0ef3589644e2896645e5dc5ba9c38"
+BUNDLED_NODE_STEP_NAME = "Verify bundled Node 24"
 EXPECTED_BUILD_JOBS = {
     WORKFLOW: {"lint-test", "build"},
     REBUILD_WORKFLOW: {"build-historical"},
@@ -206,13 +206,31 @@ def main() -> None:
                 f"setup-go is not pinned to the Node 24-compatible release in {path}"
             )
 
-        expected_setup_node_steps = expected_setup_go_steps
-        if (
-            contents.count(f"uses: actions/setup-node@{SETUP_NODE_NODE24_PIN}")
-            != expected_setup_node_steps
+        if "uses: actions/setup-node@" in contents:
+            raise AssertionError(
+                f"setup-node must not fetch a second Node runtime in {path}"
+            )
+        bundled_node_steps = re.findall(
+            rf"      - name: {BUNDLED_NODE_STEP_NAME}\n.*?(?=\n      - name:|\Z)",
+            contents,
+            flags=re.DOTALL,
+        )
+        if len(bundled_node_steps) != expected_setup_go_steps:
+            raise AssertionError(
+                f"unexpected bundled Node verification step count in {path}"
+            )
+        required_node_checks = {
+            "set -euo pipefail",
+            'node_version="$(node --version)"',
+            '[[ ! "${node_version}" =~ ^v24\\. ]]',
+            "npm --version",
+        }
+        if any(
+            any(check not in step for check in required_node_checks)
+            for step in bundled_node_steps
         ):
             raise AssertionError(
-                f"setup-node is not pinned to the Node 24-compatible release in {path}"
+                f"bundled Node 24 runtime is not strictly verified in {path}"
             )
 
         if contents.count(f"uses: actions/checkout@{CHECKOUT_NODE24_PIN}") != 3:
