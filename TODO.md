@@ -6,6 +6,18 @@ These segments are intended to be independently executable wherever possible.
 Each segment has its own local exit criteria.
 The product is not complete until the global exit criteria at the end of this file are also met.
 
+## Security and Release Infrastructure
+
+- Release signing:
+  provision and audit a disposable, network-isolated signing host outside the
+  build environment. Inject signing credentials only for the signing operation,
+  destroy the guest afterward, and publish with a separate least-privilege
+  identity.
+- Artifact actions:
+  replace or rebuild the Gitea-specific upload/download artifact actions with
+  Node 24-compatible bundles. Until then, require an unprivileged upload and
+  download smoke test before relying on their output for release publication.
+
 ## UI Review Follow-Ups
 
 These items came from a hands-on emulator and desktop walkthrough.

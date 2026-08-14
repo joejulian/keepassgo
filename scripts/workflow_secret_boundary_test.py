@@ -27,6 +27,9 @@ LEGACY_RELEASE_TOKEN = "KEEPASSGO_RELEASE_TOKEN"
 COSIGN_RELEASE = 'cosign-release: "v2.6.3"'
 BUILD_RUNNER_LABEL = "keepassgo-android"
 SIGNING_RUNNER_LABEL = "keepassgo-signing"
+CHECKOUT_NODE24_PIN = "fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09"
+SETUP_GO_NODE24_PIN = "924ae3a1cded613372ab5595356fb5720e22ba16"
+SETUP_NODE_NODE24_PIN = "249970729cb0ef3589644e2896645e5dc5ba9c38"
 EXPECTED_BUILD_JOBS = {
     WORKFLOW: {"lint-test", "build"},
     REBUILD_WORKFLOW: {"build-historical"},
@@ -195,6 +198,27 @@ def main() -> None:
             raise AssertionError(f"unexpected setup-go step count in {path}")
         if any("cache: false" not in step for step in setup_go_steps):
             raise AssertionError(f"setup-go cache is enabled in {path}")
+        if (
+            contents.count(f"uses: actions/setup-go@{SETUP_GO_NODE24_PIN}")
+            != expected_setup_go_steps
+        ):
+            raise AssertionError(
+                f"setup-go is not pinned to the Node 24-compatible release in {path}"
+            )
+
+        expected_setup_node_steps = expected_setup_go_steps
+        if (
+            contents.count(f"uses: actions/setup-node@{SETUP_NODE_NODE24_PIN}")
+            != expected_setup_node_steps
+        ):
+            raise AssertionError(
+                f"setup-node is not pinned to the Node 24-compatible release in {path}"
+            )
+
+        if contents.count(f"uses: actions/checkout@{CHECKOUT_NODE24_PIN}") != 3:
+            raise AssertionError(
+                f"checkout is not pinned to the Node 24-compatible release in {path}"
+            )
 
 
 if __name__ == "__main__":
