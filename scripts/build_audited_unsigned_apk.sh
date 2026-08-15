@@ -109,6 +109,7 @@ if [[ ! -s "${output_apk}" ]]; then
   printf 'unsigned APK build did not produce output: %s\n' "${output_apk}" >&2
   exit 1
 fi
+"${script_dir}/remove_android_v4_idsig.sh" "${output_apk}"
 "${script_dir}/verify_android_apk_version.sh" "${output_apk}" "${apk_version}"
 
 printf 'Built audited unsigned APK from %s.\n' "${release_tag}"
