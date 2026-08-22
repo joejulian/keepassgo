@@ -306,7 +306,9 @@ func TestVaultServiceFindsBrowserLoginsForCustomURLFields(t *testing.T) {
 				Password: "vault-code",
 				Path:     []string{"Root", "Internet"},
 				Fields: map[string]string{
-					"URL1": "gitlab.com",
+					"URL1":       "gitlab.com",
+					"KP2A_URL":   "gitlab.com",
+					"KP2A_URL_1": "androidapp://com.gitlab.mobile",
 				},
 			},
 			testAPITokenEntry(t,
@@ -331,9 +333,19 @@ func TestVaultServiceFindsBrowserLoginsForCustomURLFields(t *testing.T) {
 		t.Fatalf("FindBrowserLogins().Matches[0].Id = %q, want night-fox-gitlab", resp.Matches[0].Id)
 	}
 
+	appResp, err := client.FindBrowserLogins(tokenContext(defaultTestTokenSecret), &keepassgov1.FindBrowserLoginsRequest{
+		PageUrl: "androidapp://com.gitlab.mobile",
+	})
+	if err != nil {
+		t.Fatalf("FindBrowserLogins() for KP2A app URL error = %v", err)
+	}
+	if len(appResp.Matches) != 1 || appResp.Matches[0].Id != "night-fox-gitlab" {
+		t.Fatalf("FindBrowserLogins() for KP2A app URL = %#v, want night-fox-gitlab", appResp.Matches)
+	}
+
 	credential, err := client.GetBrowserCredential(tokenContext(defaultTestTokenSecret), &keepassgov1.GetBrowserCredentialRequest{
 		Id:      "night-fox-gitlab",
-		PageUrl: "https://gitlab.com/users/sign_in",
+		PageUrl: "androidapp://com.gitlab.mobile",
 	})
 	if err != nil {
 		t.Fatalf("GetBrowserCredential() error = %v", err)
