@@ -1423,8 +1423,19 @@ func labeledMultilineEditorWithRealFocus(
 					}
 					defer func() { editor.Mask = mask }()
 					gtx.Constraints.Min.X = gtx.Constraints.Max.X
-					if min := gtx.Dp(minHeight); gtx.Constraints.Min.Y < min {
-						gtx.Constraints.Min.Y = min
+					height := gtx.Dp(minHeight)
+					// The surrounding detail list lays out children with an
+					// effectively unbounded height. Keep the multiline editor at a
+					// usable viewport instead, so widget.Editor owns the vertical
+					// scroll gesture and can reach the rest of a long value.
+					if gtx.Constraints.Max.Y > height {
+						gtx.Constraints.Max.Y = height
+					}
+					if gtx.Constraints.Min.Y > gtx.Constraints.Max.Y {
+						gtx.Constraints.Min.Y = gtx.Constraints.Max.Y
+					}
+					if gtx.Constraints.Min.Y < height && gtx.Constraints.Max.Y >= height {
+						gtx.Constraints.Min.Y = height
 					}
 					ed := material.Editor(th, editor, label)
 					dims := layout.UniformInset(unit.Dp(8)).Layout(gtx, ed.Layout)
