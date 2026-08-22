@@ -280,3 +280,31 @@ func TestTokenEntryKeepsPoliciesStableAcrossRoundTripOrdering(t *testing.T) {
 		t.Fatalf("Policies after round trip = %#v, want %#v", got.Policies, token.Policies)
 	}
 }
+
+func TestTokenEntryDoesNotPersistResourceDisplayName(t *testing.T) {
+	t.Parallel()
+
+	token := Token{
+		ID:         "token-1",
+		Name:       "Browser Extension",
+		ClientName: "Firefox",
+		SecretHash: "hash",
+		Policies: []PolicyRule{{
+			Effect:    EffectAllow,
+			Operation: OperationCopyPassword,
+			Resource: Resource{
+				Kind:        ResourceEntry,
+				EntryID:     "vault-console-id",
+				DisplayName: "Vault Console",
+			},
+		}},
+	}
+
+	got, ok, err := TokenFromEntry(token.Entry([]string{"Root", "API Tokens"}))
+	if err != nil || !ok {
+		t.Fatalf("TokenFromEntry() error = %v, ok = %v", err, ok)
+	}
+	if got.Policies[0].Resource.DisplayName != "" {
+		t.Fatalf("TokenFromEntry() display name = %q, want empty presentation metadata", got.Policies[0].Resource.DisplayName)
+	}
+}

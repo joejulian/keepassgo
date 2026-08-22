@@ -1486,7 +1486,7 @@ func (u *ui) approvalDialogContent(gtx layout.Context) layout.Dimensions {
 		}),
 		layout.Rigid(layout.Spacer{Height: unit.Dp(6)}.Layout),
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-			return approvalFact(u.theme, "Operation", string(request.Operation), resourceText)(gtx)
+			return approvalFact(u.theme, "Operation", apiui.AuditOperationLabel(request.Operation), resourceText)(gtx)
 		}),
 		layout.Rigid(layout.Spacer{Height: unit.Dp(14)}.Layout),
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
@@ -1542,6 +1542,9 @@ func (u *ui) resolvePendingApproval(outcome apiapproval.Outcome) error {
 func approvalResourceText(request apiapproval.Request) string {
 	switch request.Resource.Kind {
 	case apitokens.ResourceEntry:
+		if name := strings.TrimSpace(request.Resource.DisplayName); name != "" {
+			return "Entry: " + name
+		}
 		if strings.TrimSpace(request.Resource.EntryID) != "" {
 			return "Entry " + request.Resource.EntryID
 		}
