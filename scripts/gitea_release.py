@@ -164,15 +164,11 @@ def _delete_release(
     request_no_content("DELETE", url, token)
 
 
-def _download_sha256(server: str, token: str, asset: dict) -> str:
-    url = asset.get("browser_download_url")
-    if not isinstance(url, str) or not url:
-        raise ReleaseTransactionError("release asset is missing a download URL")
-
-    server_url = urllib.parse.urlsplit(server)
-    asset_url = urllib.parse.urlsplit(url)
-    if (asset_url.scheme, asset_url.netloc) != (server_url.scheme, server_url.netloc):
-        raise ReleaseTransactionError("release asset download URL has an unexpected origin")
+def _download_sha256(
+    server: str, repo: str, release_id: int, token: str, asset: dict
+) -> str:
+    asset_id = _asset_id(asset)
+    url = f"{_repo_base(server, repo)}/releases/{release_id}/assets/{asset_id}"
 
     req = urllib.request.Request(
         url,
@@ -396,7 +392,11 @@ def replace_release_assets(
         }
         for path in paths:
             remote_digest = _download_sha256(
-                server, token, candidate_assets_by_final[path.name]
+                server,
+                repo,
+                release_id,
+                token,
+                candidate_assets_by_final[path.name],
             )
             if remote_digest != _local_sha256(path):
                 raise ReleaseTransactionError(
@@ -448,7 +448,11 @@ def replace_release_assets(
         swapped_by_name = _assets_by_name(swapped_assets)
         for path in paths:
             remote_digest = _download_sha256(
-                server, token, swapped_by_name[path.name]
+                server,
+                repo,
+                release_id,
+                token,
+                swapped_by_name[path.name],
             )
             if remote_digest != _local_sha256(path):
                 raise ReleaseTransactionError(
