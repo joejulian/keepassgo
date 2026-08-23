@@ -50,6 +50,11 @@ func SaveKDBXWithKey(wr io.Writer, model Model, key MasterKey) error {
 }
 
 func SaveKDBXWithConfigAndKey(wr io.Writer, model Model, key MasterKey, config *KDBXConfig) error {
+	model = model.Clone()
+	if _, err := model.RepairEntryIDs(); err != nil {
+		return fmt.Errorf("repair entry IDs for KDBX: %w", err)
+	}
+
 	credentials, err := newCredentials(key)
 	if err != nil {
 		return err
