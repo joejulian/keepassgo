@@ -8,7 +8,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -1823,6 +1825,64 @@ func TestSynchronizeRemoteTwoDevicesPropagatesChanges(t *testing.T) {
 	}
 }
 
+func TestSynchronizeRemotePreservesEntriesWhileRepairingDuplicateUUIDs(t *testing.T) {
+	t.Parallel()
+
+	key := vault.MasterKey{Password: "eleven-person-crew"}
+	remoteBytes := duplicateEntryUUIDVaultBytes(t, key.Password)
+	etag := `"v1"`
+	putCount := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case http.MethodGet:
+			w.Header().Set("ETag", etag)
+			_, _ = w.Write(remoteBytes)
+		case http.MethodPut:
+			payload, err := io.ReadAll(r.Body)
+			if err != nil {
+				t.Errorf("ReadAll(PUT body) error = %v", err)
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			remoteBytes = payload
+			putCount++
+			etag = fmt.Sprintf(`"v%d"`, putCount+1)
+			w.Header().Set("ETag", etag)
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			w.WriteHeader(http.StatusMethodNotAllowed)
+		}
+	}))
+	defer server.Close()
+
+	var sess Manager
+	if err := sess.OpenRemote(webdav.Client{BaseURL: server.URL}, "vault.kdbx", key); err != nil {
+		t.Fatalf("OpenRemote(duplicate UUID vault) error = %v", err)
+	}
+	if putCount != 1 {
+		t.Fatalf("PUT count after OpenRemote(duplicate UUID vault) = %d, want 1 compatibility repair", putCount)
+	}
+	if warning := sess.ConsumeWarning(); !strings.Contains(warning, "duplicate entry IDs") {
+		t.Fatalf("OpenRemote(duplicate UUID vault) warning = %q, want duplicate entry ID repair", warning)
+	}
+	if err := sess.Synchronize(); err != nil {
+		t.Fatalf("Synchronize(duplicate UUID vault) error = %v", err)
+	}
+	if putCount != 2 {
+		t.Fatalf("PUT count after Synchronize(duplicate UUID vault) = %d, want 2", putCount)
+	}
+
+	db := decodeSessionKDBX(t, remoteBytes, key.Password)
+	entries := db.Content.Root.Groups[0].Entries
+	if len(entries) != 2 {
+		t.Fatalf("len(synchronized live entries) = %d, want 2", len(entries))
+	}
+	if entries[0].UUID.Compare(entries[1].UUID) {
+		t.Fatalf("synchronized live entry UUIDs are equal, want distinct UUIDs")
+	}
+	checkKDBXWithExternalReaders(t, remoteBytes, key.Password)
+}
+
 func TestSynchronizeFromRemoteAppliesChangedEntryToLocalCache(t *testing.T) {
 	t.Parallel()
 
@@ -2059,6 +2119,78 @@ func writeKDBXTestFile(t *testing.T, path string, model vault.Model, key vault.M
 	}
 	if err := os.WriteFile(path, encoded.Bytes(), 0o600); err != nil {
 		t.Fatalf("WriteFile(%s) error = %v", path, err)
+	}
+}
+
+func duplicateEntryUUIDVaultBytes(t *testing.T, password string) []byte {
+	t.Helper()
+
+	sharedUUID := gokeepasslib.NewUUID()
+	entry := func(title string) gokeepasslib.Entry {
+		item := gokeepasslib.NewEntry()
+		item.UUID = sharedUUID
+		item.Values = append(item.Values,
+			gokeepasslib.ValueData{Key: "Title", Value: gokeepasslib.V{Content: title}},
+			gokeepasslib.ValueData{Key: "Password", Value: gokeepasslib.V{Content: "bellagio-pass", Protected: w.NewBoolWrapper(true)}},
+		)
+		return item
+	}
+	group := gokeepasslib.NewGroup()
+	group.Name = "Ocean's Eleven"
+	group.Entries = []gokeepasslib.Entry{
+		entry("Bellagio Blueprint"),
+		entry("Vault Escape Route"),
+	}
+	db := gokeepasslib.NewDatabase(gokeepasslib.WithDatabaseKDBXVersion4())
+	db.Credentials = gokeepasslib.NewPasswordCredentials(password)
+	var kdfSalt [32]byte
+	copy(kdfSalt[:], []byte("bellagio-aes-kdf-salt"))
+	// KeePass uses the AES-KDF UUID represented by gokeepasslib.KdfAES3 in
+	// both KDBX 3 and KDBX 4; KDBX 4 stores its settings in a variant map.
+	db.Header.FileHeaders.KdfParameters = &gokeepasslib.KdfParameters{
+		UUID:   slices.Clone(gokeepasslib.KdfAES3),
+		Rounds: 6000,
+		Salt:   kdfSalt,
+	}
+	db.Content.Root.Groups = []gokeepasslib.Group{group}
+	if err := db.LockProtectedEntries(); err != nil {
+		t.Fatalf("LockProtectedEntries(duplicate UUID vault) error = %v", err)
+	}
+	var encoded bytes.Buffer
+	if err := gokeepasslib.NewEncoder(&encoded).Encode(db); err != nil {
+		t.Fatalf("Encode(duplicate UUID vault) error = %v", err)
+	}
+	return encoded.Bytes()
+}
+
+func checkKDBXWithExternalReaders(t *testing.T, encoded []byte, password string) {
+	t.Helper()
+
+	mono := os.Getenv("KEEPASSGO_MONO")
+	if mono == "" {
+		mono = "mono"
+	}
+	path := filepath.Join(t.TempDir(), "oceans-eleven-synchronized.kdbx")
+	if err := os.WriteFile(path, encoded, 0o600); err != nil {
+		t.Fatalf("WriteFile(external-reader fixture) error = %v", err)
+	}
+	checks := []struct {
+		name    string
+		env     string
+		mode    string
+		command string
+	}{
+		{name: "KeePass2Android", env: "KEEPASSGO_KP2A_CHECK", mode: "kp2a", command: os.Getenv("KEEPASSGO_KP2A_CHECK")},
+		{name: "KeePass 2", env: "KEEPASSGO_KEEPASS2_CHECK", mode: "keepass2", command: os.Getenv("KEEPASSGO_KEEPASS2_CHECK")},
+	}
+	for _, check := range checks {
+		if check.command == "" {
+			continue
+		}
+		output, err := exec.Command(mono, check.command, check.mode, path, password).CombinedOutput()
+		if err != nil {
+			t.Errorf("%s source reader from %s failed for synchronized KDBX: %v\n%s", check.name, check.env, err, output)
+		}
 	}
 }
 
