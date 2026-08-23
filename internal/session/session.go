@@ -429,20 +429,21 @@ func PrepareLocalOpen(path string, key vault.MasterKey) (PreparedLocalOpen, erro
 	}
 	logVaultModel("vault opened", "open", "local", model)
 	warning := normalizationWarning(config)
-	if config.LegacyMultiRootTree || config.InvalidRecycleRootTree {
-		logVaultModel("vault tree repair started", "open", "local", model)
+	if config.LegacyMultiRootTree || config.InvalidRecycleRootTree || config.EntryIDRepairs > 0 {
+		logVaultModel("vault compatibility repair started", "open", "local", model)
 		migrated, err := encodeModelWithConfig(model, key, config)
 		if err == nil {
 			err = replaceFileAtomically(path, migrated)
 		}
 		if err != nil {
-			slog.Warn("vault tree repair could not be saved", "source", "local")
+			slog.Warn("vault compatibility repair could not be saved", "source", "local")
 			warning = migrationDeferredWarning(err)
 		} else {
-			logVaultModel("vault tree repair saved", "open", "local", model)
+			logVaultModel("vault compatibility repair saved", "open", "local", model)
 			content = migrated
 			config.LegacyMultiRootTree = false
 			config.InvalidRecycleRootTree = false
+			config.EntryIDRepairs = 0
 		}
 	}
 	return PreparedLocalOpen{
@@ -467,20 +468,21 @@ func PrepareRemoteOpen(client webdav.Client, path string, key vault.MasterKey) (
 	}
 	logVaultModel("vault opened", "open", "webdav", model)
 	warning := normalizationWarning(config)
-	if config.LegacyMultiRootTree || config.InvalidRecycleRootTree {
-		logVaultModel("vault tree repair started", "open", "webdav", model)
+	if config.LegacyMultiRootTree || config.InvalidRecycleRootTree || config.EntryIDRepairs > 0 {
+		logVaultModel("vault compatibility repair started", "open", "webdav", model)
 		migrated, err := encodeModelWithConfig(model, key, config)
 		if err == nil {
 			version, err = client.Save(path, bytes.NewReader(migrated), version)
 		}
 		if err != nil {
-			slog.Warn("vault tree repair could not be saved", "source", "webdav")
+			slog.Warn("vault compatibility repair could not be saved", "source", "webdav")
 			warning = migrationDeferredWarning(err)
 		} else {
-			logVaultModel("vault tree repair saved", "open", "webdav", model)
+			logVaultModel("vault compatibility repair saved", "open", "webdav", model)
 			content = migrated
 			config.LegacyMultiRootTree = false
 			config.InvalidRecycleRootTree = false
+			config.EntryIDRepairs = 0
 		}
 	}
 	return PreparedRemoteOpen{
@@ -1138,6 +1140,9 @@ func normalizationWarning(config *vault.KDBXConfig) string {
 	if config == nil {
 		return ""
 	}
+	if config.EntryIDRepairs > 0 {
+		return fmt.Sprintf("Automatically repaired %d empty or duplicate entry IDs before synchronization.", config.EntryIDRepairs)
+	}
 	if config.InvalidRecycleRootTree {
 		return "Automatically repaired a vault whose invalid recycle-bin metadata hid the normal KeePass tree."
 	}
@@ -1148,7 +1153,7 @@ func normalizationWarning(config *vault.KDBXConfig) string {
 }
 
 func migrationDeferredWarning(err error) string {
-	return fmt.Sprintf("Opened a vault that needs KeePass-compatible tree repair, but the automatic repair could not be saved: %v. The vault remains open; save again to retry.", err)
+	return fmt.Sprintf("Opened a vault that needs KeePass compatibility repair, but the automatic repair could not be saved: %v. The vault remains open; save again to retry.", err)
 }
 
 func replaceFileAtomically(path string, content []byte) (returnErr error) {

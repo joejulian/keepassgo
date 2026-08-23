@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -25,6 +26,7 @@ type KDBXConfig struct {
 	RecycleBinGroupUUID    gokeepasslib.UUID
 	LegacyMultiRootTree    bool
 	InvalidRecycleRootTree bool
+	EntryIDRepairs         int
 }
 
 var ErrInvalidMasterKey = errors.New("invalid master key")
@@ -568,8 +570,9 @@ func LoadKDBXWithConfig(r io.Reader, key MasterKey) (Model, *KDBXConfig, error) 
 
 	db := gokeepasslib.NewDatabase()
 	db.Credentials = credentials
+	sourceHash := sha256.New()
 
-	if err := gokeepasslib.NewDecoder(r).Decode(db); err != nil {
+	if err := gokeepasslib.NewDecoder(io.TeeReader(r, sourceHash)).Decode(db); err != nil {
 		if isInvalidCredentialError(err) {
 			return Model{}, nil, ErrInvalidMasterKey
 		}
@@ -587,6 +590,10 @@ func LoadKDBXWithConfig(r io.Reader, key MasterKey) (Model, *KDBXConfig, error) 
 		appendGroupEntries(&model, db, group, nil, nil, nil, groupCollectionEntries, &tree)
 	}
 	model.RemoteProfiles = remoteProfilesFromMeta(db.Content.Meta)
+	entryIDRepairs, err := model.repairEntryIDs(deterministicEntryIDGenerator(sourceHash.Sum(nil)))
+	if err != nil {
+		return Model{}, nil, fmt.Errorf("repair decoded KDBX entry IDs: %w", err)
+	}
 
 	return model, &KDBXConfig{
 		Header:                 cloneHeader(db.Header),
@@ -596,7 +603,23 @@ func LoadKDBXWithConfig(r io.Reader, key MasterKey) (Model, *KDBXConfig, error) 
 		RecycleBinGroupUUID:    tree.recycleBinUUID,
 		LegacyMultiRootTree:    tree.legacyMultiRoot,
 		InvalidRecycleRootTree: invalidRecycleRootTree,
+		EntryIDRepairs:         entryIDRepairs,
 	}, nil
+}
+
+func deterministicEntryIDGenerator(sourceHash []byte) func() (string, error) {
+	var counter uint64
+	return func() (string, error) {
+		counter++
+		hash := sha256.New()
+		_, _ = hash.Write([]byte("KeePassGO KDBX entry ID repair\x00"))
+		_, _ = hash.Write(sourceHash)
+		var encodedCounter [8]byte
+		binary.BigEndian.PutUint64(encodedCounter[:], counter)
+		_, _ = hash.Write(encodedCounter[:])
+		sum := hash.Sum(nil)
+		return base64.StdEncoding.EncodeToString(sum[:16]), nil
+	}
 }
 
 func repairInvalidRecycleRootTree(db *gokeepasslib.Database) bool {

@@ -67,7 +67,7 @@ func TestLoadKDBXBuildsModelFromNestedGroups(t *testing.T) {
 	}
 }
 
-func TestSaveKDBXRepairsDuplicateEntryIDsAtPersistenceBoundary(t *testing.T) {
+func TestLoadKDBXRepairsDuplicateEntryIDsDeterministically(t *testing.T) {
 	t.Parallel()
 
 	sharedUUID := gokeepasslib.NewUUID()
@@ -95,17 +95,39 @@ func TestSaveKDBXRepairsDuplicateEntryIDsAtPersistenceBoundary(t *testing.T) {
 		t.Fatalf("Encode failed: %v", err)
 	}
 
-	model, err := LoadKDBX(bytes.NewReader(encoded.Bytes()), "correct horse battery staple")
+	model, config, err := LoadKDBXWithConfig(bytes.NewReader(encoded.Bytes()), MasterKey{Password: "correct horse battery staple"})
 	if err != nil {
-		t.Fatalf("LoadKDBX failed: %v", err)
+		t.Fatalf("LoadKDBXWithConfig(duplicate IDs) error = %v", err)
 	}
-	if len(model.Entries) != 2 || model.Entries[0].ID != model.Entries[1].ID {
-		t.Fatalf("loaded IDs = %#v, want duplicate IDs to reproduce the imported vault", model.Entries)
+	if len(model.Entries) != 2 || model.Entries[0].ID == model.Entries[1].ID {
+		t.Fatalf("LoadKDBXWithConfig(duplicate IDs).Entries = %#v, want two distinct IDs", model.Entries)
+	}
+	if config.EntryIDRepairs != 1 {
+		t.Fatalf("LoadKDBXWithConfig(duplicate IDs).EntryIDRepairs = %d, want 1", config.EntryIDRepairs)
 	}
 
+	reloaded, reloadedConfig, err := LoadKDBXWithConfig(bytes.NewReader(encoded.Bytes()), MasterKey{Password: "correct horse battery staple"})
+	if err != nil {
+		t.Fatalf("second LoadKDBXWithConfig(duplicate IDs) error = %v", err)
+	}
+	if reloadedConfig.EntryIDRepairs != 1 {
+		t.Fatalf("second LoadKDBXWithConfig(duplicate IDs).EntryIDRepairs = %d, want 1", reloadedConfig.EntryIDRepairs)
+	}
+	if len(reloaded.Entries) != 2 || model.Entries[0].ID != reloaded.Entries[0].ID || model.Entries[1].ID != reloaded.Entries[1].ID {
+		t.Fatalf("repeated decoded IDs = %#v, want stable IDs %#v", reloaded.Entries, model.Entries)
+	}
+}
+
+func TestSaveKDBXRepairsDuplicateEntryIDsAtPersistenceBoundary(t *testing.T) {
+	t.Parallel()
+
+	model := Model{Entries: []Entry{
+		{ID: "shared-id", Title: "Bellagio Blueprint", Path: []string{"Ocean's Eleven"}},
+		{ID: "shared-id", Title: "Vault Escape Route", Path: []string{"Ocean's Eleven"}},
+	}}
 	var repairedEncoded bytes.Buffer
 	if err := SaveKDBX(&repairedEncoded, model, "correct horse battery staple"); err != nil {
-		t.Fatalf("SaveKDBX(duplicate IDs) failed: %v", err)
+		t.Fatalf("SaveKDBX(duplicate IDs) error = %v", err)
 	}
 	if model.Entries[0].ID != model.Entries[1].ID {
 		t.Fatalf("SaveKDBX mutated caller IDs = %#v, want original duplicate IDs unchanged", model.Entries)

@@ -120,6 +120,9 @@ jobs:
           export DEBIAN_FRONTEND=noninteractive
           apt-get update
           apt-get install -y --no-install-recommends \
+            curl \
+            mono-devel \
+            unzip \
             zsh \
             python3 \
             pkg-config \
@@ -132,6 +135,10 @@ jobs:
             libegl1-mesa-dev \
             libxcursor-dev \
             libxfixes-dev
+
+      - name: Test KeePass source interoperability
+        shell: bash
+        run: hack/kdbx-interop-test.sh
 
       - name: Install web-ext
         shell: bash
