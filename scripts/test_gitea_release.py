@@ -42,7 +42,9 @@ class BellagioReleaseState:
         return {
             "id": asset["id"],
             "name": asset["name"],
-            "browser_download_url": f"{self.origin}/download/{asset['id']}",
+            "browser_download_url": (
+                f"https://git.julianfamily.org/download/{asset['id']}"
+            ),
         }
 
     def api_release(self) -> dict:
@@ -91,6 +93,20 @@ class BellagioReleaseHandler(BaseHTTPRequestHandler):
                 self._send_json(404, {"message": "The Bellagio release is missing"})
                 return
             self._send_json(200, self.server.state.api_release())
+            return
+        if "/releases/11/assets/" in parsed.path:
+            asset_id = int(parsed.path.rsplit("/", 1)[1])
+            asset = self.server.state.assets.get(asset_id)
+            if asset is None:
+                self._send_json(404, {"message": "The vault artifact is missing"})
+                return
+            body = asset["data"]
+            self.server.state.operations.append(("download", asset["name"]))
+            self.send_response(200)
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
             return
         if parsed.path.startswith("/download/"):
             asset_id = int(parsed.path.rsplit("/", 1)[1])
