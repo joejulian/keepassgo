@@ -160,8 +160,11 @@ func autofillEventDetail(event apiaudit.Event) string {
 func resourceDetailText(resource apitokens.Resource) string {
 	switch resource.Kind {
 	case apitokens.ResourceEntry:
+		if name := strings.TrimSpace(resource.DisplayName); name != "" {
+			return "Entry: " + name
+		}
 		if entryID := strings.TrimSpace(resource.EntryID); entryID != "" {
-			return "Entry ID: " + entryID
+			return "Entry " + entryID
 		}
 	case apitokens.ResourceGroup:
 		if len(resource.Path) > 0 {

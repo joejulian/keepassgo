@@ -9912,6 +9912,25 @@ func TestUIAuditAndApprovalFormattingHidePhysicalKeepassRoot(t *testing.T) {
 	}
 }
 
+func TestUIAuditAndApprovalFormattingUsesEntryDisplayName(t *testing.T) {
+	t.Parallel()
+
+	resource := apitokens.Resource{
+		Kind:        apitokens.ResourceEntry,
+		EntryID:     "vault-console-id",
+		DisplayName: "Vault Console",
+	}
+	if got := formatAuditResource(resource); got != "entry Vault Console" {
+		t.Fatalf("formatAuditResource(%#v) = %q, want %q", resource, got, "entry Vault Console")
+	}
+	if got := approvalResourceText(apiapproval.Request{Resource: resource}); got != "Entry: Vault Console" {
+		t.Fatalf("approvalResourceText(%#v) = %q, want %q", resource, got, "Entry: Vault Console")
+	}
+	if got := resourceDetailText(resource); got != "Entry: Vault Console" {
+		t.Fatalf("resourceDetailText(%#v) = %q, want %q", resource, got, "Entry: Vault Console")
+	}
+}
+
 func TestUIVisibleBreadcrumbsCompressesAggressivelyOnPhone(t *testing.T) {
 	t.Parallel()
 

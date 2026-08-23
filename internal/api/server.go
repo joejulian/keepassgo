@@ -398,16 +398,22 @@ func (s *Server) GetBrowserCredential(ctx context.Context, req *keepassgov1.GetB
 }
 
 func (s *Server) browserCredential(ctx context.Context, token apitokens.Token, entry vault.Entry) (*keepassgov1.GetBrowserCredentialResponse, error) {
+	resource := apitokens.Resource{
+		Kind:        apitokens.ResourceEntry,
+		EntryID:     entry.ID,
+		Path:        entry.Path,
+		DisplayName: entry.Title,
+	}
 	if strings.TrimSpace(entry.Username) != "" {
-		if _, err := s.authorizeResourceRequest(ctx, token, apitokens.OperationCopyUsername, apitokens.Resource{Kind: apitokens.ResourceEntry, EntryID: entry.ID, Path: entry.Path}); err != nil {
+		if _, err := s.authorizeResourceRequest(ctx, token, apitokens.OperationCopyUsername, resource); err != nil {
 			return nil, err
 		}
 	}
-	if _, err := s.authorizeResourceRequest(ctx, token, apitokens.OperationCopyPassword, apitokens.Resource{Kind: apitokens.ResourceEntry, EntryID: entry.ID, Path: entry.Path}); err != nil {
+	if _, err := s.authorizeResourceRequest(ctx, token, apitokens.OperationCopyPassword, resource); err != nil {
 		return nil, err
 	}
 	if strings.TrimSpace(entry.URL) != "" {
-		if _, err := s.authorizeResourceRequest(ctx, token, apitokens.OperationCopyURL, apitokens.Resource{Kind: apitokens.ResourceEntry, EntryID: entry.ID, Path: entry.Path}); err != nil {
+		if _, err := s.authorizeResourceRequest(ctx, token, apitokens.OperationCopyURL, resource); err != nil {
 			return nil, err
 		}
 	}
@@ -417,8 +423,8 @@ func (s *Server) browserCredential(ctx context.Context, token apitokens.Token, e
 		TokenName:  token.Name,
 		ClientName: token.ClientName,
 		Operation:  apitokens.OperationCopyPassword,
-		Resource:   apitokens.Resource{Kind: apitokens.ResourceEntry, EntryID: entry.ID, Path: entry.Path},
-		Message:    "browser credential returned for " + entry.ID,
+		Resource:   resource,
+		Message:    browserCredentialAuditMessage(entry),
 	})
 	return &keepassgov1.GetBrowserCredentialResponse{
 		Id:       entry.ID,
@@ -426,6 +432,14 @@ func (s *Server) browserCredential(ctx context.Context, token apitokens.Token, e
 		Password: entry.Password,
 		Url:      entry.URL,
 	}, nil
+}
+
+func browserCredentialAuditMessage(entry vault.Entry) string {
+	name := strings.TrimSpace(entry.Title)
+	if name == "" {
+		name = entry.ID
+	}
+	return "browser credential returned for " + name
 }
 
 func mapLifecycleError(operation string, err error) error {
@@ -1337,7 +1351,7 @@ func (s *Server) authorizeTemplateRequest(ctx context.Context, op apitokens.Oper
 
 func (s *Server) authorizeResourceRequest(ctx context.Context, token apitokens.Token, op apitokens.Operation, resource apitokens.Resource) (apitokens.Token, error) {
 	model, _ := s.snapshotModel()
-	displayResource := displayAuthorizationResource(resource)
+	displayResource := displayAuthorizationResource(model, resource)
 	switch evaluateAuthorization(model, token, op, resource) {
 	case apitokens.DecisionAllow:
 		return token, nil
@@ -1472,8 +1486,17 @@ func canonicalizeAuthorizationResource(model vault.Model, resource apitokens.Res
 	return resource
 }
 
-func displayAuthorizationResource(resource apitokens.Resource) apitokens.Resource {
+func displayAuthorizationResource(model vault.Model, resource apitokens.Resource) apitokens.Resource {
 	resource.Path = displayAuthorizationPath(resource.Path)
+	if resource.Kind == apitokens.ResourceEntry && strings.TrimSpace(resource.DisplayName) == "" {
+		for _, entry := range model.Entries {
+			if entry.ID != resource.EntryID {
+				continue
+			}
+			resource.DisplayName = strings.TrimSpace(entry.Title)
+			break
+		}
+	}
 	return resource
 }
 

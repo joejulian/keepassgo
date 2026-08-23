@@ -615,7 +615,7 @@ func (u *ui) apiAuditRow(gtx layout.Context, click *widget.Clickable, idx int, e
 						return lbl.Layout(gtx)
 					}),
 					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-						lbl := material.Label(u.theme, unit.Sp(12), string(event.Operation))
+						lbl := material.Label(u.theme, unit.Sp(12), apiui.AuditOperationLabel(event.Operation))
 						lbl.Color = mutedColor
 						return lbl.Layout(gtx)
 					}),
@@ -1175,7 +1175,7 @@ func (u *ui) apiAuditDetailPanel(gtx layout.Context) layout.Dimensions {
 					return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 						layout.Rigid(detailLine(u.theme, "Type", string(event.Type))),
 						layout.Rigid(layout.Spacer{Height: unit.Dp(6)}.Layout),
-						layout.Rigid(detailLine(u.theme, "Operation", string(event.Operation))),
+						layout.Rigid(detailLine(u.theme, "Operation", apiui.AuditOperationLabel(event.Operation))),
 					)
 				})
 			},
@@ -1206,6 +1206,9 @@ func stringOps(ops []apitokens.Operation) []string {
 
 func formatAuditResource(resource apitokens.Resource) string {
 	if resource.Kind == apitokens.ResourceEntry {
+		if name := strings.TrimSpace(resource.DisplayName); name != "" {
+			return "entry " + name
+		}
 		return "entry " + resource.EntryID
 	}
 	if len(resource.Path) == 0 {

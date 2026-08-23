@@ -705,6 +705,15 @@ func TestVaultServiceGetsBrowserCredentialForAuthorizedClients(t *testing.T) {
 	}
 }
 
+func TestBrowserCredentialAuditMessageUsesEntryTitle(t *testing.T) {
+	t.Parallel()
+
+	got := browserCredentialAuditMessage(vault.Entry{ID: "vault-console-id", Title: "Vault Console"})
+	if got != "browser credential returned for Vault Console" {
+		t.Fatalf("browserCredentialAuditMessage() = %q, want %q", got, "browser credential returned for Vault Console")
+	}
+}
+
 func TestVaultServiceGetsExplicitBrowserCredentialWithoutURLMatch(t *testing.T) {
 	t.Parallel()
 
@@ -736,6 +745,51 @@ func TestVaultServiceGetsExplicitBrowserCredentialWithoutURLMatch(t *testing.T) 
 	}
 	if resp.GetPassword() != "demo-loop" {
 		t.Fatalf("GetBrowserCredential(no-url-entry without page URL).Password = %q, want demo-loop", resp.GetPassword())
+	}
+}
+
+func TestVaultServiceApprovalNamesBrowserCredentialEntry(t *testing.T) {
+	t.Parallel()
+
+	client, _, service, cleanup := newTestHarnessForModel(t, vault.Model{
+		Entries: []vault.Entry{
+			{
+				ID:       "vault-console",
+				Title:    "Vault Console",
+				Username: "dannyocean",
+				Password: "token-1",
+				URL:      "https://vault.crew.example.invalid",
+				Path:     []string{"Root", "Internet"},
+			},
+			testAPITokenEntry(t,
+				apitokens.PolicyRule{Effect: apitokens.EffectAllow, Operation: apitokens.OperationCopyUsername, Resource: apitokens.Resource{Kind: apitokens.ResourceEntry, EntryID: "vault-console", Path: []string{"Root", "Internet"}}},
+			),
+		},
+	})
+	defer cleanup()
+	service.approvals = apiapproval.NewBroker(time.Minute)
+
+	errCh := make(chan error, 1)
+	go func() {
+		_, err := client.GetBrowserCredential(tokenContext(defaultTestTokenSecret), &keepassgov1.GetBrowserCredentialRequest{
+			Id:      "vault-console",
+			PageUrl: "https://vault.crew.example.invalid/login",
+		})
+		errCh <- err
+	}()
+
+	pending := waitForServerPendingApproval(t, service, 1)[0]
+	if pending.Operation != apitokens.OperationCopyPassword {
+		t.Fatalf("pending approval operation = %q, want %q", pending.Operation, apitokens.OperationCopyPassword)
+	}
+	if pending.Resource.DisplayName != "Vault Console" {
+		t.Fatalf("pending approval resource display name = %q, want %q", pending.Resource.DisplayName, "Vault Console")
+	}
+	if _, _, err := service.ResolveApproval(pending.ID, apiapproval.OutcomeDenyOnce); err != nil {
+		t.Fatalf("ResolveApproval() error = %v", err)
+	}
+	if err := <-errCh; status.Code(err) != codes.PermissionDenied {
+		t.Fatalf("GetBrowserCredential() error = %v, want PermissionDenied", err)
 	}
 }
 

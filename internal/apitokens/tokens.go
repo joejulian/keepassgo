@@ -73,6 +73,8 @@ type Resource struct {
 	Kind    ResourceKind `json:"kind"`
 	Path    []string     `json:"path,omitempty"`
 	EntryID string       `json:"entry_id,omitempty"`
+	// DisplayName is presentation metadata and is not part of authorization policy.
+	DisplayName string `json:"-"`
 }
 
 type PolicyRule struct {
