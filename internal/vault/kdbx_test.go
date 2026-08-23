@@ -67,12 +67,12 @@ func TestLoadKDBXBuildsModelFromNestedGroups(t *testing.T) {
 	}
 }
 
-func TestDuplicateEntryIDsCanBeRepairedBeforeKeePassSave(t *testing.T) {
+func TestSaveKDBXRepairsDuplicateEntryIDsAtPersistenceBoundary(t *testing.T) {
 	t.Parallel()
 
 	sharedUUID := gokeepasslib.NewUUID()
-	first := mustEntry("5th Avenue", "first-user", "https://first.example.invalid", "first-password")
-	second := mustEntry("5th Avenue", "second-user", "https://second.example.invalid", "second-password")
+	first := mustEntry("Bellagio Blueprint", "dannyocean", "https://vault-route.example.invalid", "vault-route")
+	second := mustEntry("Bellagio Blueprint", "rustyryan", "https://elevator-route.example.invalid", "elevator-route")
 	first.UUID = sharedUUID
 	second.UUID = sharedUUID
 	first.Values = append(first.Values, mkValue(keepassGOIDField, "shared-id"))
@@ -103,20 +103,16 @@ func TestDuplicateEntryIDsCanBeRepairedBeforeKeePassSave(t *testing.T) {
 		t.Fatalf("loaded IDs = %#v, want duplicate IDs to reproduce the imported vault", model.Entries)
 	}
 
-	repaired, err := model.RepairEntryIDs()
-	if err != nil {
-		t.Fatalf("RepairEntryIDs failed: %v", err)
-	}
-	if repaired != 1 {
-		t.Fatalf("RepairEntryIDs() = %d, want 1", repaired)
-	}
 	var repairedEncoded bytes.Buffer
 	if err := SaveKDBX(&repairedEncoded, model, "correct horse battery staple"); err != nil {
-		t.Fatalf("SaveKDBX(repaired model) failed: %v", err)
+		t.Fatalf("SaveKDBX(duplicate IDs) failed: %v", err)
+	}
+	if model.Entries[0].ID != model.Entries[1].ID {
+		t.Fatalf("SaveKDBX mutated caller IDs = %#v, want original duplicate IDs unchanged", model.Entries)
 	}
 	reopened, err := LoadKDBX(bytes.NewReader(repairedEncoded.Bytes()), "correct horse battery staple")
 	if err != nil {
-		t.Fatalf("LoadKDBX(repaired model) failed: %v", err)
+		t.Fatalf("LoadKDBX(saved model) failed: %v", err)
 	}
 	if len(reopened.Entries) != 2 || reopened.Entries[0].ID == reopened.Entries[1].ID {
 		t.Fatalf("reopened duplicate IDs = %#v, want two distinct IDs", reopened.Entries)
