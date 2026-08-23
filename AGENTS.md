@@ -202,6 +202,17 @@ These features are product requirements, not “nice to have” ideas.
   building.
 - Do not assume the agent can decrypt SOPS-encrypted secrets in this repository.
 - If work requires plaintext from a SOPS-encrypted secret, stop and ask the user to decrypt it or otherwise provide the needed plaintext.
+- Do not create or repeatedly rewrite large generated logs, exports, evidence
+  bundles, or other machine-produced artifacts with `apply_patch`. Codex retains
+  patch events and an aggregate turn diff for client display, so high cumulative
+  patch volume in one turn can exceed the app-server transport limit even when
+  that data is not part of the model prompt.
+- Have the producing command or purpose-built script write large generated
+  artifacts directly to an isolated temporary or artifact path. Keep tool output
+  bounded, inspect only the slices needed for the task, and report the artifact's
+  path, size, checksum, and a concise summary instead of reproducing its full
+  contents in patches or chat. Continue to use `apply_patch` for ordinary,
+  reviewable source and documentation edits.
 - Do not commit generated binaries.
 
 ## Release Process
