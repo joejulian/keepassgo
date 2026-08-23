@@ -4,6 +4,8 @@ set -euo pipefail
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 work_dir="$(mktemp -d "${TMPDIR:-/tmp}/keepassgo-kdbx-interop.XXXXXX")"
 
+source "${repo_root}/hack/kdbx-interop-download.sh"
+
 cleanup() {
   local resolved
   resolved="$(realpath -e "${work_dir}")" || return
@@ -14,19 +16,6 @@ cleanup() {
   rm -r -- "${resolved}"
 }
 trap cleanup EXIT
-
-download_verified() {
-  local url="$1"
-  local expected_sha256="$2"
-  local destination="$3"
-  curl -fsSL --retry 3 --output "${destination}" "${url}"
-  local actual_sha256
-  actual_sha256="$(sha256sum "${destination}" | cut -d ' ' -f 1)"
-  if [[ "${actual_sha256}" != "${expected_sha256}" ]]; then
-    printf 'SHA-256 mismatch for %s: got %s, want %s\n' "${url}" "${actual_sha256}" "${expected_sha256}" >&2
-    return 1
-  fi
-}
 
 keepass_version='2.57.1'
 keepass_sha256='f7b657d44ce132fe01dd86771e852a9464c432c427ddc98d1abfaebd2e802986'
