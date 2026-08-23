@@ -1114,10 +1114,23 @@ func normalizedBrowserEntryHost(raw string) string {
 }
 
 func browserURLFieldKey(key string) bool {
+	if strings.EqualFold(key, "KP2A_URL") {
+		return true
+	}
+	if len(key) > len("KP2A_URL_") && strings.EqualFold(key[:len("KP2A_URL_")], "KP2A_URL_") {
+		return numericBrowserURLSuffix(key[len("KP2A_URL_"):])
+	}
 	if len(key) <= len("URL") || !strings.EqualFold(key[:len("URL")], "URL") {
 		return false
 	}
-	for _, r := range key[len("URL"):] {
+	return numericBrowserURLSuffix(key[len("URL"):])
+}
+
+func numericBrowserURLSuffix(suffix string) bool {
+	if suffix == "" {
+		return false
+	}
+	for _, r := range suffix {
 		if r < '0' || r > '9' {
 			return false
 		}
