@@ -22,7 +22,7 @@ REBUILD_SECRET_STEPS = {
     "Transactionally replace historical release assets",
 }
 SECRET_REFERENCE = re.compile(r"\$\{\{\s*secrets\.")
-AUTOMATIC_TOKEN_BINDING = "GITEA_TOKEN: ${{ secrets.GITEA_TOKEN }}"
+AUTOMATIC_TOKEN_BINDING = "GITEA_TOKEN: ${{ secrets.RELEASE_GITEA_TOKEN }}"
 LEGACY_RELEASE_TOKEN = "KEEPASSGO_RELEASE_TOKEN"
 COSIGN_RELEASE = 'cosign-release: "v2.6.3"'
 BUILD_RUNNER_LABEL = "keepassgo-android"
