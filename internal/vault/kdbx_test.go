@@ -118,6 +118,66 @@ func TestLoadKDBXRepairsDuplicateEntryIDsDeterministically(t *testing.T) {
 	}
 }
 
+func TestLoadKDBXReportsDuplicateSerializedUUIDsAcrossCollections(t *testing.T) {
+	t.Parallel()
+
+	sharedUUID := gokeepasslib.NewUUID()
+	entry := func(id string) gokeepasslib.Entry {
+		item := mustEntry("Bellagio Fifth Avenue Cache", "dannyocean", "https://vault-route.example.invalid", "vault-route")
+		item.UUID = sharedUUID
+		item.Values = append(item.Values, mkValue(keepassGOIDField, id))
+		return item
+	}
+	live := entry("fifth-avenue-live")
+	discarded := entry("fifth-avenue-recycle")
+	recycle := mustGroup("Discarded Plans", discarded)
+	root := mustGroup("Ocean's Eleven", live, recycle)
+	meta := gokeepasslib.NewMetaData()
+	meta.RecycleBinEnabled = w.NewBoolWrapper(true)
+	meta.RecycleBinUUID = recycle.UUID
+	db := &gokeepasslib.Database{
+		Header:      gokeepasslib.NewHeader(),
+		Credentials: gokeepasslib.NewPasswordCredentials("correct horse battery staple"),
+		Content: &gokeepasslib.DBContent{
+			Meta: meta,
+			Root: &gokeepasslib.RootData{Groups: []gokeepasslib.Group{root}},
+		},
+	}
+	if err := db.LockProtectedEntries(); err != nil {
+		t.Fatalf("LockProtectedEntries failed: %v", err)
+	}
+	var encoded bytes.Buffer
+	if err := gokeepasslib.NewEncoder(&encoded).Encode(db); err != nil {
+		t.Fatalf("Encode failed: %v", err)
+	}
+
+	model, config, err := LoadKDBXWithConfig(bytes.NewReader(encoded.Bytes()), MasterKey{Password: "correct horse battery staple"})
+	if err != nil {
+		t.Fatalf("LoadKDBXWithConfig() error = %v", err)
+	}
+	if len(model.Entries) != 1 || len(model.RecycleBin) != 1 {
+		t.Fatalf("live/recycle entry counts = %d/%d, want 1/1", len(model.Entries), len(model.RecycleBin))
+	}
+	if model.Entries[0].ID == model.RecycleBin[0].ID {
+		t.Fatal("fixture logical IDs unexpectedly match")
+	}
+	if config.EntryIDRepairs != 0 {
+		t.Fatalf("EntryIDRepairs = %d, want 0 for distinct logical IDs", config.EntryIDRepairs)
+	}
+	if config.DuplicateEntryUUIDs != 1 {
+		t.Fatalf("DuplicateEntryUUIDs = %d, want 1", config.DuplicateEntryUUIDs)
+	}
+
+	var rewritten bytes.Buffer
+	if err := SaveKDBXWithConfigAndKey(&rewritten, model, MasterKey{Password: "correct horse battery staple"}, config); err != nil {
+		t.Fatalf("SaveKDBXWithConfigAndKey() error = %v", err)
+	}
+	rewrittenDB := decodeKDBXForTest(t, rewritten.Bytes(), "correct horse battery staple")
+	if duplicates := countDuplicateEntryUUIDs(rewrittenDB.Content.Root.Groups); duplicates != 0 {
+		t.Fatalf("rewritten duplicate entry UUIDs = %d, want 0", duplicates)
+	}
+}
+
 func TestSaveKDBXRepairsDuplicateEntryIDsAtPersistenceBoundary(t *testing.T) {
 	t.Parallel()
 

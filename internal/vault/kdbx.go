@@ -27,6 +27,7 @@ type KDBXConfig struct {
 	LegacyMultiRootTree    bool
 	InvalidRecycleRootTree bool
 	EntryIDRepairs         int
+	DuplicateEntryUUIDs    int
 }
 
 var ErrInvalidMasterKey = errors.New("invalid master key")
@@ -583,6 +584,7 @@ func LoadKDBXWithConfig(r io.Reader, key MasterKey) (Model, *KDBXConfig, error) 
 		return Model{}, nil, fmt.Errorf("unlock protected entries: %w", err)
 	}
 
+	duplicateEntryUUIDs := countDuplicateEntryUUIDs(db.Content.Root.Groups)
 	invalidRecycleRootTree := repairInvalidRecycleRootTree(db)
 	tree := loadTreeContextForDatabase(db)
 	model := Model{RootGroupName: tree.rootName}
@@ -604,7 +606,31 @@ func LoadKDBXWithConfig(r io.Reader, key MasterKey) (Model, *KDBXConfig, error) 
 		LegacyMultiRootTree:    tree.legacyMultiRoot,
 		InvalidRecycleRootTree: invalidRecycleRootTree,
 		EntryIDRepairs:         entryIDRepairs,
+		DuplicateEntryUUIDs:    duplicateEntryUUIDs,
 	}, nil
+}
+
+func countDuplicateEntryUUIDs(groups []gokeepasslib.Group) int {
+	seen := map[gokeepasslib.UUID]bool{}
+	duplicates := 0
+	var walk func([]gokeepasslib.Group)
+	walk = func(groups []gokeepasslib.Group) {
+		for _, group := range groups {
+			for _, entry := range group.Entries {
+				if isZeroUUID(entry.UUID) {
+					continue
+				}
+				if seen[entry.UUID] {
+					duplicates++
+				} else {
+					seen[entry.UUID] = true
+				}
+			}
+			walk(group.Groups)
+		}
+	}
+	walk(groups)
+	return duplicates
 }
 
 func deterministicEntryIDGenerator(sourceHash []byte) func() (string, error) {

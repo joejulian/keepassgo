@@ -200,15 +200,16 @@ type entryIDAssignment struct {
 }
 
 // NewUniqueEntryID returns a cryptographically random ID that does not collide
-// with an entry, template, recycled entry, or history version in the model.
+// with an entry, template, recycled entry, or history version in the model,
+// either as text or as the UUID persisted to KDBX.
 func (m Model) NewUniqueEntryID() (string, error) {
-	return m.newUniqueEntryID(m.entryIDSet(), NewEntryID)
+	return newUniqueEntryIDWithUUIDs(m.entryIDSet(), m.entryUUIDSet(), NewEntryID)
 }
 
 // RepairEntryIDs assigns collision-free IDs to entries, templates, recycled
-// entries, and history entries whose IDs are empty or duplicated. It keeps the
-// first occurrence of a non-empty ID and leaves the model unchanged if ID
-// generation fails.
+// entries, and history entries whose IDs are empty, duplicated, or map to a
+// duplicated KDBX UUID. It keeps the first occurrence and leaves the model
+// unchanged if ID generation fails.
 func (m *Model) RepairEntryIDs() (int, error) {
 	return m.repairEntryIDs(NewEntryID)
 }
@@ -222,19 +223,30 @@ func (m *Model) RepairEmptyEntryIDs() (int, error) {
 
 func (m *Model) repairEntryIDs(generate func() (string, error)) (int, error) {
 	used := m.entryIDSet()
-	seen := map[string]bool{}
+	usedUUIDs := m.entryUUIDSet()
+	seenIDs := map[string]bool{}
+	seenUUIDs := map[[16]byte]bool{}
 	var assignments []entryIDAssignment
 	var collectEntry func(*Entry) error
 	collectEntry = func(entry *Entry) error {
 		id := strings.TrimSpace(entry.ID)
-		if id != "" && !seen[id] {
-			seen[id] = true
+		uuid := [16]byte{}
+		if id != "" {
+			uuid = [16]byte(uuidForEntryID(entry.ID))
+		}
+		if id != "" && !seenIDs[id] && !seenUUIDs[uuid] {
+			seenIDs[id] = true
+			seenUUIDs[uuid] = true
 		} else {
-			id, err := m.newUniqueEntryID(used, generate)
+			id, err := newUniqueEntryIDWithUUIDs(used, usedUUIDs, generate)
 			if err != nil {
 				return err
 			}
+			uuid = [16]byte(uuidForEntryID(id))
 			used[id] = true
+			usedUUIDs[uuid] = true
+			seenIDs[id] = true
+			seenUUIDs[uuid] = true
 			assignments = append(assignments, entryIDAssignment{target: &entry.ID, id: id})
 		}
 		for i := range entry.History {
@@ -272,13 +284,14 @@ func (m *Model) repairEmptyEntryIDs(generate func() (string, error)) (int, error
 	return m.repairEntryIDs(generate)
 }
 
-func (m Model) newUniqueEntryID(used map[string]bool, generate func() (string, error)) (string, error) {
+func newUniqueEntryIDWithUUIDs(used map[string]bool, usedUUIDs map[[16]byte]bool, generate func() (string, error)) (string, error) {
 	for range maxUniqueEntryIDAttempts {
 		id, err := generate()
 		if err != nil {
 			return "", err
 		}
-		if strings.TrimSpace(id) == "" || used[id] {
+		id = strings.TrimSpace(id)
+		if id == "" || used[id] || usedUUIDs[[16]byte(uuidForEntryID(id))] {
 			continue
 		}
 		return id, nil
@@ -293,6 +306,23 @@ func (m Model) entryIDSet() map[string]bool {
 		for _, entry := range entries {
 			if id := strings.TrimSpace(entry.ID); id != "" {
 				used[id] = true
+			}
+			collect(entry.History)
+		}
+	}
+	collect(m.Entries)
+	collect(m.Templates)
+	collect(m.RecycleBin)
+	return used
+}
+
+func (m Model) entryUUIDSet() map[[16]byte]bool {
+	used := make(map[[16]byte]bool, len(m.Entries)+len(m.Templates)+len(m.RecycleBin))
+	var collect func([]Entry)
+	collect = func(entries []Entry) {
+		for _, entry := range entries {
+			if strings.TrimSpace(entry.ID) != "" {
+				used[[16]byte(uuidForEntryID(entry.ID))] = true
 			}
 			collect(entry.History)
 		}

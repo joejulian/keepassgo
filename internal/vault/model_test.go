@@ -463,6 +463,37 @@ func TestRepairEntryIDsRepairsDuplicatesAcrossCollectionsAndHistory(t *testing.T
 	}
 }
 
+func TestRepairEntryIDsRepairsDistinctIDsWithSameKDBXUUID(t *testing.T) {
+	canonicalID := "AAAAAAAAAAAAAAAAAAAAAA=="
+	nonCanonicalAlias := "AAAAAAAAAAAAAAAAAAAAAB=="
+	if !uuidForEntryID(canonicalID).Compare(uuidForEntryID(nonCanonicalAlias)) {
+		t.Fatal("test IDs do not map to the same KDBX UUID")
+	}
+
+	model := Model{
+		Entries:    []Entry{{ID: canonicalID, Title: "Bellagio Fifth Avenue Cache"}},
+		RecycleBin: []Entry{{ID: nonCanonicalAlias, Title: "Bellagio Fifth Avenue Cache"}},
+	}
+	repairs, err := model.repairEntryIDs(func() (string, error) {
+		return "fresh-fifth-avenue-id", nil
+	})
+	if err != nil {
+		t.Fatalf("repairEntryIDs() error = %v", err)
+	}
+	if repairs != 1 {
+		t.Fatalf("repairEntryIDs() = %d, want 1", repairs)
+	}
+	if model.Entries[0].ID != canonicalID {
+		t.Fatalf("first ID = %q, want preserved canonical ID", model.Entries[0].ID)
+	}
+	if model.RecycleBin[0].ID != "fresh-fifth-avenue-id" {
+		t.Fatalf("recycled ID = %q, want fresh-fifth-avenue-id", model.RecycleBin[0].ID)
+	}
+	if uuidForEntryID(model.Entries[0].ID).Compare(uuidForEntryID(model.RecycleBin[0].ID)) {
+		t.Fatal("repaired IDs still map to the same KDBX UUID")
+	}
+}
+
 func TestRepairEmptyEntryIDsRetriesCollisionsAcrossVaultCollections(t *testing.T) {
 	model := Model{
 		Entries: []Entry{
