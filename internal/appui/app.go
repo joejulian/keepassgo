@@ -247,6 +247,13 @@ type ui struct {
 	entryTags                            widget.Editor
 	entryPath                            widget.Editor
 	entryFields                          widget.Editor
+	detailTitle                          widget.Editor
+	detailPath                           widget.Editor
+	detailUsername                       widget.Editor
+	detailURL                            widget.Editor
+	detailTags                           widget.Editor
+	detailNotes                          widget.Editor
+	detailCustomFields                   []widget.Editor
 	customFieldKeys                      []widget.Editor
 	customFieldValues                    []widget.Editor
 	copyCustomFields                     []widget.Clickable
@@ -613,6 +620,12 @@ func newUIWithState(mode string, sess appstate.CurrentSession, paths statePaths)
 		entryTags:                widget.Editor{SingleLine: true, Submit: false},
 		entryPath:                widget.Editor{SingleLine: true, Submit: false},
 		entryFields:              widget.Editor{SingleLine: false, Submit: false},
+		detailTitle:              widget.Editor{SingleLine: true, Submit: false, ReadOnly: true},
+		detailPath:               widget.Editor{SingleLine: true, Submit: false, ReadOnly: true},
+		detailUsername:           widget.Editor{SingleLine: true, Submit: false, ReadOnly: true},
+		detailURL:                widget.Editor{SingleLine: true, Submit: false, ReadOnly: true},
+		detailTags:               widget.Editor{SingleLine: true, Submit: false, ReadOnly: true},
+		detailNotes:              widget.Editor{SingleLine: false, Submit: false, ReadOnly: true},
 		historyIndex:             widget.Editor{SingleLine: true, Submit: false},
 		groupName:                widget.Editor{SingleLine: true, Submit: false},
 		groupParentPath:          widget.Editor{SingleLine: true, Submit: false},
@@ -2267,9 +2280,11 @@ func (u *ui) detailTitleRow(item entry, metrics detailViewMetrics) layout.Widget
 		if u.state.Section == appstate.SectionRecycleBin {
 			title = "Recycle Bin Entry"
 		}
-		lbl := material.Label(u.theme, metrics.titleSize, title)
-		lbl.Color = accentColor
-		return lbl.Layout(gtx)
+		u.syncDetailEditor(&u.detailTitle, title, true)
+		ed := material.Editor(u.theme, &u.detailTitle, "")
+		ed.TextSize = metrics.titleSize
+		ed.Color = accentColor
+		return ed.Layout(gtx)
 	}
 }
 
@@ -2322,15 +2337,48 @@ func (u *ui) detailMetadataCard(item entry, metrics detailViewMetrics) layout.Wi
 	return func(gtx layout.Context) layout.Dimensions {
 		return compactCard(gtx, func(gtx layout.Context) layout.Dimensions {
 			return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
-				layout.Rigid(detailLine(u.theme, "Path", strings.Join(u.displayEntryPath(item.Path), " / "))),
+				layout.Rigid(u.detailSelectableLine("Path", strings.Join(u.displayEntryPath(item.Path), " / "), &u.detailPath, true)),
 				layout.Rigid(layout.Spacer{Height: metrics.sectionGap}.Layout),
-				layout.Rigid(detailLine(u.theme, "Username", item.Username)),
+				layout.Rigid(u.detailSelectableLine("Username", item.Username, &u.detailUsername, true)),
 				layout.Rigid(layout.Spacer{Height: metrics.sectionGap}.Layout),
-				layout.Rigid(detailLine(u.theme, "URL", item.URL)),
+				layout.Rigid(u.detailSelectableLine("URL", item.URL, &u.detailURL, true)),
 				layout.Rigid(layout.Spacer{Height: metrics.sectionGap}.Layout),
-				layout.Rigid(detailLine(u.theme, "Tags", strings.Join(item.Tags, ", "))),
+				layout.Rigid(u.detailSelectableLine("Tags", strings.Join(item.Tags, ", "), &u.detailTags, true)),
 			)
 		})
+	}
+}
+
+func (u *ui) syncDetailEditor(editor *widget.Editor, text string, singleLine bool) {
+	editor.ReadOnly = true
+	editor.SingleLine = singleLine
+	editor.Submit = false
+	if editor.Text() != text {
+		editor.SetText(text)
+	}
+}
+
+func (u *ui) detailSelectableLine(label, value string, editor *widget.Editor, singleLine bool) layout.Widget {
+	u.syncDetailEditor(editor, value, singleLine)
+	return func(gtx layout.Context) layout.Dimensions {
+		return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+				if label == "" {
+					return layout.Dimensions{}
+				}
+				lbl := material.Label(u.theme, unit.Sp(12), strings.ToUpper(label))
+				lbl.Color = mutedColor
+				return lbl.Layout(gtx)
+			}),
+			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+				ed := material.Editor(u.theme, editor, "")
+				ed.TextSize = unit.Sp(16)
+				if gtx.Constraints.Max.X <= gtx.Dp(unit.Dp(460)) {
+					ed.TextSize = unit.Sp(15)
+				}
+				return ed.Layout(gtx)
+			}),
+		)
 	}
 }
 
@@ -2369,17 +2417,7 @@ func (u *ui) detailNotesCard(item entry) layout.Widget {
 	return func(gtx layout.Context) layout.Dimensions {
 		return compactCard(gtx, func(gtx layout.Context) layout.Dimensions {
 			return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
-				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-					lbl := material.Label(u.theme, unit.Sp(12), "NOTES")
-					lbl.Color = mutedColor
-					return lbl.Layout(gtx)
-				}),
-				layout.Rigid(layout.Spacer{Height: unit.Dp(4)}.Layout),
-				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-					lbl := material.Body1(u.theme, item.Notes)
-					lbl.Color = mutedColor
-					return lbl.Layout(gtx)
-				}),
+				layout.Rigid(u.detailSelectableLine("Notes", item.Notes, &u.detailNotes, false)),
 			)
 		})
 	}
@@ -2388,6 +2426,7 @@ func (u *ui) detailNotesCard(item entry) layout.Widget {
 func (u *ui) detailExtraStringsCard(gtx layout.Context) layout.Dimensions {
 	fields := u.detailExtraStrings()
 	u.ensureExtraStringClickables(len(fields))
+	u.ensureDetailCustomFieldEditors(len(fields))
 	if len(fields) == 0 {
 		return layout.Dimensions{}
 	}
@@ -2431,10 +2470,7 @@ func (u *ui) detailExtraStringRow(gtx layout.Context, index int, field extraStri
 					lbl.Color = mutedColor
 					return lbl.Layout(gtx)
 				}),
-				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-					lbl := material.Label(u.theme, unit.Sp(15), field.Value)
-					return lbl.Layout(gtx)
-				}),
+				layout.Rigid(u.detailSelectableLine("", field.Value, &u.detailCustomFields[index], true)),
 			)
 		}),
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
@@ -2450,6 +2486,18 @@ func (u *ui) detailExtraStringRow(gtx layout.Context, index int, field extraStri
 			return btn.Layout(gtx)
 		}),
 	)
+}
+
+func (u *ui) ensureDetailCustomFieldEditors(count int) {
+	if len(u.detailCustomFields) >= count {
+		return
+	}
+	editors := make([]widget.Editor, count)
+	copy(editors, u.detailCustomFields)
+	for i := len(u.detailCustomFields); i < len(editors); i++ {
+		editors[i] = widget.Editor{SingleLine: true, Submit: false, ReadOnly: true}
+	}
+	u.detailCustomFields = editors
 }
 
 func (u *ui) detailExtraStrings() []extraStringView {

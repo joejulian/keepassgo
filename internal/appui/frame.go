@@ -1413,6 +1413,12 @@ func (u *ui) handleEntryInputUpdates(gtx layout.Context) {
 		&u.entryTags,
 		&u.entryPath,
 		&u.entryFields,
+		&u.detailTitle,
+		&u.detailPath,
+		&u.detailUsername,
+		&u.detailURL,
+		&u.detailTags,
+		&u.detailNotes,
 		&u.passwordProfile,
 		&u.historyIndex,
 	}
@@ -1421,6 +1427,9 @@ func (u *ui) handleEntryInputUpdates(gtx layout.Context) {
 	}
 	for i := range u.customFieldValues {
 		editors = append(editors, &u.customFieldValues[i])
+	}
+	for i := range u.detailCustomFields {
+		editors = append(editors, &u.detailCustomFields[i])
 	}
 	for _, editor := range editors {
 		for {
