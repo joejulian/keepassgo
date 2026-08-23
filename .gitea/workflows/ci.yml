@@ -25,7 +25,38 @@ env:
   SUCCESSOR_APK_CERT_SHA256: 074760b9e86dee9ceca78ee6eec6cae4096042f8ac587be071d5068e727407d7
 
 jobs:
+  release-plan:
+    runs-on: keepassgo-android
+    outputs:
+      mode: ${{ steps.plan.outputs.mode }}
+    steps:
+      - name: Checkout release metadata
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Plan release execution
+        id: plan
+        shell: bash
+        env:
+          GITEA_REF: ${{ gitea.ref }}
+          GITEA_REF_NAME: ${{ gitea.ref_name }}
+        run: |
+          set -euo pipefail
+          plan="$(hack/release-plan.sh)"
+          case "${plan}" in
+            test|release|skip-generated-tag) ;;
+            *)
+              printf 'Unexpected release plan: %s\n' "${plan}" >&2
+              exit 1
+              ;;
+          esac
+          printf 'mode=%s\n' "${plan}" >> "${GITHUB_OUTPUT}"
+
   lint-test:
+    needs: release-plan
+    if: needs.release-plan.outputs.mode != 'skip-generated-tag'
     runs-on: keepassgo-android
     steps:
       - name: Checkout
@@ -38,6 +69,7 @@ jobs:
         shell: bash
         run: |
           hack/next-version_test.sh
+          hack/release-plan_test.sh
           hack/android-version_test.sh
           scripts/verify_android_apk_version_test.sh
           scripts/remove_android_v4_idsig_test.sh
@@ -308,8 +340,10 @@ jobs:
           retention-days: 7
 
   publish-release:
-    needs: build
-    if: startsWith(gitea.ref, 'refs/tags/') || (gitea.ref == 'refs/heads/main' && gitea.event_name == 'push')
+    needs:
+      - build
+      - release-plan
+    if: (startsWith(gitea.ref, 'refs/tags/') || (gitea.ref == 'refs/heads/main' && gitea.event_name == 'push')) && needs.release-plan.outputs.mode == 'release'
     permissions:
       contents: write
     runs-on: keepassgo-signing
