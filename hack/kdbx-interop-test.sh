@@ -5,6 +5,7 @@ repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 work_dir="$(mktemp -d "${TMPDIR:-/tmp}/keepassgo-kdbx-interop.XXXXXX")"
 
 source "${repo_root}/hack/kdbx-interop-download.sh"
+source "${repo_root}/hack/kdbx-interop-git.sh"
 
 cleanup() {
   local resolved
@@ -31,16 +32,15 @@ xbuild /verbosity:minimal /property:Configuration=Release /property:SignAssembly
   "${keepass_source}/KeePassLib/KeePassLib.csproj"
 
 kp2a_revision='68995641d74e19d7dd3d4f5aa1cca5a115b2346c'
-kp2a_sha256='d98221b773fbf0d96c266dcca4f155ce5bff26f226b3ebceff3cf4ba11203677'
-kp2a_archive="${work_dir}/keepass2android-source.tar.gz"
-kp2a_extract="${work_dir}/keepass2android-source"
-download_verified \
-  "https://github.com/PhilippC/keepass2android/archive/${kp2a_revision}.tar.gz" \
-  "${kp2a_sha256}" \
-  "${kp2a_archive}"
-mkdir -p "${kp2a_extract}"
-tar -xzf "${kp2a_archive}" -C "${kp2a_extract}"
-kp2a_source="${kp2a_extract}/keepass2android-${kp2a_revision}/src/KeePassLib2Android"
+kp2a_archive_sha256='84b35421b49dba1cdfedb3190a1897c0161ca71a99e3820324e68821ec402738'
+kp2a_checkout="${work_dir}/keepass2android-source"
+fetch_verified_git_checkout \
+  'https://github.com/PhilippC/keepass2android.git' \
+  'refs/tags/v1.14-r4' \
+  "${kp2a_revision}" \
+  "${kp2a_archive_sha256}" \
+  "${kp2a_checkout}"
+kp2a_source="${kp2a_checkout}/src/KeePassLib2Android"
 kp2a_build="${work_dir}/kp2a-build"
 mkdir -p "${kp2a_build}"
 
