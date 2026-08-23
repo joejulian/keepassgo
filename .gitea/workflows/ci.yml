@@ -33,6 +33,8 @@ jobs:
       - name: Checkout release metadata
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
+          # Preserve annotated tag refs so release-plan can identify CI-generated tags.
+          ref: ${{ gitea.sha }}
           fetch-depth: 0
           persist-credentials: false
 

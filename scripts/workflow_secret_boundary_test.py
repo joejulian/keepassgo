@@ -190,6 +190,7 @@ def main() -> None:
     release_plan_job = jobs["release-plan"]
     required_release_plan_fragments = {
         "mode: ${{ steps.plan.outputs.mode }}",
+        "ref: ${{ gitea.sha }}",
         "GITEA_REF: ${{ gitea.ref }}",
         "GITEA_REF_NAME: ${{ gitea.ref_name }}",
         'plan="$(hack/release-plan.sh)"',
