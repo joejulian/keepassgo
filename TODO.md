@@ -114,6 +114,12 @@ These should remain in the main user flow rather than being hidden behind a sett
   define exact local-versus-remote merge semantics for cases where both sides changed, and make the user-facing action names describe the real behavior instead of ambiguous `push`/`pull` labels if those actions perform two-way reconciliation.
 - Synchronize:
   choose sync wording and defaults that maximize user comprehension and safety, especially around merge, overwrite, conflict, and retry behavior.
+- Synchronize correctness bug:
+  investigate saved-binding synchronization reporting completion even though an
+  independent WebDAV client subsequently reads the prior remote vault. Add an
+  end-to-end regression test that invokes the user-facing synchronize action,
+  verifies the expected remote object path, bytes, and ETag after the upload,
+  and permits success feedback only after the remote write is confirmed.
 - Phone layout:
   continue reducing header and control density so content appears sooner.
 - Mobile reliability:
