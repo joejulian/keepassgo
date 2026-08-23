@@ -294,10 +294,17 @@ func (m *Manager) SynchronizeFromRemote(client webdav.Client, path string) error
 	if err != nil {
 		return err
 	}
-	merged, err := m.mergedFromPeer(other)
+	other = normalizeUnderRoot(other, m.vaultRoot)
+	current, err := m.currentModelForPersistence()
 	if err != nil {
 		return err
 	}
+	base, err := m.baseModel()
+	if err != nil {
+		return err
+	}
+	merged := mergeModels(base, current, other)
+	copyTreeLayout(&merged, current)
 	if err := m.persistMergedToCurrentSource(merged); err != nil {
 		return err
 	}
@@ -636,6 +643,7 @@ func (m *Manager) synchronizeLocal() error {
 	if err != nil {
 		return fmt.Errorf("open %s for synchronize: %w", m.path, err)
 	}
+	latest = normalizeUnderRoot(latest, m.vaultRoot)
 
 	base, err := m.baseModel()
 	if err != nil {
@@ -674,6 +682,7 @@ func (m *Manager) synchronizeRemote() error {
 	if err != nil {
 		return fmt.Errorf("decode remote %s for synchronize: %w", m.remotePath, err)
 	}
+	latest = normalizeUnderRoot(latest, m.vaultRoot)
 
 	base, err := m.baseModel()
 	if err != nil {
@@ -719,10 +728,11 @@ func (m *Manager) baseModel() (vault.Model, error) {
 	if err != nil {
 		return vault.Model{}, fmt.Errorf("decode baseline vault: %w", err)
 	}
-	return model, nil
+	return normalizeUnderRoot(model, m.vaultRoot), nil
 }
 
 func (m *Manager) mergedToPeer(other vault.Model) (vault.Model, vault.Model, error) {
+	other = normalizeUnderRoot(other, m.vaultRoot)
 	current, err := m.currentModelForPersistence()
 	if err != nil {
 		return vault.Model{}, vault.Model{}, err
@@ -735,6 +745,7 @@ func (m *Manager) mergedToPeer(other vault.Model) (vault.Model, vault.Model, err
 }
 
 func (m *Manager) mergedFromPeer(other vault.Model) (vault.Model, error) {
+	other = normalizeUnderRoot(other, m.vaultRoot)
 	current, err := m.currentModelForPersistence()
 	if err != nil {
 		return vault.Model{}, err
@@ -835,7 +846,12 @@ func mergeEntrySet(base, local, latest []vault.Entry) []vault.Entry {
 		}
 	}
 	for id := range baseByID {
-		if _, stillLocal := localByID[id]; stillLocal {
+		current, stillLocal := localByID[id]
+		if stillLocal {
+			// Keep unchanged local entries when the remote is an independent target.
+			if _, stillLatest := latestByID[id]; !stillLatest {
+				latestByID[id] = cloneEntry(current)
+			}
 			continue
 		}
 		delete(latestByID, id)

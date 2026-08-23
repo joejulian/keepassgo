@@ -3,6 +3,7 @@ package session
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -1717,6 +1718,249 @@ func TestSynchronizeToRemoteWritesMergedVaultToTarget(t *testing.T) {
 	got := current.EntriesInPath([]string{"keepass", "Internet"})
 	if len(got) != 2 {
 		t.Fatalf("len(EntriesInPath(Root/Internet)) = %d, want 2", len(got))
+	}
+}
+
+func TestSynchronizeRemoteTwoDevicesPropagatesChanges(t *testing.T) {
+	t.Parallel()
+
+	key := vault.MasterKey{Password: "correct horse battery staple"}
+	initialModel := vault.Model{Entries: []vault.Entry{{
+		ID:       "shared-entry",
+		Title:    "Shared Entry",
+		Username: "alice",
+		Password: "initial-password",
+		Path:     []string{"Root", "Internet"},
+	}}}
+	var remoteBytes bytes.Buffer
+	if err := vault.SaveKDBXWithKey(&remoteBytes, initialModel, key); err != nil {
+		t.Fatalf("SaveKDBXWithKey(initial remote) error = %v", err)
+	}
+	etag := `"v1"`
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case http.MethodGet:
+			w.Header().Set("ETag", etag)
+			_, _ = w.Write(remoteBytes.Bytes())
+		case http.MethodPut:
+			if got := r.Header.Get("If-Match"); got != etag {
+				w.WriteHeader(http.StatusPreconditionFailed)
+				return
+			}
+			payload, err := io.ReadAll(r.Body)
+			if err != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			remoteBytes.Reset()
+			_, _ = remoteBytes.Write(payload)
+			etag = fmt.Sprintf(`"v%d"`, strings.Count(etag, "v")+1)
+			w.Header().Set("ETag", etag)
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			w.WriteHeader(http.StatusMethodNotAllowed)
+		}
+	}))
+	defer server.Close()
+
+	client := webdav.Client{BaseURL: server.URL}
+	var deviceA, deviceB Manager
+	if err := deviceA.OpenRemote(client, "vault.kdbx", key); err != nil {
+		t.Fatalf("deviceA.OpenRemote() error = %v", err)
+	}
+	if err := deviceB.OpenRemote(client, "vault.kdbx", key); err != nil {
+		t.Fatalf("deviceB.OpenRemote() error = %v", err)
+	}
+
+	model, err := deviceA.Current()
+	if err != nil {
+		t.Fatalf("deviceA.Current() error = %v", err)
+	}
+	model.UpsertEntry(vault.Entry{
+		ID:       "device-a-entry",
+		Title:    "Device A Entry",
+		Password: "device-a-password",
+		Path:     []string{"keepass", "Internet"},
+	})
+	deviceA.Replace(model)
+	if err := deviceA.Synchronize(); err != nil {
+		t.Fatalf("deviceA.Synchronize() error = %v", err)
+	}
+
+	if err := deviceB.Synchronize(); err != nil {
+		t.Fatalf("deviceB.Synchronize() error = %v", err)
+	}
+	model, err = deviceB.Current()
+	if err != nil {
+		t.Fatalf("deviceB.Current() after device A sync error = %v", err)
+	}
+	if _, err := model.EntryByID("device-a-entry"); err != nil {
+		t.Fatalf("deviceB.Current().EntryByID(device-a-entry) error = %v, want device A change", err)
+	}
+
+	model.UpsertEntry(vault.Entry{
+		ID:       "device-b-entry",
+		Title:    "Device B Entry",
+		Password: "device-b-password",
+		Path:     []string{"keepass", "Internet"},
+	})
+	deviceB.Replace(model)
+	if err := deviceB.Synchronize(); err != nil {
+		t.Fatalf("deviceB.Synchronize() after local change error = %v", err)
+	}
+
+	if err := deviceA.Synchronize(); err != nil {
+		t.Fatalf("deviceA.Synchronize() after device B sync error = %v", err)
+	}
+	model, err = deviceA.Current()
+	if err != nil {
+		t.Fatalf("deviceA.Current() after device B sync error = %v", err)
+	}
+	for _, id := range []string{"device-a-entry", "device-b-entry"} {
+		if _, err := model.EntryByID(id); err != nil {
+			t.Errorf("deviceA.Current().EntryByID(%q) error = %v, want both device changes", id, err)
+		}
+	}
+}
+
+func TestSynchronizeFromRemoteAppliesChangedEntryToLocalCache(t *testing.T) {
+	t.Parallel()
+
+	key := vault.MasterKey{Password: "correct horse battery staple"}
+	initialModel := vault.Model{Entries: []vault.Entry{
+		{
+			ID:       "shared-entry",
+			Title:    "Shared Entry",
+			Password: "initial-password",
+			Path:     []string{"Root", "Internet"},
+		},
+		{
+			ID:       "other-entry",
+			Title:    "Other Entry",
+			Password: "other-password",
+			Path:     []string{"Root", "Internet"},
+		},
+	}}
+	currentAPath := filepath.Join(t.TempDir(), "device-a.kdbx")
+	currentBPath := filepath.Join(t.TempDir(), "device-b.kdbx")
+	writeKDBXTestFile(t, currentAPath, initialModel, key)
+	writeKDBXTestFile(t, currentBPath, initialModel, key)
+
+	var remoteBytes bytes.Buffer
+	if err := vault.SaveKDBXWithKey(&remoteBytes, initialModel, key); err != nil {
+		t.Fatalf("SaveKDBXWithKey(initial remote) error = %v", err)
+	}
+	etag := `"v1"`
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case http.MethodGet:
+			w.Header().Set("ETag", etag)
+			_, _ = w.Write(remoteBytes.Bytes())
+		case http.MethodPut:
+			payload, err := io.ReadAll(r.Body)
+			if err != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			remoteBytes.Reset()
+			_, _ = remoteBytes.Write(payload)
+			etag = `"v2"`
+			w.Header().Set("ETag", etag)
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			w.WriteHeader(http.StatusMethodNotAllowed)
+		}
+	}))
+	defer server.Close()
+
+	client := webdav.Client{BaseURL: server.URL}
+	var deviceA, deviceB Manager
+	if err := deviceA.Open(currentAPath, key); err != nil {
+		t.Fatalf("deviceA.Open() error = %v", err)
+	}
+	if err := deviceB.Open(currentBPath, key); err != nil {
+		t.Fatalf("deviceB.Open() error = %v", err)
+	}
+
+	model, err := deviceA.Current()
+	if err != nil {
+		t.Fatalf("deviceA.Current() error = %v", err)
+	}
+	model.UpsertEntry(vault.Entry{
+		ID:       "shared-entry",
+		Title:    "Shared Entry",
+		Password: "changed-on-device-a",
+		Path:     []string{"keepass", "Internet"},
+	})
+	deviceA.Replace(model)
+	if err := deviceA.SynchronizeToRemote(client, "vault.kdbx"); err != nil {
+		t.Fatalf("deviceA.SynchronizeToRemote() error = %v", err)
+	}
+	remoteModel, err := vault.LoadKDBXWithKey(bytes.NewReader(remoteBytes.Bytes()), key)
+	if err != nil {
+		t.Fatalf("LoadKDBXWithKey(remote after device A sync) error = %v", err)
+	}
+	remoteEntry, err := remoteModel.EntryByID("shared-entry")
+	if err != nil {
+		t.Fatalf("remote EntryByID(shared-entry) after device A sync error = %v", err)
+	}
+	if remoteEntry.Password != "changed-on-device-a" {
+		t.Fatalf("remote EntryByID(shared-entry).Password = %q, want %q after device A sync", remoteEntry.Password, "changed-on-device-a")
+	}
+	if err := deviceB.SynchronizeFromRemote(client, "vault.kdbx"); err != nil {
+		t.Fatalf("deviceB.SynchronizeFromRemote() error = %v", err)
+	}
+	model, err = deviceB.Current()
+	if err != nil {
+		t.Fatalf("deviceB.Current() after remote pull error = %v", err)
+	}
+	entry, err := model.EntryByID("shared-entry")
+	if err != nil {
+		t.Fatalf("deviceB.Current().EntryByID(shared-entry) error = %v", err)
+	}
+	if entry.Password != "changed-on-device-a" {
+		t.Fatalf("deviceB.Current().EntryByID(shared-entry).Password = %q, want %q", entry.Password, "changed-on-device-a")
+	}
+	model.UpsertEntry(vault.Entry{
+		ID:       "other-entry",
+		Title:    "Other Entry",
+		Password: "changed-on-device-b",
+		Path:     []string{"keepass", "Internet"},
+	})
+	deviceB.Replace(model)
+	if err := deviceB.SynchronizeToRemote(client, "vault.kdbx"); err != nil {
+		t.Fatalf("deviceB.SynchronizeToRemote() error = %v", err)
+	}
+	remoteModel, err = vault.LoadKDBXWithKey(bytes.NewReader(remoteBytes.Bytes()), key)
+	if err != nil {
+		t.Fatalf("LoadKDBXWithKey(remote after device B sync) error = %v", err)
+	}
+	remoteEntry, err = remoteModel.EntryByID("other-entry")
+	if err != nil {
+		t.Fatalf("remote EntryByID(other-entry) after device B sync error = %v", err)
+	}
+	if remoteEntry.Password != "changed-on-device-b" {
+		t.Fatalf("remote EntryByID(other-entry).Password = %q, want %q after device B sync", remoteEntry.Password, "changed-on-device-b")
+	}
+	if err := deviceA.SynchronizeFromRemote(client, "vault.kdbx"); err != nil {
+		t.Fatalf("deviceA.SynchronizeFromRemote() error = %v", err)
+	}
+	model, err = deviceA.Current()
+	if err != nil {
+		t.Fatalf("deviceA.Current() after device B sync error = %v", err)
+	}
+	for id, wantPassword := range map[string]string{
+		"shared-entry": "changed-on-device-a",
+		"other-entry":  "changed-on-device-b",
+	} {
+		entry, err := model.EntryByID(id)
+		if err != nil {
+			t.Errorf("deviceA.Current().EntryByID(%q) error = %v, want both device changes", id, err)
+			continue
+		}
+		if entry.Password != wantPassword {
+			t.Errorf("deviceA.Current().EntryByID(%q).Password = %q, want %q", id, entry.Password, wantPassword)
+		}
 	}
 }
 
