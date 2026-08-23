@@ -23,13 +23,12 @@ var pendingSharedLookupURLPattern = regexp.MustCompile(`https?://[^\s<>"']+`)
 
 // finishOpeningVault runs the bookkeeping every create/open/unlock
 // completion path needs once the vault is current: leave edit mode,
-// repair any entry left with an empty ID by an older build (which
-// collides with the empty-string "nothing selected" sentinel), and
+// repair any empty or duplicate entry ID from an imported or older vault, and
 // refresh the visible entry list.
 func (u *ui) finishOpeningVault() error {
 	u.editingEntry = false
 	u.clearPendingEntryTransition()
-	if err := u.state.RepairEmptyEntryIDs(); err != nil {
+	if err := u.state.RepairEntryIDs(); err != nil {
 		return err
 	}
 	u.filter()

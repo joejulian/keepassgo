@@ -927,6 +927,30 @@ func TestRepairEmptyEntryIDsFixesAnAlreadyCorruptedVault(t *testing.T) {
 	}
 }
 
+func TestRepairEmptyEntryIDsFixesDuplicateEntryIDs(t *testing.T) {
+	t.Parallel()
+
+	sess := &mutableStubSession{
+		model: vault.Model{
+			Entries: []vault.Entry{
+				{ID: "shared-id", Title: "5th Avenue"},
+				{ID: "shared-id", Title: "5th Avenue (old)"},
+			},
+		},
+	}
+	state := State{Session: sess}
+
+	if err := state.RepairEmptyEntryIDs(); err != nil {
+		t.Fatalf("RepairEmptyEntryIDs() error = %v", err)
+	}
+	if sess.model.Entries[0].ID == sess.model.Entries[1].ID {
+		t.Fatalf("entry IDs = %q, %q, want distinct IDs", sess.model.Entries[0].ID, sess.model.Entries[1].ID)
+	}
+	if !state.Dirty {
+		t.Fatal("Dirty = false, want true after repairing duplicate IDs")
+	}
+}
+
 func TestRepairEmptyEntryIDsAutoSavesLocalVault(t *testing.T) {
 	t.Parallel()
 
