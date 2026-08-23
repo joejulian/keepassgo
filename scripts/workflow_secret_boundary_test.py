@@ -8,8 +8,12 @@ WORKFLOW = Path(".gitea/workflows/ci.yml")
 REBUILD_WORKFLOW = Path(".gitea/workflows/rebuild-release.yml")
 STEP_PREFIX = "      - name: "
 PUBLISH_EVENT_GUARD = (
-    "if: startsWith(gitea.ref, 'refs/tags/') || "
-    "(gitea.ref == 'refs/heads/main' && gitea.event_name == 'push')"
+    "if: (startsWith(gitea.ref, 'refs/tags/') || "
+    "(gitea.ref == 'refs/heads/main' && gitea.event_name == 'push')) && "
+    "needs.release-plan.outputs.mode == 'release'"
+)
+GENERATED_TAG_SKIP_GUARD = (
+    "if: needs.release-plan.outputs.mode != 'skip-generated-tag'"
 )
 SECRET_STEPS = {
     "Sign release APK",
@@ -31,7 +35,7 @@ CHECKOUT_NODE24_PIN = "fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09"
 SETUP_GO_NODE24_PIN = "924ae3a1cded613372ab5595356fb5720e22ba16"
 BUNDLED_NODE_STEP_NAME = "Verify bundled Node 24"
 EXPECTED_BUILD_JOBS = {
-    WORKFLOW: {"lint-test", "build"},
+    WORKFLOW: {"release-plan", "lint-test", "build"},
     REBUILD_WORKFLOW: {"build-historical"},
 }
 
@@ -182,9 +186,39 @@ def main() -> None:
     if SECRET_REFERENCE.search(unsigned_apk_block):
         raise AssertionError("unsigned APK build references a repository secret")
 
-    for path, expected_setup_go_steps in (
-        (WORKFLOW, 2),
-        (REBUILD_WORKFLOW, 1),
+    jobs = workflow_jobs(workflow, WORKFLOW)
+    release_plan_job = jobs["release-plan"]
+    required_release_plan_fragments = {
+        "mode: ${{ steps.plan.outputs.mode }}",
+        "GITEA_REF: ${{ gitea.ref }}",
+        "GITEA_REF_NAME: ${{ gitea.ref_name }}",
+        'plan="$(hack/release-plan.sh)"',
+        "${GITHUB_OUTPUT}",
+    }
+    if any(
+        fragment not in release_plan_job
+        for fragment in required_release_plan_fragments
+    ):
+        raise AssertionError("release-plan job does not publish the guarded plan mode")
+
+    lint_job = jobs["lint-test"]
+    if "needs: release-plan" not in lint_job:
+        raise AssertionError("lint-test does not wait for release-plan")
+    if GENERATED_TAG_SKIP_GUARD not in lint_job:
+        raise AssertionError("lint-test does not skip CI-generated tag runs")
+
+    publish_job = jobs["publish-release"]
+    publish_header = publish_job.split("    steps:\n", maxsplit=1)[0]
+    if not re.search(
+        r"^    needs:\n      - build\n      - release-plan\n",
+        publish_header,
+        flags=re.MULTILINE,
+    ):
+        raise AssertionError("publish-release does not depend on the release plan")
+
+    for path, expected_setup_go_steps, expected_checkout_steps in (
+        (WORKFLOW, 2, 4),
+        (REBUILD_WORKFLOW, 1, 3),
     ):
         contents = path.read_text(encoding="utf-8")
         if contents.count(COSIGN_RELEASE) != 1:
@@ -233,7 +267,10 @@ def main() -> None:
                 f"bundled Node 24 runtime is not strictly verified in {path}"
             )
 
-        if contents.count(f"uses: actions/checkout@{CHECKOUT_NODE24_PIN}") != 3:
+        if (
+            contents.count(f"uses: actions/checkout@{CHECKOUT_NODE24_PIN}")
+            != expected_checkout_steps
+        ):
             raise AssertionError(
                 f"checkout is not pinned to the Node 24-compatible release in {path}"
             )
