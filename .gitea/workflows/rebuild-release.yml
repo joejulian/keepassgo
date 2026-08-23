@@ -410,7 +410,7 @@ jobs:
         working-directory: release-tools
         shell: bash
         env:
-          GITEA_TOKEN: ${{ secrets.GITEA_TOKEN }}
+          GITEA_TOKEN: ${{ secrets.RELEASE_GITEA_TOKEN }}
           GITEA_SERVER_URL: ${{ gitea.server_url }}
           GITEA_REPOSITORY: ${{ gitea.repository }}
           SSL_CERT_FILE: /etc/ssl/certs/ca-certificates.crt
