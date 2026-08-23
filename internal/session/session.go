@@ -429,7 +429,10 @@ func PrepareLocalOpen(path string, key vault.MasterKey) (PreparedLocalOpen, erro
 	}
 	logVaultModel("vault opened", "open", "local", model)
 	warning := normalizationWarning(config)
-	if config.LegacyMultiRootTree || config.InvalidRecycleRootTree || config.EntryIDRepairs > 0 {
+	if config.LegacyMultiRootTree ||
+		config.InvalidRecycleRootTree ||
+		config.EntryIDRepairs > 0 ||
+		config.DuplicateEntryUUIDs > 0 {
 		logVaultModel("vault compatibility repair started", "open", "local", model)
 		migrated, err := encodeModelWithConfig(model, key, config)
 		if err == nil {
@@ -444,6 +447,7 @@ func PrepareLocalOpen(path string, key vault.MasterKey) (PreparedLocalOpen, erro
 			config.LegacyMultiRootTree = false
 			config.InvalidRecycleRootTree = false
 			config.EntryIDRepairs = 0
+			config.DuplicateEntryUUIDs = 0
 		}
 	}
 	return PreparedLocalOpen{
@@ -468,7 +472,10 @@ func PrepareRemoteOpen(client webdav.Client, path string, key vault.MasterKey) (
 	}
 	logVaultModel("vault opened", "open", "webdav", model)
 	warning := normalizationWarning(config)
-	if config.LegacyMultiRootTree || config.InvalidRecycleRootTree || config.EntryIDRepairs > 0 {
+	if config.LegacyMultiRootTree ||
+		config.InvalidRecycleRootTree ||
+		config.EntryIDRepairs > 0 ||
+		config.DuplicateEntryUUIDs > 0 {
 		logVaultModel("vault compatibility repair started", "open", "webdav", model)
 		migrated, err := encodeModelWithConfig(model, key, config)
 		if err == nil {
@@ -483,6 +490,7 @@ func PrepareRemoteOpen(client webdav.Client, path string, key vault.MasterKey) (
 			config.LegacyMultiRootTree = false
 			config.InvalidRecycleRootTree = false
 			config.EntryIDRepairs = 0
+			config.DuplicateEntryUUIDs = 0
 		}
 	}
 	return PreparedRemoteOpen{
@@ -1142,6 +1150,9 @@ func normalizationWarning(config *vault.KDBXConfig) string {
 	}
 	if config.EntryIDRepairs > 0 {
 		return fmt.Sprintf("Automatically repaired %d empty or duplicate entry IDs before synchronization.", config.EntryIDRepairs)
+	}
+	if config.DuplicateEntryUUIDs > 0 {
+		return fmt.Sprintf("Automatically repaired %d duplicate KDBX entry UUIDs before synchronization.", config.DuplicateEntryUUIDs)
 	}
 	if config.InvalidRecycleRootTree {
 		return "Automatically repaired a vault whose invalid recycle-bin metadata hid the normal KeePass tree."

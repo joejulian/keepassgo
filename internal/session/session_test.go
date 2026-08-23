@@ -1883,6 +1883,70 @@ func TestSynchronizeRemotePreservesEntriesWhileRepairingDuplicateUUIDs(t *testin
 	checkKDBXWithExternalReaders(t, remoteBytes, key.Password)
 }
 
+func TestOpenRemoteRewritesDuplicateSerializedUUIDAcrossLiveAndRecycleEntries(t *testing.T) {
+	t.Parallel()
+
+	key := vault.MasterKey{Password: "eleven-person-crew"}
+	remoteBytes := duplicateSerializedEntryUUIDAcrossCollectionsVaultBytes(t, key.Password)
+	etag := `"v1"`
+	putCount := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case http.MethodGet:
+			w.Header().Set("ETag", etag)
+			_, _ = w.Write(remoteBytes)
+		case http.MethodPut:
+			payload, err := io.ReadAll(r.Body)
+			if err != nil {
+				t.Errorf("ReadAll(PUT body) error = %v", err)
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			remoteBytes = payload
+			putCount++
+			etag = fmt.Sprintf(`"v%d"`, putCount+1)
+			w.Header().Set("ETag", etag)
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			w.WriteHeader(http.StatusMethodNotAllowed)
+		}
+	}))
+	defer server.Close()
+
+	var sess Manager
+	if err := sess.OpenRemote(webdav.Client{BaseURL: server.URL}, "vault.kdbx", key); err != nil {
+		t.Fatalf("OpenRemote(cross-collection duplicate UUID vault) error = %v", err)
+	}
+	if putCount != 1 {
+		t.Fatalf("PUT count after OpenRemote(cross-collection duplicate UUID vault) = %d, want 1 compatibility rewrite", putCount)
+	}
+	if warning := sess.ConsumeWarning(); !strings.Contains(warning, "duplicate KDBX entry UUID") {
+		t.Fatalf("OpenRemote(cross-collection duplicate UUID vault) warning = %q, want serialized UUID repair", warning)
+	}
+
+	current, err := sess.Current()
+	if err != nil {
+		t.Fatalf("Current() error = %v", err)
+	}
+	if got := current.Search("Bellagio Fifth Avenue Cache"); len(got) != 1 {
+		t.Fatalf("live Bellagio Fifth Avenue Cache entries = %d, want 1", len(got))
+	}
+	if got := len(current.RecycleBin); got != 1 {
+		t.Fatalf("recycle-bin entries = %d, want 1", got)
+	}
+
+	db := decodeSessionKDBX(t, remoteBytes, key.Password)
+	root := db.Content.Root.Groups[0]
+	recycle := sessionChildGroupByName(t, root, "Discarded Plans")
+	if len(root.Entries) != 1 || len(recycle.Entries) != 1 {
+		t.Fatalf("rewritten live/recycle entry counts = %d/%d, want 1/1", len(root.Entries), len(recycle.Entries))
+	}
+	if root.Entries[0].UUID.Compare(recycle.Entries[0].UUID) {
+		t.Fatal("rewritten live and recycle entries still share a KDBX UUID")
+	}
+	checkKDBXWithExternalReaders(t, remoteBytes, key.Password)
+}
+
 func TestSynchronizeFromRemoteAppliesChangedEntryToLocalCache(t *testing.T) {
 	t.Parallel()
 
@@ -2159,6 +2223,51 @@ func duplicateEntryUUIDVaultBytes(t *testing.T, password string) []byte {
 	var encoded bytes.Buffer
 	if err := gokeepasslib.NewEncoder(&encoded).Encode(db); err != nil {
 		t.Fatalf("Encode(duplicate UUID vault) error = %v", err)
+	}
+	return encoded.Bytes()
+}
+
+func duplicateSerializedEntryUUIDAcrossCollectionsVaultBytes(t *testing.T, password string) []byte {
+	t.Helper()
+
+	sharedUUID := gokeepasslib.NewUUID()
+	entry := func(id string) gokeepasslib.Entry {
+		item := gokeepasslib.NewEntry()
+		item.UUID = sharedUUID
+		item.Values = append(item.Values,
+			gokeepasslib.ValueData{Key: "Title", Value: gokeepasslib.V{Content: "Bellagio Fifth Avenue Cache"}},
+			gokeepasslib.ValueData{Key: "Password", Value: gokeepasslib.V{Content: "bellagio-pass", Protected: w.NewBoolWrapper(true)}},
+			gokeepasslib.ValueData{Key: "KeePassGO-ID", Value: gokeepasslib.V{Content: id}},
+		)
+		return item
+	}
+
+	root := gokeepasslib.NewGroup()
+	root.Name = "Ocean's Eleven"
+	root.Entries = []gokeepasslib.Entry{entry("fifth-avenue-live")}
+	recycle := gokeepasslib.NewGroup()
+	recycle.Name = "Discarded Plans"
+	recycle.Entries = []gokeepasslib.Entry{entry("fifth-avenue-recycle")}
+	root.Groups = []gokeepasslib.Group{recycle}
+
+	db := gokeepasslib.NewDatabase(gokeepasslib.WithDatabaseKDBXVersion4())
+	db.Credentials = gokeepasslib.NewPasswordCredentials(password)
+	var kdfSalt [32]byte
+	copy(kdfSalt[:], []byte("fifth-avenue-aes-kdf-salt"))
+	db.Header.FileHeaders.KdfParameters = &gokeepasslib.KdfParameters{
+		UUID:   slices.Clone(gokeepasslib.KdfAES3),
+		Rounds: 6000,
+		Salt:   kdfSalt,
+	}
+	db.Content.Meta.RecycleBinEnabled = w.NewBoolWrapper(true)
+	db.Content.Meta.RecycleBinUUID = recycle.UUID
+	db.Content.Root.Groups = []gokeepasslib.Group{root}
+	if err := db.LockProtectedEntries(); err != nil {
+		t.Fatalf("LockProtectedEntries(cross-collection duplicate UUID vault) error = %v", err)
+	}
+	var encoded bytes.Buffer
+	if err := gokeepasslib.NewEncoder(&encoded).Encode(db); err != nil {
+		t.Fatalf("Encode(cross-collection duplicate UUID vault) error = %v", err)
 	}
 	return encoded.Bytes()
 }
