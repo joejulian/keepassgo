@@ -428,6 +428,41 @@ func TestRepairEmptyEntryIDsIsNoopWhenNothingIsBlank(t *testing.T) {
 	}
 }
 
+func TestRepairEntryIDsRepairsDuplicatesAcrossCollectionsAndHistory(t *testing.T) {
+	model := Model{
+		Entries: []Entry{
+			{ID: "shared-id", Title: "First", History: []Entry{{ID: "history-id", Title: "First old"}}},
+			{ID: "shared-id", Title: "Second", History: []Entry{{ID: "history-id", Title: "Second old"}}},
+		},
+		Templates:  []Entry{{ID: "shared-id", Title: "Template"}},
+		RecycleBin: []Entry{{ID: "", Title: "Discarded"}},
+	}
+	generated := []string{"second-id", "second-history-id", "template-id", "recycle-id"}
+	next := 0
+
+	got, err := model.repairEntryIDs(func() (string, error) {
+		id := generated[next]
+		next++
+		return id, nil
+	})
+	if err != nil {
+		t.Fatalf("repairEntryIDs() error = %v", err)
+	}
+	if got != len(generated) {
+		t.Fatalf("repairEntryIDs() = %d, want %d", got, len(generated))
+	}
+
+	if model.Entries[0].ID != "shared-id" || model.Entries[1].ID != "second-id" {
+		t.Fatalf("entry IDs = %q, %q, want shared-id, second-id", model.Entries[0].ID, model.Entries[1].ID)
+	}
+	if model.Entries[0].History[0].ID != "history-id" || model.Entries[1].History[0].ID != "second-history-id" {
+		t.Fatalf("history IDs = %q, %q, want history-id, second-history-id", model.Entries[0].History[0].ID, model.Entries[1].History[0].ID)
+	}
+	if model.Templates[0].ID != "template-id" || model.RecycleBin[0].ID != "recycle-id" {
+		t.Fatalf("special collection IDs = %q, %q, want template-id, recycle-id", model.Templates[0].ID, model.RecycleBin[0].ID)
+	}
+}
+
 func TestRepairEmptyEntryIDsRetriesCollisionsAcrossVaultCollections(t *testing.T) {
 	model := Model{
 		Entries: []Entry{

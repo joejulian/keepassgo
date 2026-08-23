@@ -67,6 +67,62 @@ func TestLoadKDBXBuildsModelFromNestedGroups(t *testing.T) {
 	}
 }
 
+func TestDuplicateEntryIDsCanBeRepairedBeforeKeePassSave(t *testing.T) {
+	t.Parallel()
+
+	sharedUUID := gokeepasslib.NewUUID()
+	first := mustEntry("5th Avenue", "first-user", "https://first.example.invalid", "first-password")
+	second := mustEntry("5th Avenue", "second-user", "https://second.example.invalid", "second-password")
+	first.UUID = sharedUUID
+	second.UUID = sharedUUID
+	first.Values = append(first.Values, mkValue(keepassGOIDField, "shared-id"))
+	second.Values = append(second.Values, mkValue(keepassGOIDField, "shared-id"))
+	db := &gokeepasslib.Database{
+		Header:      gokeepasslib.NewHeader(),
+		Credentials: gokeepasslib.NewPasswordCredentials("correct horse battery staple"),
+		Content: &gokeepasslib.DBContent{
+			Meta: gokeepasslib.NewMetaData(),
+			Root: &gokeepasslib.RootData{
+				Groups: []gokeepasslib.Group{mustGroup("Root", first, second)},
+			},
+		},
+	}
+	if err := db.LockProtectedEntries(); err != nil {
+		t.Fatalf("LockProtectedEntries failed: %v", err)
+	}
+	var encoded bytes.Buffer
+	if err := gokeepasslib.NewEncoder(&encoded).Encode(db); err != nil {
+		t.Fatalf("Encode failed: %v", err)
+	}
+
+	model, err := LoadKDBX(bytes.NewReader(encoded.Bytes()), "correct horse battery staple")
+	if err != nil {
+		t.Fatalf("LoadKDBX failed: %v", err)
+	}
+	if len(model.Entries) != 2 || model.Entries[0].ID != model.Entries[1].ID {
+		t.Fatalf("loaded IDs = %#v, want duplicate IDs to reproduce the imported vault", model.Entries)
+	}
+
+	repaired, err := model.RepairEntryIDs()
+	if err != nil {
+		t.Fatalf("RepairEntryIDs failed: %v", err)
+	}
+	if repaired != 1 {
+		t.Fatalf("RepairEntryIDs() = %d, want 1", repaired)
+	}
+	var repairedEncoded bytes.Buffer
+	if err := SaveKDBX(&repairedEncoded, model, "correct horse battery staple"); err != nil {
+		t.Fatalf("SaveKDBX(repaired model) failed: %v", err)
+	}
+	reopened, err := LoadKDBX(bytes.NewReader(repairedEncoded.Bytes()), "correct horse battery staple")
+	if err != nil {
+		t.Fatalf("LoadKDBX(repaired model) failed: %v", err)
+	}
+	if len(reopened.Entries) != 2 || reopened.Entries[0].ID == reopened.Entries[1].ID {
+		t.Fatalf("reopened duplicate IDs = %#v, want two distinct IDs", reopened.Entries)
+	}
+}
+
 func TestLoadKDBXPreservesEntryDetails(t *testing.T) {
 	t.Parallel()
 

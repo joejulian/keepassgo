@@ -780,13 +780,11 @@ func (s *State) RestoreEntry(id string) error {
 	return s.markDirtyAndAutoSave()
 }
 
-// RepairEmptyEntryIDs assigns a fresh ID to any entry, template, or
-// recycled entry in the current vault whose ID is empty -- a leftover
-// from older builds that saved a brand-new entry without ever
-// generating one. Call this once right after a vault becomes current
-// (create, open, or unlock) so a vault saved by an affected build gets
-// fixed automatically.
-func (s *State) RepairEmptyEntryIDs() error {
+// RepairEntryIDs assigns fresh IDs to any entry, template, recycled entry, or
+// history entry in the current vault whose ID is empty or duplicated. Call
+// this once right after a vault becomes current (create, open, or unlock) so
+// vaults imported from KeePass remain interoperable.
+func (s *State) RepairEntryIDs() error {
 	session, ok := s.Session.(MutableSession)
 	if !ok {
 		return nil
@@ -799,9 +797,9 @@ func (s *State) RepairEmptyEntryIDs() error {
 	original := model.Clone()
 	model = model.Clone()
 
-	repaired, err := model.RepairEmptyEntryIDs()
+	repaired, err := model.RepairEntryIDs()
 	if err != nil {
-		return fmt.Errorf("repair empty entry IDs: %w", err)
+		return fmt.Errorf("repair entry IDs: %w", err)
 	}
 	if repaired == 0 {
 		return nil
@@ -815,6 +813,11 @@ func (s *State) RepairEmptyEntryIDs() error {
 		return fmt.Errorf("save repaired entry IDs: %w", err)
 	}
 	return nil
+}
+
+// RepairEmptyEntryIDs is kept for callers that used the older repair name.
+func (s *State) RepairEmptyEntryIDs() error {
+	return s.RepairEntryIDs()
 }
 
 func (s *State) UpsertEntry(entry vault.Entry) error {

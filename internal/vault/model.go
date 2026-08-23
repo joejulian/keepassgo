@@ -194,18 +194,9 @@ func (m Model) Search(query string) []SearchResult {
 
 const maxUniqueEntryIDAttempts = 32
 
-type entryCollection uint8
-
-const (
-	entryCollectionEntries entryCollection = iota + 1
-	entryCollectionTemplates
-	entryCollectionRecycleBin
-)
-
 type entryIDAssignment struct {
-	collection entryCollection
-	index      int
-	id         string
+	target *string
+	id     string
 }
 
 // NewUniqueEntryID returns a cryptographically random ID that does not collide
@@ -214,51 +205,71 @@ func (m Model) NewUniqueEntryID() (string, error) {
 	return m.newUniqueEntryID(m.entryIDSet(), NewEntryID)
 }
 
-// RepairEmptyEntryIDs assigns collision-free IDs to entries, templates, and
-// recycled entries whose IDs are empty. It leaves the model unchanged if ID
+// RepairEntryIDs assigns collision-free IDs to entries, templates, recycled
+// entries, and history entries whose IDs are empty or duplicated. It keeps the
+// first occurrence of a non-empty ID and leaves the model unchanged if ID
 // generation fails.
-func (m *Model) RepairEmptyEntryIDs() (int, error) {
-	return m.repairEmptyEntryIDs(NewEntryID)
+func (m *Model) RepairEntryIDs() (int, error) {
+	return m.repairEntryIDs(NewEntryID)
 }
 
-func (m *Model) repairEmptyEntryIDs(generate func() (string, error)) (int, error) {
+// RepairEmptyEntryIDs is kept for callers that used the older repair name.
+// It now repairs duplicate IDs as well as empty IDs so imported KeePass files
+// remain valid when they contain repeated UUIDs.
+func (m *Model) RepairEmptyEntryIDs() (int, error) {
+	return m.RepairEntryIDs()
+}
+
+func (m *Model) repairEntryIDs(generate func() (string, error)) (int, error) {
 	used := m.entryIDSet()
+	seen := map[string]bool{}
 	var assignments []entryIDAssignment
-	collect := func(collection entryCollection, entries []Entry) error {
-		for i := range entries {
-			if strings.TrimSpace(entries[i].ID) != "" {
-				continue
-			}
+	var collectEntry func(*Entry) error
+	collectEntry = func(entry *Entry) error {
+		id := strings.TrimSpace(entry.ID)
+		if id != "" && !seen[id] {
+			seen[id] = true
+		} else {
 			id, err := m.newUniqueEntryID(used, generate)
 			if err != nil {
 				return err
 			}
 			used[id] = true
-			assignments = append(assignments, entryIDAssignment{collection: collection, index: i, id: id})
+			assignments = append(assignments, entryIDAssignment{target: &entry.ID, id: id})
+		}
+		for i := range entry.History {
+			if err := collectEntry(&entry.History[i]); err != nil {
+				return err
+			}
 		}
 		return nil
 	}
-	if err := collect(entryCollectionEntries, m.Entries); err != nil {
+	collect := func(entries []Entry) error {
+		for i := range entries {
+			if err := collectEntry(&entries[i]); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	if err := collect(m.Entries); err != nil {
 		return 0, err
 	}
-	if err := collect(entryCollectionTemplates, m.Templates); err != nil {
+	if err := collect(m.Templates); err != nil {
 		return 0, err
 	}
-	if err := collect(entryCollectionRecycleBin, m.RecycleBin); err != nil {
+	if err := collect(m.RecycleBin); err != nil {
 		return 0, err
 	}
 
 	for _, assignment := range assignments {
-		switch assignment.collection {
-		case entryCollectionEntries:
-			m.Entries[assignment.index].ID = assignment.id
-		case entryCollectionTemplates:
-			m.Templates[assignment.index].ID = assignment.id
-		case entryCollectionRecycleBin:
-			m.RecycleBin[assignment.index].ID = assignment.id
-		}
+		*assignment.target = assignment.id
 	}
 	return len(assignments), nil
+}
+
+func (m *Model) repairEmptyEntryIDs(generate func() (string, error)) (int, error) {
+	return m.repairEntryIDs(generate)
 }
 
 func (m Model) newUniqueEntryID(used map[string]bool, generate func() (string, error)) (string, error) {
