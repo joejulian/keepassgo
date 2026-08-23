@@ -43,7 +43,8 @@ class BellagioReleaseState:
             "id": asset["id"],
             "name": asset["name"],
             "browser_download_url": (
-                f"https://git.julianfamily.org/download/{asset['id']}"
+                "https://git.julianfamily.org/danny-ocean/bellagio/releases/"
+                f"download/v11.0.0/{asset['name']}"
             ),
         }
 
@@ -108,9 +109,18 @@ class BellagioReleaseHandler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(body)
             return
-        if parsed.path.startswith("/download/"):
-            asset_id = int(parsed.path.rsplit("/", 1)[1])
-            asset = self.server.state.assets.get(asset_id)
+        if parsed.path.startswith(
+            "/danny-ocean/bellagio/releases/download/v11.0.0/"
+        ):
+            asset_name = urllib.parse.unquote(parsed.path.rsplit("/", 1)[1])
+            asset = next(
+                (
+                    candidate
+                    for candidate in self.server.state.assets.values()
+                    if candidate["name"] == asset_name
+                ),
+                None,
+            )
             if asset is None:
                 self._send_json(404, {"message": "The vault artifact is missing"})
                 return

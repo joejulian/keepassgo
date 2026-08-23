@@ -164,11 +164,22 @@ def _delete_release(
     request_no_content("DELETE", url, token)
 
 
-def _download_sha256(
-    server: str, repo: str, release_id: int, token: str, asset: dict
-) -> str:
-    asset_id = _asset_id(asset)
-    url = f"{_repo_base(server, repo)}/releases/{release_id}/assets/{asset_id}"
+def _download_sha256(server: str, token: str, asset: dict) -> str:
+    browser_url = asset.get("browser_download_url")
+    if not isinstance(browser_url, str) or not browser_url:
+        raise ReleaseTransactionError("release asset is missing a download URL")
+
+    server_url = urllib.parse.urlsplit(server)
+    asset_url = urllib.parse.urlsplit(browser_url)
+    if not asset_url.path:
+        raise ReleaseTransactionError("release asset download URL is missing a path")
+    url = urllib.parse.urlunsplit(
+        server_url._replace(
+            path=asset_url.path,
+            query=asset_url.query,
+            fragment="",
+        )
+    )
 
     req = urllib.request.Request(
         url,
@@ -393,8 +404,6 @@ def replace_release_assets(
         for path in paths:
             remote_digest = _download_sha256(
                 server,
-                repo,
-                release_id,
                 token,
                 candidate_assets_by_final[path.name],
             )
@@ -449,8 +458,6 @@ def replace_release_assets(
         for path in paths:
             remote_digest = _download_sha256(
                 server,
-                repo,
-                release_id,
                 token,
                 swapped_by_name[path.name],
             )
