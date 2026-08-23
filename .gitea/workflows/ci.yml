@@ -75,6 +75,7 @@ jobs:
           scripts/remove_android_v4_idsig_test.sh
           hack/kdbx-interop-download_test.sh
           hack/kdbx-interop-git_test.sh
+          scripts/install_cosign_test.sh
 
       - name: Setup Go
         uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
@@ -471,9 +472,8 @@ jobs:
           )
 
       - name: Install cosign
-        uses: sigstore/cosign-installer@7e8b541eb2e61bf99390e1afd4be13a184e9ebc5 # v3.10.1
-        with:
-          cosign-release: "v2.6.3"
+        shell: bash
+        run: scripts/install_cosign.sh /usr/local/bin/cosign
 
       - name: Sign and verify release checksums
         shell: bash

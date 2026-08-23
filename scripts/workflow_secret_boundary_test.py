@@ -28,7 +28,7 @@ REBUILD_SECRET_STEPS = {
 SECRET_REFERENCE = re.compile(r"\$\{\{\s*secrets\.")
 AUTOMATIC_TOKEN_BINDING = "GITEA_TOKEN: ${{ secrets.RELEASE_GITEA_TOKEN }}"
 LEGACY_RELEASE_TOKEN = "KEEPASSGO_RELEASE_TOKEN"
-COSIGN_RELEASE = 'cosign-release: "v2.6.3"'
+COSIGN_INSTALL_COMMAND = "scripts/install_cosign.sh /usr/local/bin/cosign"
 BUILD_RUNNER_LABEL = "keepassgo-android"
 SIGNING_RUNNER_LABEL = "keepassgo-signing"
 CHECKOUT_NODE24_PIN = "fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09"
@@ -221,8 +221,10 @@ def main() -> None:
         (REBUILD_WORKFLOW, 1, 3),
     ):
         contents = path.read_text(encoding="utf-8")
-        if contents.count(COSIGN_RELEASE) != 1:
-            raise AssertionError(f"{path} does not pin the patched Cosign release")
+        if contents.count(COSIGN_INSTALL_COMMAND) != 1:
+            raise AssertionError(f"{path} does not use the pinned Cosign installer")
+        if "sigstore/cosign-installer@" in contents:
+            raise AssertionError(f"{path} still uses the non-retrying Cosign action")
         setup_go_steps = re.findall(
             r"uses: actions/setup-go@[0-9a-f]{40}.*?(?=\n      - name:|\Z)",
             contents,
@@ -274,6 +276,17 @@ def main() -> None:
             raise AssertionError(
                 f"checkout is not pinned to the Node 24-compatible release in {path}"
             )
+
+    installer = Path("scripts/install_cosign.sh").read_text(encoding="utf-8")
+    required_cosign_pins = {
+        "cosign_version='v2.6.3'",
+        "cosign_linux_amd64_sha256='7c78a7f2efc00088bd788a758db6e0928e79f3e0eb83eb5d3c499ed98da4c4f4'",
+        "cosign_linux_arm64_sha256='b7c23659a50a59fd8eec44b87188e9062157d0c87796cac7b38727e5390c4917'",
+        "--retry-all-errors",
+        "--retry 5",
+    }
+    if any(fragment not in installer for fragment in required_cosign_pins):
+        raise AssertionError("Cosign installer is not pinned with resilient downloads")
 
 
 if __name__ == "__main__":
