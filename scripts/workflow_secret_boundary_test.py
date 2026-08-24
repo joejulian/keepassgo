@@ -250,7 +250,6 @@ def main() -> None:
         required_source_fragments = {
             "set -euo pipefail",
             "scripts/prepare_ci_gio.py",
-            '${GITHUB_ENV}',
         }
         if any(fragment not in source for fragment in required_source_fragments):
             raise AssertionError(f"{job_name} does not prepare the pinned Gio source")

@@ -1,9 +1,7 @@
 #!/usr/bin/env python3
-"""Redirect a pinned Gio module download to its CI checkout."""
+"""Use a verified pinned Gio checkout as CI's local module replacement."""
 
-import argparse
 import json
-import os
 import re
 import subprocess
 import sys
@@ -112,51 +110,31 @@ def pin_dependency(repo_root: Path) -> tuple[Path, str] | None:
     return checkout, source
 
 
-def append_pattern(existing: str, pattern: str) -> str:
-    patterns = [value for value in existing.strip().split(",") if value]
-    if pattern not in patterns:
-        patterns.append(pattern)
-    return ",".join(patterns)
-
-
-def prepare_source(repo_root: Path, github_env: Path) -> None:
+def prepare_source(repo_root: Path) -> None:
     pinned = pin_dependency(repo_root)
     if pinned is None:
         return
-    checkout, source = pinned
+    checkout, _ = pinned
 
-    try:
-        config_count = int(os.environ.get("GIT_CONFIG_COUNT", "0"))
-    except ValueError as error:
-        raise RuntimeError("GIT_CONFIG_COUNT is not an integer") from error
-    if config_count != 0:
-        raise RuntimeError("GIT_CONFIG_COUNT must be unset before preparing Gio")
-
-    no_proxy = append_pattern(
-        run("go", "env", "GONOPROXY", cwd=repo_root).stdout,
-        source,
+    expected_checkout = (repo_root / CHECKOUT_PATH).resolve()
+    if checkout != expected_checkout:
+        raise RuntimeError(
+            f"verified dependency checkout is {checkout}, expected {expected_checkout}"
+        )
+    local_module = f"./{CHECKOUT_PATH.as_posix()}"
+    run(
+        "go",
+        "mod",
+        "edit",
+        f"-replace={MODULE_PATH}={local_module}",
+        cwd=repo_root,
     )
-    no_sumdb = append_pattern(
-        run("go", "env", "GONOSUMDB", cwd=repo_root).stdout,
-        source,
-    )
-    local_url = checkout.as_uri()
-    with github_env.open("a", encoding="utf-8") as output:
-        output.write(f"GONOPROXY={no_proxy}\n")
-        output.write(f"GONOSUMDB={no_sumdb}\n")
-        output.write("GIT_CONFIG_COUNT=1\n")
-        output.write(f"GIT_CONFIG_KEY_0=url.{local_url}.insteadOf\n")
-        output.write(f"GIT_CONFIG_VALUE_0=https://{source}\n")
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--github-env", required=True, type=Path)
-    args = parser.parse_args()
-
     repo_result = run("git", "rev-parse", "--show-toplevel", cwd=Path.cwd())
     repo_root = Path(repo_result.stdout.strip()).resolve()
-    prepare_source(repo_root, args.github_env.resolve())
+    prepare_source(repo_root)
 
 
 if __name__ == "__main__":
