@@ -63,3 +63,24 @@ func TestSyncDetailEditorPreservesSelectionWhenValueIsUnchanged(t *testing.T) {
 		t.Fatal("detail URL editor is writable")
 	}
 }
+
+func TestCopyDetailNotesSelectionWritesOnlySelectedText(t *testing.T) {
+	u := newUIWithModel("phone", vault.Model{})
+	writer := &memoryClipboardWriter{}
+	u.clipboardWriter = writer
+	u.detailNotes.SetText("Only copy this middle phrase from the complete Bellagio planning note.")
+	start := len([]rune("Only copy this "))
+	end := start + len([]rune("middle phrase"))
+	u.detailNotes.SetCaret(start, end)
+
+	if err := u.copyDetailNotesSelectionAction(); err != nil {
+		t.Fatalf("copyDetailNotesSelectionAction() error = %v", err)
+	}
+	if got := writer.content; got != "middle phrase" {
+		t.Errorf(
+			"copyDetailNotesSelectionAction() clipboard content = %q, want %q",
+			got,
+			"middle phrase",
+		)
+	}
+}

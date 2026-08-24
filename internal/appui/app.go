@@ -281,6 +281,7 @@ type ui struct {
 	copyUser                             widget.Clickable
 	copyPass                             widget.Clickable
 	copyURL                              widget.Clickable
+	copyNotesSelection                   widget.Clickable
 	lockVault                            widget.Clickable
 	unlockVault                          widget.Clickable
 	createVault                          widget.Clickable
@@ -2418,6 +2419,14 @@ func (u *ui) detailNotesCard(item entry) layout.Widget {
 		return compactCard(gtx, func(gtx layout.Context) layout.Dimensions {
 			return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 				layout.Rigid(u.detailSelectableLine("Notes", item.Notes, &u.detailNotes, false)),
+				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+					if u.detailNotes.SelectionLen() == 0 {
+						return layout.Dimensions{}
+					}
+					return layout.Inset{Top: unit.Dp(8)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+						return compactTonedButton(gtx, u.theme, &u.copyNotesSelection, "Copy Selection")
+					})
+				}),
 			)
 		})
 	}
