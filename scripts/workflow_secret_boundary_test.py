@@ -34,6 +34,12 @@ SIGNING_RUNNER_LABEL = "keepassgo-signing"
 CHECKOUT_NODE24_PIN = "fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09"
 SETUP_GO_NODE24_PIN = "924ae3a1cded613372ab5595356fb5720e22ba16"
 BUNDLED_NODE_STEP_NAME = "Verify bundled Node 24"
+GIO_CHECKOUTS = {
+    "Checkout patched Gio": (
+        "repository: joejulian/gio-patched",
+        "path: .ci-dependencies/gio-patched",
+    ),
+}
 EXPECTED_BUILD_JOBS = {
     WORKFLOW: {"release-plan", "lint-test", "build"},
     REBUILD_WORKFLOW: {"build-historical"},
@@ -186,6 +192,10 @@ def main() -> None:
     if SECRET_REFERENCE.search(unsigned_apk_block):
         raise AssertionError("unsigned APK build references a repository secret")
 
+    secret_boundary_block = step_block(workflow, "Test CI secret boundaries")
+    if "python3 -m unittest -v scripts/test_prepare_ci_gio.py" not in secret_boundary_block:
+        raise AssertionError("CI does not test the credential-free Gio redirect")
+
     jobs = workflow_jobs(workflow, WORKFLOW)
     release_plan_job = jobs["release-plan"]
     required_release_plan_fragments = {
@@ -208,6 +218,43 @@ def main() -> None:
     if GENERATED_TAG_SKIP_GUARD not in lint_job:
         raise AssertionError("lint-test does not skip CI-generated tag runs")
 
+    for job_name in ("lint-test", "build"):
+        job = jobs[job_name]
+        for step_name, required_fragments in GIO_CHECKOUTS.items():
+            checkout = step_block(job, step_name)
+            required_checkout_fragments = {
+                *required_fragments,
+                f"uses: actions/checkout@{CHECKOUT_NODE24_PIN}",
+                "ref: main",
+                "fetch-depth: 0",
+                "persist-credentials: false",
+            }
+            if any(
+                fragment not in checkout
+                for fragment in required_checkout_fragments
+            ):
+                raise AssertionError(
+                    f"{step_name} is not a pinned, credential-free checkout in {job_name}"
+                )
+
+        fetch = step_block(job, "Fetch patched Gio refs")
+        required_fetch_fragments = {
+            "set -euo pipefail",
+            "git -C .ci-dependencies/gio-patched fetch --no-tags origin",
+            "+refs/heads/*:refs/remotes/origin/*",
+        }
+        if any(fragment not in fetch for fragment in required_fetch_fragments):
+            raise AssertionError(f"{job_name} does not fetch the Gio dependency refs")
+
+        source = step_block(job, "Prepare pinned Gio source")
+        required_source_fragments = {
+            "set -euo pipefail",
+            "scripts/prepare_ci_gio.py",
+            '${GITHUB_ENV}',
+        }
+        if any(fragment not in source for fragment in required_source_fragments):
+            raise AssertionError(f"{job_name} does not prepare the pinned Gio source")
+
     publish_job = jobs["publish-release"]
     publish_header = publish_job.split("    steps:\n", maxsplit=1)[0]
     if not re.search(
@@ -218,7 +265,7 @@ def main() -> None:
         raise AssertionError("publish-release does not depend on the release plan")
 
     for path, expected_setup_go_steps, expected_checkout_steps in (
-        (WORKFLOW, 2, 4),
+        (WORKFLOW, 2, 6),
         (REBUILD_WORKFLOW, 1, 3),
     ):
         contents = path.read_text(encoding="utf-8")
