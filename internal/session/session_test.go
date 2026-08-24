@@ -1947,6 +1947,69 @@ func TestOpenRemoteRewritesDuplicateSerializedUUIDAcrossLiveAndRecycleEntries(t 
 	checkKDBXWithExternalReaders(t, remoteBytes, key.Password)
 }
 
+func TestSynchronizeFromRemoteRewritesDuplicateSerializedUUIDAtSource(t *testing.T) {
+	t.Parallel()
+
+	key := vault.MasterKey{Password: "eleven-person-crew"}
+	remoteBytes := duplicateSerializedEntryUUIDAcrossCollectionsVaultBytes(t, key.Password)
+	etag := `"v1"`
+	putCount := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case http.MethodGet:
+			w.Header().Set("ETag", etag)
+			_, _ = w.Write(remoteBytes)
+		case http.MethodPut:
+			if got := r.Header.Get("If-Match"); got != etag {
+				t.Errorf("PUT If-Match = %q, want %q", got, etag)
+				w.WriteHeader(http.StatusPreconditionFailed)
+				return
+			}
+			payload, err := io.ReadAll(r.Body)
+			if err != nil {
+				t.Errorf("ReadAll(PUT body) error = %v", err)
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			remoteBytes = payload
+			putCount++
+			etag = fmt.Sprintf(`"v%d"`, putCount+1)
+			w.Header().Set("ETag", etag)
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			w.WriteHeader(http.StatusMethodNotAllowed)
+		}
+	}))
+	defer server.Close()
+
+	var sess Manager
+	if err := sess.Create(vault.Model{}, key); err != nil {
+		t.Fatalf("Create(local cache) error = %v", err)
+	}
+	if err := sess.SaveAs(filepath.Join(t.TempDir(), "local-cache.kdbx")); err != nil {
+		t.Fatalf("SaveAs(local cache) error = %v", err)
+	}
+
+	client := webdav.Client{BaseURL: server.URL}
+	if err := sess.SynchronizeFromRemote(client, "vault.kdbx"); err != nil {
+		t.Fatalf("SynchronizeFromRemote(cross-collection duplicate UUID vault) error = %v", err)
+	}
+	if putCount != 1 {
+		t.Fatalf("PUT count after SynchronizeFromRemote(cross-collection duplicate UUID vault) = %d, want 1 compatibility rewrite", putCount)
+	}
+
+	db := decodeSessionKDBX(t, remoteBytes, key.Password)
+	root := db.Content.Root.Groups[0]
+	recycle := sessionChildGroupByName(t, root, "Discarded Plans")
+	if len(root.Entries) != 1 || len(recycle.Entries) != 1 {
+		t.Fatalf("rewritten live/recycle entry counts = %d/%d, want 1/1", len(root.Entries), len(recycle.Entries))
+	}
+	if root.Entries[0].UUID.Compare(recycle.Entries[0].UUID) {
+		t.Fatal("rewritten live and recycle entries still share a KDBX UUID")
+	}
+	checkKDBXWithExternalReaders(t, remoteBytes, key.Password)
+}
+
 func TestSynchronizeFromRemoteAppliesChangedEntryToLocalCache(t *testing.T) {
 	t.Parallel()
 

@@ -290,9 +290,20 @@ func (m *Manager) SynchronizeToLocal(path string) error {
 
 func (m *Manager) SynchronizeFromRemote(client webdav.Client, path string) error {
 	slog.Info("vault synchronization started", "operation", "pull", "source", "webdav")
-	other, _, _, err := loadRemoteSource(client, path, m.key)
+	other, config, version, err := loadRemoteSource(client, path, m.key)
 	if err != nil {
 		return err
+	}
+	if needsCompatibilityRepair(config) {
+		logVaultModel("vault compatibility repair started", "pull", "webdav", other)
+		migrated, err := encodeModelWithConfig(other, m.key, config)
+		if err != nil {
+			return fmt.Errorf("encode remote %s compatibility repair: %w", path, err)
+		}
+		if _, err := client.Save(path, bytes.NewReader(migrated), version); err != nil {
+			return fmt.Errorf("save remote %s compatibility repair: %w", path, err)
+		}
+		logVaultModel("vault compatibility repair saved", "pull", "webdav", other)
 	}
 	other = normalizeUnderRoot(other, m.vaultRoot)
 	current, err := m.currentModelForPersistence()
@@ -429,10 +440,7 @@ func PrepareLocalOpen(path string, key vault.MasterKey) (PreparedLocalOpen, erro
 	}
 	logVaultModel("vault opened", "open", "local", model)
 	warning := normalizationWarning(config)
-	if config.LegacyMultiRootTree ||
-		config.InvalidRecycleRootTree ||
-		config.EntryIDRepairs > 0 ||
-		config.DuplicateEntryUUIDs > 0 {
+	if needsCompatibilityRepair(config) {
 		logVaultModel("vault compatibility repair started", "open", "local", model)
 		migrated, err := encodeModelWithConfig(model, key, config)
 		if err == nil {
@@ -472,10 +480,7 @@ func PrepareRemoteOpen(client webdav.Client, path string, key vault.MasterKey) (
 	}
 	logVaultModel("vault opened", "open", "webdav", model)
 	warning := normalizationWarning(config)
-	if config.LegacyMultiRootTree ||
-		config.InvalidRecycleRootTree ||
-		config.EntryIDRepairs > 0 ||
-		config.DuplicateEntryUUIDs > 0 {
+	if needsCompatibilityRepair(config) {
 		logVaultModel("vault compatibility repair started", "open", "webdav", model)
 		migrated, err := encodeModelWithConfig(model, key, config)
 		if err == nil {
@@ -1161,6 +1166,14 @@ func normalizationWarning(config *vault.KDBXConfig) string {
 		return "Automatically migrated a legacy KeePassGO multi-root vault to a KeePass-compatible tree."
 	}
 	return ""
+}
+
+func needsCompatibilityRepair(config *vault.KDBXConfig) bool {
+	return config != nil &&
+		(config.LegacyMultiRootTree ||
+			config.InvalidRecycleRootTree ||
+			config.EntryIDRepairs > 0 ||
+			config.DuplicateEntryUUIDs > 0)
 }
 
 func migrationDeferredWarning(err error) string {
