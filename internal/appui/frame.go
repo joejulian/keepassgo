@@ -1316,6 +1316,9 @@ func (u *ui) handleAttachmentAndCopyClicks(gtx layout.Context) {
 	for u.copyURL.Clicked(gtx) {
 		u.runAction("copy URL", func() error { return u.copySelectedFieldAction(clipboard.TargetURL) })
 	}
+	for u.copyNotesSelection.Clicked(gtx) {
+		u.runAction("copy notes selection", u.copyDetailNotesSelectionAction)
+	}
 	for u.generatePassword.Clicked(gtx) {
 		u.runAction("generate password", u.generatePasswordAction)
 	}

@@ -485,6 +485,23 @@ func (u *ui) copySelectedCustomFieldAction(key string) error {
 	return service.CopyCustomField(model, u.state.SelectedEntryID, key)
 }
 
+func (u *ui) copyDetailNotesSelectionAction() error {
+	text := u.detailNotes.SelectedText()
+	if text == "" {
+		return clipboard.ErrUnsupportedTarget
+	}
+	if u.clipboardWriter != nil {
+		if err := u.clipboardWriter.WriteText(text); err != nil {
+			return clipboard.ErrWriteFailed
+		}
+		return nil
+	}
+	if err := clipboard.WriteText(text); err != nil {
+		return clipboard.ErrWriteFailed
+	}
+	return nil
+}
+
 func (u *ui) generatePasswordAction() error {
 	profile, err := passwords.LookupDefaultProfile(u.passwordProfile.Text())
 	if err != nil {
