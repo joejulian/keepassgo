@@ -85,6 +85,28 @@ jobs:
           go-version: ${{ env.GO_VERSION }}
           cache: false
 
+      - name: Checkout patched Gio
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          repository: joejulian/gio-patched
+          ref: main
+          path: .ci-dependencies/gio-patched
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Fetch patched Gio refs
+        shell: bash
+        run: |
+          set -euo pipefail
+          git -C .ci-dependencies/gio-patched fetch --no-tags origin \
+            '+refs/heads/*:refs/remotes/origin/*'
+
+      - name: Prepare pinned Gio source
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 scripts/prepare_ci_gio.py --github-env "${GITHUB_ENV}"
+
       - name: Setup Java
         uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
         with:
@@ -105,7 +127,9 @@ jobs:
 
       - name: Test CI secret boundaries
         shell: bash
-        run: python3 scripts/workflow_secret_boundary_test.py
+        run: |
+          python3 scripts/workflow_secret_boundary_test.py
+          python3 -m unittest -v scripts/test_prepare_ci_gio.py
 
       - name: Verify bundled Node 24
         shell: bash
@@ -199,6 +223,28 @@ jobs:
         with:
           go-version: ${{ env.GO_VERSION }}
           cache: false
+
+      - name: Checkout patched Gio
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          repository: joejulian/gio-patched
+          ref: main
+          path: .ci-dependencies/gio-patched
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Fetch patched Gio refs
+        shell: bash
+        run: |
+          set -euo pipefail
+          git -C .ci-dependencies/gio-patched fetch --no-tags origin \
+            '+refs/heads/*:refs/remotes/origin/*'
+
+      - name: Prepare pinned Gio source
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 scripts/prepare_ci_gio.py --github-env "${GITHUB_ENV}"
 
       - name: Setup Java
         uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
