@@ -19,6 +19,31 @@ Expected behavior:
 - The chooser path should still collapse to a single direct result when there
   is one exact app-target match.
 
+## Field Detection And Keyboard Suggestions
+
+User story:
+
+- Login forms should remain discoverable when an app or embedded web view uses
+  HTML attributes, Android autofill hints, or nonstandard view IDs instead of a
+  conventional password widget.
+- On Android 11 and newer, matching KeePassGO credentials should appear in the
+  keyboard's inline suggestion strip when the active keyboard supports the
+  Android inline-autofill V1 presentation.
+
+Expected behavior:
+
+- Username and password classification considers Android input variations,
+  autofill hints, view hints and IDs, content descriptions, HTML tags, and HTML
+  attributes such as `autocomplete`, `name`, `id`, `type`, `aria-label`, and
+  `placeholder`.
+- Numeric password fields are recognized, while one-time-code and verification
+  fields are excluded so a stored password is not offered to a second-factor
+  prompt.
+- Inline suggestions show only the entry title and username. Password values
+  remain fill payloads and are never rendered in the keyboard suggestion.
+- Unsupported Android versions and keyboards continue to receive the existing
+  menu presentation.
+
 ## Accessibility Fallback
 
 User story:

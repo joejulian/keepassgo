@@ -117,7 +117,7 @@ jobs:
         shell: bash
         run: make android-signing-lineage-test
 
-      - name: Test Android mobile session timeout
+      - name: Test Android Java behavior
         shell: bash
         run: make android-java-test
 
