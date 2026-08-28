@@ -46,6 +46,18 @@ final class ProcessTextFillRequest {
         return field == Field.PASSWORD ? "password" : "username";
     }
 
+    static String callerDescription(String rawLabel, String rawPackage) {
+        String packageName = trim(rawPackage);
+        String label = trim(rawLabel).replaceAll("\\s+", " ");
+        if (label.length() > 80) {
+            label = label.substring(0, 80).trim();
+        }
+        if (label.isEmpty() || label.equals(packageName)) {
+            return packageName;
+        }
+        return label + " (" + packageName + ")";
+    }
+
     private static String trim(String value) {
         return value == null ? "" : value.trim();
     }

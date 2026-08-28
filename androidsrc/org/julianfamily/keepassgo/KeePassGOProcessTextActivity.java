@@ -3,6 +3,7 @@ package org.julianfamily.keepassgo;
 import android.app.Activity;
 import android.content.ComponentName;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.os.Build;
 import android.os.Bundle;
 import android.view.WindowManager;
@@ -49,6 +50,10 @@ abstract class KeePassGOProcessTextActivity extends Activity {
         );
         picker.putExtra(KeePassGOAutofillPickerActivity.EXTRA_PACKAGE_NAME, callingPackage);
         picker.putExtra(
+                KeePassGOAutofillPickerActivity.EXTRA_CALLER_LABEL,
+                callingApplicationLabel(callingPackage)
+        );
+        picker.putExtra(
                 KeePassGOAutofillPickerActivity.EXTRA_PROCESS_TEXT_FIELD,
                 field.name()
         );
@@ -83,6 +88,18 @@ abstract class KeePassGOProcessTextActivity extends Activity {
         }
         ComponentName activity = getCallingActivity();
         return activity == null ? "" : activity.getPackageName();
+    }
+
+    @SuppressWarnings("deprecation")
+    private String callingApplicationLabel(String packageName) {
+        try {
+            CharSequence label = getPackageManager().getApplicationLabel(
+                    getPackageManager().getApplicationInfo(packageName, 0)
+            );
+            return label == null ? "" : label.toString();
+        } catch (PackageManager.NameNotFoundException ignored) {
+            return "";
+        }
     }
 
     private void protectCredentialWindow() {

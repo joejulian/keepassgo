@@ -8,6 +8,7 @@ public final class ProcessTextFillRequestBehaviorTest {
         onlyWritableProcessTextCallsFromAnotherPackageAreAccepted();
         requestIsBoundToTheCallingPackage();
         exactlyOneRequestedFieldIsReturned();
+        callerDescriptionIsReadableAndUnambiguous();
     }
 
     private static void onlyWritableProcessTextCallsFromAnotherPackageAreAccepted() {
@@ -67,6 +68,24 @@ public final class ProcessTextFillRequestBehaviorTest {
         require(
                 ProcessTextFillRequest.valueFor(ProcessTextFillRequest.Field.PASSWORD, "alice", null).isEmpty(),
                 "a missing password must not fall back to the username"
+        );
+    }
+
+    private static void callerDescriptionIsReadableAndUnambiguous() {
+        require(
+                "Example Login (example.invalid.login)".equals(
+                        ProcessTextFillRequest.callerDescription(
+                                "  Example\nLogin  ",
+                                "example.invalid.login"
+                        )
+                ),
+                "the chooser must show both a readable app label and its package identity"
+        );
+        require(
+                "example.invalid.login".equals(
+                        ProcessTextFillRequest.callerDescription("", "example.invalid.login")
+                ),
+                "the package must remain usable when no app label is available"
         );
     }
 

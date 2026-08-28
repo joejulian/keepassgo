@@ -36,6 +36,7 @@ public final class KeePassGOAutofillPickerActivity extends Activity {
     static final String EXTRA_USERNAME_ID = "org.julianfamily.keepassgo.extra.USERNAME_ID";
     static final String EXTRA_PASSWORD_ID = "org.julianfamily.keepassgo.extra.PASSWORD_ID";
     static final String EXTRA_ACCESSIBILITY_REQUEST_TOKEN = "org.julianfamily.keepassgo.extra.ACCESSIBILITY_REQUEST_TOKEN";
+    static final String EXTRA_CALLER_LABEL = "org.julianfamily.keepassgo.extra.CALLER_LABEL";
     static final String EXTRA_PROCESS_TEXT_FIELD = "org.julianfamily.keepassgo.extra.PROCESS_TEXT_FIELD";
     static final String EXTRA_PROCESS_TEXT_RESULT = "org.julianfamily.keepassgo.extra.PROCESS_TEXT_RESULT";
 
@@ -46,6 +47,7 @@ public final class KeePassGOAutofillPickerActivity extends Activity {
     private TextView emptyState;
     private String matchTarget = "";
     private String packageName = "";
+    private String callerLabel = "";
     private AutofillId usernameID;
     private AutofillId passwordID;
     private String accessibilityRequestToken = "";
@@ -79,6 +81,7 @@ public final class KeePassGOAutofillPickerActivity extends Activity {
         Intent intent = getIntent();
         matchTarget = intent.getStringExtra(EXTRA_TARGET);
         packageName = intent.getStringExtra(EXTRA_PACKAGE_NAME);
+        callerLabel = intent.getStringExtra(EXTRA_CALLER_LABEL);
         usernameID = autofillIDExtra(intent, EXTRA_USERNAME_ID);
         passwordID = autofillIDExtra(intent, EXTRA_PASSWORD_ID);
         accessibilityRequestToken = intent.getStringExtra(EXTRA_ACCESSIBILITY_REQUEST_TOKEN);
@@ -112,7 +115,7 @@ public final class KeePassGOAutofillPickerActivity extends Activity {
                     "Choose a KeePassGO "
                             + ProcessTextFillRequest.fieldLabel(processTextField)
                             + " for "
-                            + packageName
+                            + ProcessTextFillRequest.callerDescription(callerLabel, packageName)
             );
         } else {
             title.setText(packageName == null || packageName.trim().isEmpty() ? "Search KeePassGO" : "Search KeePassGO for " + packageName);
