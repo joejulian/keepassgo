@@ -13,12 +13,6 @@
 			android:exported="false"
 			android:noHistory="true"
 			android:theme="@android:style/Theme.Translucent.NoTitleBar" />
-		<activity
-			android:name="org.julianfamily.keepassgo.KeePassGOLockNowActivity"
-			android:excludeFromRecents="true"
-			android:exported="false"
-			android:noHistory="true"
-			android:theme="@android:style/Theme.Translucent.NoTitleBar" />
 		<service
 			android:name="org.julianfamily.keepassgo.KeePassGOAutofillService"
 			android:exported="true"

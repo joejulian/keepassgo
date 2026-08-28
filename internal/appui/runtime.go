@@ -68,6 +68,8 @@ func run(w *app.Window, mode string, paths statePaths, grpcAddr string) error {
 	ui := newUIWithSession(mode, manager, paths)
 	ui.fileExplorer = explorer.NewExplorer(w)
 	ui.invalidate = w.Invalidate
+	platform.SetMobileSessionInvalidator(w.Invalidate)
+	defer platform.SetMobileSessionInvalidator(nil)
 	ui.clipboardWriter = platform.NewClipboardWriter(runtime.GOOS, w.Invalidate)
 	host, err := api.StartHost(grpcAddr, manager, passwords.DefaultProfiles(), ui.clipboardWriter, func() bool { return ui.state.Dirty })
 	if err != nil {

@@ -74,6 +74,7 @@ public final class MobileSessionBridge {
     static void markLockRequested(Context context) {
         LOCK_REQUESTED.set(true);
         AutofillCacheStore.clear(context);
+        nativeRequestFrame();
     }
 
     public static void setLocked(Context context, boolean locked) {
@@ -243,4 +244,6 @@ public final class MobileSessionBridge {
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_NO_ANIMATION);
         context.startActivity(intent);
     }
+
+    private static native void nativeRequestFrame();
 }

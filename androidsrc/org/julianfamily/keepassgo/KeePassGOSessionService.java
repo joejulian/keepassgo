@@ -132,8 +132,9 @@ public final class KeePassGOSessionService extends Service {
             builder.setContentIntent(contentIntent);
         }
         if (!locked) {
-            Intent lockIntent = new Intent(this, KeePassGOLockNowActivity.class);
-            PendingIntent lockAction = PendingIntent.getActivity(
+            Intent lockIntent = new Intent(this, KeePassGOSessionService.class);
+            lockIntent.setAction(ACTION_LOCK);
+            PendingIntent lockAction = PendingIntent.getService(
                     this,
                     1,
                     lockIntent,
