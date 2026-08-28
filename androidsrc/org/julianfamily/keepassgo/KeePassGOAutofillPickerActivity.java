@@ -12,6 +12,7 @@ import android.view.Gravity;
 import android.view.View;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
+import android.view.WindowManager;
 import android.view.autofill.AutofillId;
 import android.view.autofill.AutofillManager;
 import android.view.autofill.AutofillValue;
@@ -21,6 +22,7 @@ import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ListView;
 import android.widget.TextView;
+import android.widget.Toast;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -34,19 +36,29 @@ public final class KeePassGOAutofillPickerActivity extends Activity {
     static final String EXTRA_USERNAME_ID = "org.julianfamily.keepassgo.extra.USERNAME_ID";
     static final String EXTRA_PASSWORD_ID = "org.julianfamily.keepassgo.extra.PASSWORD_ID";
     static final String EXTRA_ACCESSIBILITY_REQUEST_TOKEN = "org.julianfamily.keepassgo.extra.ACCESSIBILITY_REQUEST_TOKEN";
+    static final String EXTRA_PROCESS_TEXT_FIELD = "org.julianfamily.keepassgo.extra.PROCESS_TEXT_FIELD";
+    static final String EXTRA_PROCESS_TEXT_RESULT = "org.julianfamily.keepassgo.extra.PROCESS_TEXT_RESULT";
 
     private final List<AutofillCacheStore.Entry> allEntries = new ArrayList<>();
     private final List<AutofillCacheStore.Entry> visibleEntries = new ArrayList<>();
     private ArrayAdapter<String> adapter;
+    private ListView entryList;
+    private TextView emptyState;
     private String matchTarget = "";
     private String packageName = "";
     private AutofillId usernameID;
     private AutofillId passwordID;
     private String accessibilityRequestToken = "";
+    private ProcessTextFillRequest.Field processTextField;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            getWindow().setHideOverlayWindows(true);
+        }
 
         ActionBar actionBar = getActionBar();
         if (actionBar != null) {
@@ -67,9 +79,10 @@ public final class KeePassGOAutofillPickerActivity extends Activity {
         Intent intent = getIntent();
         matchTarget = intent.getStringExtra(EXTRA_TARGET);
         packageName = intent.getStringExtra(EXTRA_PACKAGE_NAME);
-        usernameID = intent.getParcelableExtra(EXTRA_USERNAME_ID, AutofillId.class);
-        passwordID = intent.getParcelableExtra(EXTRA_PASSWORD_ID, AutofillId.class);
+        usernameID = autofillIDExtra(intent, EXTRA_USERNAME_ID);
+        passwordID = autofillIDExtra(intent, EXTRA_PASSWORD_ID);
         accessibilityRequestToken = intent.getStringExtra(EXTRA_ACCESSIBILITY_REQUEST_TOKEN);
+        processTextField = processTextField(intent.getStringExtra(EXTRA_PROCESS_TEXT_FIELD));
 
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
@@ -94,7 +107,16 @@ public final class KeePassGOAutofillPickerActivity extends Activity {
         title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 20);
         title.setGravity(Gravity.START);
         title.setPadding(0, 0, 0, dp(8));
-        title.setText(packageName == null || packageName.trim().isEmpty() ? "Search KeePassGO" : "Search KeePassGO for " + packageName);
+        if (processTextField != null) {
+            title.setText(
+                    "Choose a KeePassGO "
+                            + ProcessTextFillRequest.fieldLabel(processTextField)
+                            + " for "
+                            + packageName
+            );
+        } else {
+            title.setText(packageName == null || packageName.trim().isEmpty() ? "Search KeePassGO" : "Search KeePassGO for " + packageName);
+        }
         root.addView(title, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
@@ -108,31 +130,37 @@ public final class KeePassGOAutofillPickerActivity extends Activity {
         ));
 
         allEntries.clear();
-        allEntries.addAll(AutofillCacheStore.chooserCandidates(this, matchTarget));
+        for (AutofillCacheStore.Entry entry : AutofillCacheStore.chooserCandidates(this, matchTarget)) {
+            if (processTextField == null || !ProcessTextFillRequest.valueFor(
+                    processTextField,
+                    entry.username,
+                    entry.password
+            ).isEmpty()) {
+                allEntries.add(entry);
+            }
+        }
         visibleEntries.clear();
         visibleEntries.addAll(allEntries);
 
         adapter = new ArrayAdapter<>(this, android.R.layout.simple_list_item_1, labelsFor(visibleEntries));
-        ListView list = new ListView(this);
-        list.setAdapter(adapter);
-        list.setOnItemClickListener(this::onEntrySelected);
+        entryList = new ListView(this);
+        entryList.setAdapter(adapter);
+        entryList.setOnItemClickListener(this::onEntrySelected);
 
-        TextView empty = new TextView(this);
-        empty.setPadding(0, dp(16), 0, 0);
-        empty.setText("No KeePassGO entries are available for autofill.");
-        empty.setVisibility(allEntries.isEmpty() ? View.VISIBLE : View.GONE);
-        list.setVisibility(allEntries.isEmpty() ? View.GONE : View.VISIBLE);
-        root.addView(empty, new LinearLayout.LayoutParams(
+        emptyState = new TextView(this);
+        emptyState.setPadding(0, dp(16), 0, 0);
+        root.addView(emptyState, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
         ));
+        updateEmptyState("");
         LinearLayout.LayoutParams listParams = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 0
         );
         listParams.weight = 1f;
         listParams.topMargin = dp(12);
-        root.addView(list, listParams);
+        root.addView(entryList, listParams);
 
         search.addTextChangedListener(new TextWatcher() {
             @Override
@@ -167,6 +195,28 @@ public final class KeePassGOAutofillPickerActivity extends Activity {
         adapter.clear();
         adapter.addAll(labelsFor(visibleEntries));
         adapter.notifyDataSetChanged();
+        updateEmptyState(query);
+    }
+
+    private void updateEmptyState(String query) {
+        if (!visibleEntries.isEmpty()) {
+            emptyState.setVisibility(View.GONE);
+            entryList.setVisibility(View.VISIBLE);
+            return;
+        }
+        if (query != null && !query.isEmpty()) {
+            emptyState.setText("No KeePassGO entries match that search.");
+        } else if (processTextField != null) {
+            emptyState.setText(
+                    "No KeePassGO entries with a "
+                            + ProcessTextFillRequest.fieldLabel(processTextField)
+                            + " are available. Unlock KeePassGO or add a fillable entry, then try again."
+            );
+        } else {
+            emptyState.setText("No KeePassGO entries are available for autofill.");
+        }
+        emptyState.setVisibility(View.VISIBLE);
+        entryList.setVisibility(View.GONE);
     }
 
     private void onEntrySelected(AdapterView<?> parent, View view, int position, long id) {
@@ -175,13 +225,45 @@ public final class KeePassGOAutofillPickerActivity extends Activity {
             finish();
             return;
         }
-        AutofillCacheStore.Entry entry = visibleEntries.get(position);
+        AutofillCacheStore.Entry selectedEntry = visibleEntries.get(position);
         if (accessibilityRequestToken != null && !accessibilityRequestToken.isEmpty()) {
             boolean accepted = KeePassGOAccessibilityService.submitPickerSelection(
                     accessibilityRequestToken,
-                    entry.id
+                    selectedEntry.id
             );
             setResult(accepted ? Activity.RESULT_OK : Activity.RESULT_CANCELED);
+            finish();
+            return;
+        }
+
+        AutofillCacheStore.Entry entry = AutofillCacheStore.findByID(this, selectedEntry.id);
+        if (entry == null) {
+            Toast.makeText(
+                    this,
+                    "That KeePassGO entry is no longer available. Unlock KeePassGO and try again.",
+                    Toast.LENGTH_LONG
+            ).show();
+            setResult(Activity.RESULT_CANCELED);
+            finish();
+            return;
+        }
+        if (processTextField != null) {
+            String selectedText = ProcessTextFillRequest.valueFor(
+                    processTextField,
+                    entry.username,
+                    entry.password
+            );
+            if (selectedText.isEmpty()) {
+                Toast.makeText(
+                        this,
+                        "That entry has no " + ProcessTextFillRequest.fieldLabel(processTextField) + " to fill.",
+                        Toast.LENGTH_LONG
+                ).show();
+                return;
+            }
+            Intent result = new Intent();
+            result.putExtra(EXTRA_PROCESS_TEXT_RESULT, selectedText);
+            setResult(Activity.RESULT_OK, result);
             finish();
             return;
         }
@@ -229,5 +311,24 @@ public final class KeePassGOAutofillPickerActivity extends Activity {
 
     private int dp(int value) {
         return Math.round(value * getResources().getDisplayMetrics().density);
+    }
+
+    private static ProcessTextFillRequest.Field processTextField(String rawField) {
+        if (rawField == null || rawField.isEmpty()) {
+            return null;
+        }
+        try {
+            return ProcessTextFillRequest.Field.valueOf(rawField);
+        } catch (IllegalArgumentException ignored) {
+            return null;
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    private static AutofillId autofillIDExtra(Intent intent, String name) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            return intent.getParcelableExtra(name, AutofillId.class);
+        }
+        return intent.getParcelableExtra(name);
     }
 }

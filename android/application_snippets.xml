@@ -44,8 +44,33 @@
 		</service>
 		<activity
 			android:name="org.julianfamily.keepassgo.KeePassGOAutofillPickerActivity"
+			android:excludeFromRecents="true"
 			android:exported="false"
 			android:label="Search KeePassGO" />
+		<activity
+			android:name="org.julianfamily.keepassgo.KeePassGOFillUsernameActivity"
+			android:excludeFromRecents="true"
+			android:exported="true"
+			android:label="KeePassGO Username"
+			android:theme="@android:style/Theme.Translucent.NoTitleBar">
+			<intent-filter>
+				<action android:name="android.intent.action.PROCESS_TEXT" />
+				<category android:name="android.intent.category.DEFAULT" />
+				<data android:mimeType="text/plain" />
+			</intent-filter>
+		</activity>
+		<activity
+			android:name="org.julianfamily.keepassgo.KeePassGOFillPasswordActivity"
+			android:excludeFromRecents="true"
+			android:exported="true"
+			android:label="KeePassGO Password"
+			android:theme="@android:style/Theme.Translucent.NoTitleBar">
+			<intent-filter>
+				<action android:name="android.intent.action.PROCESS_TEXT" />
+				<category android:name="android.intent.category.DEFAULT" />
+				<data android:mimeType="text/plain" />
+			</intent-filter>
+		</activity>
 		<provider
 			android:name="org.julianfamily.keepassgo.SharedVaultProvider"
 			android:authorities="org.julianfamily.keepassgo.share"
