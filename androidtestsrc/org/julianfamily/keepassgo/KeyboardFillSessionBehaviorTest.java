@@ -8,6 +8,7 @@ public final class KeyboardFillSessionBehaviorTest {
         unavailableEntriesClearSelection();
         fillRequiresTheLiveSelectedEntryAndValue();
         fieldsReturnOnlyTheRequestedValue();
+        reportedPackagesMustBelongToTheInputClientUID();
     }
 
     private static void selectionRequiresAnExternalTarget() {
@@ -74,6 +75,21 @@ public final class KeyboardFillSessionBehaviorTest {
         assertEquals("", KeyboardFillSession.valueFor(KeyboardFillSession.Field.PASSWORD, "Danny", null), "missing password");
         assertEquals("Username", KeyboardFillSession.fieldLabel(KeyboardFillSession.Field.USERNAME), "username label");
         assertEquals("Password", KeyboardFillSession.fieldLabel(KeyboardFillSession.Field.PASSWORD), "password label");
+    }
+
+    private static void reportedPackagesMustBelongToTheInputClientUID() {
+        String[] sharedUIDPackages = {"invalid.example.casino", "invalid.example.getaway"};
+        assertEquals(
+                "invalid.example.casino",
+                KeyboardFillSession.verifiedPackage(" invalid.example.casino ", sharedUIDPackages),
+                "verified editor package"
+        );
+        assertEquals(
+                "",
+                KeyboardFillSession.verifiedPackage("invalid.example.vault", sharedUIDPackages),
+                "spoofed editor package"
+        );
+        assertEquals("", KeyboardFillSession.verifiedPackage("invalid.example.casino", null), "missing UID packages");
     }
 
     private static void assertTrue(boolean condition, String label) {

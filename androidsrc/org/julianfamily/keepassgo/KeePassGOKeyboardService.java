@@ -337,15 +337,7 @@ public final class KeePassGOKeyboardService extends InputMethodService {
             return "";
         }
         String[] packages = getPackageManager().getPackagesForUid(binding.getUid());
-        if (packages == null) {
-            return "";
-        }
-        for (String candidate : packages) {
-            if (packageName.equals(candidate)) {
-                return packageName;
-            }
-        }
-        return "";
+        return KeyboardFillSession.verifiedPackage(packageName, packages);
     }
 
     private static String entryLabel(AutofillCacheStore.Entry entry) {

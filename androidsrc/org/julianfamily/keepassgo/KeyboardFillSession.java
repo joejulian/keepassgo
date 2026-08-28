@@ -65,6 +65,19 @@ final class KeyboardFillSession {
         return "androidapp://" + packageName;
     }
 
+    static String verifiedPackage(String rawReportedPackage, String[] packagesForUID) {
+        String reportedPackage = normalize(rawReportedPackage);
+        if (reportedPackage.isEmpty() || packagesForUID == null) {
+            return "";
+        }
+        for (String packageName : packagesForUID) {
+            if (reportedPackage.equals(packageName)) {
+                return reportedPackage;
+            }
+        }
+        return "";
+    }
+
     static String valueFor(Field field, String username, String password) {
         if (field == Field.USERNAME) {
             return normalize(username).isEmpty() ? "" : username;
