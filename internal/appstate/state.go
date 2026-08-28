@@ -3,6 +3,7 @@ package appstate
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -842,6 +843,102 @@ func (s *State) UpsertEntry(entry vault.Entry) error {
 	session.Replace(model)
 	s.SelectedEntryID = entry.ID
 	return s.markDirtyAndAutoSave()
+}
+
+// AssociateAndroidApp adds an Android Autofill target to an existing entry.
+// It returns the custom-field name and whether the entry was changed.
+func (s *State) AssociateAndroidApp(entryID, rawTarget string) (string, bool, error) {
+	target, err := NormalizeAndroidAppTarget(rawTarget)
+	if err != nil {
+		return "", false, err
+	}
+	if strings.TrimSpace(entryID) == "" {
+		return "", false, fmt.Errorf("entry ID is required")
+	}
+
+	session, ok := s.Session.(MutableSession)
+	if !ok {
+		return "", false, fmt.Errorf("session is not mutable")
+	}
+	model, err := session.Current()
+	if err != nil {
+		return "", false, err
+	}
+	entry, err := model.EntryByID(entryID)
+	if err != nil {
+		return "", false, fmt.Errorf("find entry for Android app association: %w", err)
+	}
+	if strings.TrimSpace(entry.URL) == target {
+		return "URL", false, nil
+	}
+
+	usedFields := make(map[string]bool, len(entry.Fields))
+	for key, value := range entry.Fields {
+		normalizedKey := strings.ToUpper(strings.TrimSpace(key))
+		usedFields[normalizedKey] = true
+		if (strings.HasPrefix(normalizedKey, "ANDROIDAPP") || strings.HasPrefix(normalizedKey, "KP2A_URL")) &&
+			strings.TrimSpace(value) == target {
+			return key, false, nil
+		}
+	}
+
+	field := ""
+	for suffix := 1; ; suffix++ {
+		candidate := fmt.Sprintf("ANDROIDAPP%d", suffix)
+		if !usedFields[candidate] {
+			field = candidate
+			break
+		}
+	}
+
+	original := model.Clone()
+	wasDirty := s.Dirty
+	entry.Fields = maps.Clone(entry.Fields)
+	if entry.Fields == nil {
+		entry.Fields = make(map[string]string)
+	}
+	entry.Fields[field] = target
+	model.UpsertEntry(entry)
+	session.Replace(model)
+	if err := s.markDirtyAndAutoSave(); err != nil {
+		session.Replace(original)
+		s.Dirty = wasDirty
+		return "", false, fmt.Errorf("save Android app association: %w", err)
+	}
+	return field, true, nil
+}
+
+// NormalizeAndroidAppTarget validates and normalizes an androidapp URL.
+func NormalizeAndroidAppTarget(rawTarget string) (string, error) {
+	target := strings.TrimSpace(rawTarget)
+	packageName, ok := strings.CutPrefix(target, "androidapp://")
+	if !ok || !validAndroidPackageName(packageName) {
+		return "", fmt.Errorf("invalid Android app target %q", target)
+	}
+	return target, nil
+}
+
+func validAndroidPackageName(packageName string) bool {
+	parts := strings.Split(packageName, ".")
+	if len(parts) < 2 {
+		return false
+	}
+	for _, part := range parts {
+		if part == "" || !isASCIILetter(part[0]) {
+			return false
+		}
+		for i := 1; i < len(part); i++ {
+			character := part[i]
+			if !isASCIILetter(character) && (character < '0' || character > '9') && character != '_' {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func isASCIILetter(character byte) bool {
+	return character >= 'a' && character <= 'z' || character >= 'A' && character <= 'Z'
 }
 
 func (s *State) UpsertTemplate(entry vault.Entry) error {

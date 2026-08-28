@@ -14,6 +14,7 @@ import (
 	"gioui.org/layout"
 	"gioui.org/op"
 	"gioui.org/op/clip"
+	"git.julianfamily.org/keepassgo/internal/appstate"
 	"git.julianfamily.org/keepassgo/internal/session"
 )
 
@@ -31,6 +32,8 @@ type mobileSessionPlatform interface {
 	Start(string) error
 	NoteActivity() error
 	ConsumeLockRequest() (bool, error)
+	ConsumeAutofillAssociation() (string, error)
+	CompleteAutofillAssociation(string) error
 	SetLocked(bool) error
 	Stop() error
 	BiometricAvailable() (bool, error)
@@ -115,6 +118,7 @@ func (u *ui) processMobileSession(gtx layout.Context) {
 		u.processBiometricResult(gtx)
 		return
 	}
+	u.processPendingAutofillAssociation()
 
 	lockRequested, err := u.mobileSession.bridge.ConsumeLockRequest()
 	if err != nil {
@@ -131,6 +135,53 @@ func (u *ui) processMobileSession(gtx layout.Context) {
 		return
 	}
 	gtx.Execute(op.InvalidateCmd{At: deadline})
+}
+
+func (u *ui) processPendingAutofillAssociation() {
+	rawRequest, err := u.mobileSession.bridge.ConsumeAutofillAssociation()
+	if err != nil {
+		u.state.ErrorMessage = "Android app association status could not be read."
+		return
+	}
+	if rawRequest == "" {
+		return
+	}
+	entryID, target, err := parseAndroidAppAssociation(rawRequest)
+	if err != nil {
+		u.state.ErrorMessage = "Android sent an invalid app association request."
+		u.completeAutofillAssociation("KeePassGO could not verify this app association.")
+		return
+	}
+	field, added, err := u.state.AssociateAndroidApp(entryID, target)
+	if err != nil {
+		u.state.ErrorMessage = u.describeActionError("associate Android app", err)
+		u.completeAutofillAssociation("KeePassGO could not add this app to the vault entry.")
+		return
+	}
+	if added {
+		u.syncAutofillCache()
+		u.showStatusMessage("Added this app to the vault entry as " + field + ".")
+	}
+	u.completeAutofillAssociation("")
+}
+
+func (u *ui) completeAutofillAssociation(message string) {
+	if err := u.mobileSession.bridge.CompleteAutofillAssociation(message); err != nil {
+		u.state.ErrorMessage = "Android could not return to the pending autofill request."
+	}
+}
+
+func parseAndroidAppAssociation(rawRequest string) (string, string, error) {
+	entryID, target, ok := strings.Cut(rawRequest, "\n")
+	entryID = strings.TrimSpace(entryID)
+	target = strings.TrimSpace(target)
+	if !ok || entryID == "" || strings.ContainsAny(entryID, "\r\n") || strings.ContainsAny(target, "\r\n") {
+		return "", "", fmt.Errorf("invalid Android app association request")
+	}
+	if _, err := appstate.NormalizeAndroidAppTarget(target); err != nil {
+		return "", "", err
+	}
+	return entryID, target, nil
 }
 
 func (u *ui) processMobilePointerActivity(gtx layout.Context) {

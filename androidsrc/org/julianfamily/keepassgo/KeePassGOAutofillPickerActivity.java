@@ -2,7 +2,9 @@ package org.julianfamily.keepassgo;
 
 import android.app.ActionBar;
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.os.Build;
 import android.os.Bundle;
 import android.text.Editable;
@@ -52,6 +54,7 @@ public final class KeePassGOAutofillPickerActivity extends Activity {
     private AutofillId passwordID;
     private String accessibilityRequestToken = "";
     private ProcessTextFillRequest.Field processTextField;
+    private AutofillCacheStore.Entry pendingAssociationEntry;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -234,6 +237,81 @@ public final class KeePassGOAutofillPickerActivity extends Activity {
             return;
         }
         AutofillCacheStore.Entry selectedEntry = visibleEntries.get(position);
+        if (processTextField == null && AndroidAppAssociationRequest.shouldOffer(matchTarget, selectedEntry.targets)) {
+            showAndroidAppAssociationChoice(selectedEntry);
+            return;
+        }
+        completeEntrySelection(selectedEntry);
+    }
+
+    private void showAndroidAppAssociationChoice(AutofillCacheStore.Entry entry) {
+        String appPackage = matchTarget.substring("androidapp://".length());
+        String appLabel = applicationLabel(appPackage);
+        new AlertDialog.Builder(this)
+                .setTitle("Use this login for " + appLabel + "?")
+                .setMessage(
+                        "Associate & Fill adds this app (" + appPackage
+                                + ") to the vault entry as an ANDROIDAPP field. "
+                                + "Fill Once uses it without changing the entry."
+                )
+                .setPositiveButton("Associate & Fill", (dialog, which) -> associateAndCompleteEntrySelection(entry))
+                .setNegativeButton("Fill Once", (dialog, which) -> completeEntrySelection(entry))
+                .setNeutralButton("Cancel", null)
+                .show();
+    }
+
+    private void associateAndCompleteEntrySelection(AutofillCacheStore.Entry entry) {
+        pendingAssociationEntry = entry;
+        if (!MobileSessionBridge.requestAutofillAssociation(this, entry.id, matchTarget)) {
+            pendingAssociationEntry = null;
+            Toast.makeText(
+                    this,
+                    "KeePassGO could not add this app to the vault entry.",
+                    Toast.LENGTH_LONG
+            ).show();
+            return;
+        }
+        Toast.makeText(
+                this,
+                "Saving this app to the vault entry.",
+                Toast.LENGTH_SHORT
+        ).show();
+    }
+
+    void completePendingAndroidAppAssociation(String message) {
+        AutofillCacheStore.Entry entry = pendingAssociationEntry;
+        pendingAssociationEntry = null;
+        if (entry == null) {
+            return;
+        }
+        if (message != null && !message.trim().isEmpty()) {
+            Toast.makeText(this, message, Toast.LENGTH_LONG).show();
+            return;
+        }
+        Toast.makeText(this, "App added to the vault entry.", Toast.LENGTH_SHORT).show();
+        completeEntrySelection(entry);
+    }
+
+    private String applicationLabel(String appPackage) {
+        try {
+            CharSequence label = getPackageManager().getApplicationLabel(
+                    getPackageManager().getApplicationInfo(appPackage, 0)
+            );
+            if (label != null && !label.toString().trim().isEmpty()) {
+                return label.toString().trim();
+            }
+        } catch (PackageManager.NameNotFoundException ignored) {
+            // The verified package name remains an accurate fallback label.
+        }
+        return appPackage;
+    }
+
+    private void completeEntrySelection(AutofillCacheStore.Entry selectedEntry) {
+        if (AndroidAppAssociationRequest.isValidTarget(matchTarget)
+                && !AndroidAppAssociationRequest.shouldOffer(matchTarget, selectedEntry.targets)) {
+            AutofillBindingStore.rememberBinding(this, matchTarget, selectedEntry.id);
+        }
+
         if (accessibilityRequestToken != null && !accessibilityRequestToken.isEmpty()) {
             boolean accepted = KeePassGOAccessibilityService.submitPickerSelection(
                     accessibilityRequestToken,
@@ -289,10 +367,6 @@ public final class KeePassGOAutofillPickerActivity extends Activity {
             ).show();
             return;
         }
-        if (matchTarget != null && matchTarget.startsWith("androidapp://")) {
-            AutofillBindingStore.rememberBinding(this, matchTarget, entry.id);
-        }
-
         Dataset.Builder dataset = new Dataset.Builder();
         dataset.setId(entry.id);
         if (usernameID != null && entry.username != null && !entry.username.isEmpty()) {

@@ -1021,6 +1021,141 @@ func TestRepairEmptyEntryIDsRollsBackWhenAutoSaveFails(t *testing.T) {
 	}
 }
 
+func TestAssociateAndroidAppAddsNextFieldAndAutoSaves(t *testing.T) {
+	t.Parallel()
+
+	sess := &mutableSaveableStubSession{
+		model: vault.Model{Entries: []vault.Entry{{
+			ID:     "bellagio-login",
+			Title:  "Bellagio Staff Entrance",
+			URL:    "https://bellagio.example.invalid/login",
+			Fields: map[string]string{"Environment": "night shift"},
+		}}},
+		hasSaveTarget: true,
+	}
+	state := State{Session: sess, SelectedEntryID: "linus-decoy"}
+
+	field, added, err := state.AssociateAndroidApp("bellagio-login", "androidapp://com.benedict.bellagio")
+	if err != nil {
+		t.Fatalf("AssociateAndroidApp() error = %v", err)
+	}
+	if field != "ANDROIDAPP1" || !added {
+		t.Fatalf("AssociateAndroidApp() = (%q, %t), want (ANDROIDAPP1, true)", field, added)
+	}
+	entry, err := sess.model.EntryByID("bellagio-login")
+	if err != nil {
+		t.Fatalf("EntryByID() error = %v", err)
+	}
+	if got := entry.Fields["ANDROIDAPP1"]; got != "androidapp://com.benedict.bellagio" {
+		t.Fatalf("ANDROIDAPP1 = %q, want Benedict app target", got)
+	}
+	if got := entry.Fields["Environment"]; got != "night shift" {
+		t.Fatalf("Environment = %q, want preserved custom field", got)
+	}
+	if len(entry.History) != 1 {
+		t.Fatalf("len(History) = %d, want 1", len(entry.History))
+	}
+	if sess.saveCalls != 1 || state.Dirty {
+		t.Fatalf("saveCalls/Dirty = (%d, %t), want (1, false)", sess.saveCalls, state.Dirty)
+	}
+	if state.SelectedEntryID != "linus-decoy" {
+		t.Fatalf("SelectedEntryID = %q, want unchanged", state.SelectedEntryID)
+	}
+}
+
+func TestAssociateAndroidAppUsesFirstUnusedCaseInsensitiveFieldNumber(t *testing.T) {
+	t.Parallel()
+
+	sess := &mutableSaveableStubSession{model: vault.Model{Entries: []vault.Entry{{
+		ID: "casino-login",
+		Fields: map[string]string{
+			"androidapp1": "androidapp://com.ocean.planning",
+			"ANDROIDAPP2": "androidapp://com.malloy.acrobatics",
+		},
+	}}}}
+	state := State{Session: sess}
+
+	field, added, err := state.AssociateAndroidApp("casino-login", "androidapp://com.tarr.demolition")
+	if err != nil {
+		t.Fatalf("AssociateAndroidApp() error = %v", err)
+	}
+	if field != "ANDROIDAPP3" || !added {
+		t.Fatalf("AssociateAndroidApp() = (%q, %t), want (ANDROIDAPP3, true)", field, added)
+	}
+}
+
+func TestAssociateAndroidAppIsIdempotentForExistingTarget(t *testing.T) {
+	t.Parallel()
+
+	sess := &mutableSaveableStubSession{
+		model: vault.Model{Entries: []vault.Entry{{
+			ID:     "vault-login",
+			Fields: map[string]string{"KP2A_URL2": "androidapp://com.livingston.vault"},
+		}}},
+		hasSaveTarget: true,
+	}
+	state := State{Session: sess}
+
+	field, added, err := state.AssociateAndroidApp("vault-login", "androidapp://com.livingston.vault")
+	if err != nil {
+		t.Fatalf("AssociateAndroidApp() error = %v", err)
+	}
+	if field != "KP2A_URL2" || added {
+		t.Fatalf("AssociateAndroidApp() = (%q, %t), want (KP2A_URL2, false)", field, added)
+	}
+	if sess.saveCalls != 0 || len(sess.model.Entries[0].History) != 0 {
+		t.Fatalf("saveCalls/history = (%d, %d), want no mutation", sess.saveCalls, len(sess.model.Entries[0].History))
+	}
+}
+
+func TestAssociateAndroidAppRejectsInvalidTarget(t *testing.T) {
+	t.Parallel()
+
+	sess := &mutableSaveableStubSession{model: vault.Model{Entries: []vault.Entry{{ID: "yen-login"}}}}
+	state := State{Session: sess}
+
+	_, _, err := state.AssociateAndroidApp("yen-login", "https://android.example.invalid/com.yen.driver")
+	if err == nil {
+		t.Fatal("AssociateAndroidApp() error = nil, want invalid Android app target")
+	}
+	if sess.saveCalls != 0 || len(sess.model.Entries[0].Fields) != 0 {
+		t.Fatalf("saveCalls/fields = (%d, %d), want no mutation", sess.saveCalls, len(sess.model.Entries[0].Fields))
+	}
+}
+
+func TestAssociateAndroidAppReturnsEntryNotFound(t *testing.T) {
+	t.Parallel()
+
+	state := State{Session: &mutableSaveableStubSession{model: vault.Model{}}}
+	_, _, err := state.AssociateAndroidApp("missing-decoy", "androidapp://com.saul.decoy")
+	if !errors.Is(err, vault.ErrEntryNotFound) {
+		t.Fatalf("AssociateAndroidApp() error = %v, want errors.Is(_, ErrEntryNotFound)", err)
+	}
+}
+
+func TestAssociateAndroidAppRollsBackWhenAutoSaveFails(t *testing.T) {
+	t.Parallel()
+
+	wantErr := errors.New("Bellagio vault write failed")
+	sess := &mutableSaveableStubSession{
+		model:         vault.Model{Entries: []vault.Entry{{ID: "rusty-login"}}},
+		hasSaveTarget: true,
+		saveErr:       wantErr,
+	}
+	state := State{Session: sess}
+
+	_, _, err := state.AssociateAndroidApp("rusty-login", "androidapp://com.ryan.consigliere")
+	if !errors.Is(err, wantErr) {
+		t.Fatalf("AssociateAndroidApp() error = %v, want errors.Is(_, %v)", err, wantErr)
+	}
+	if len(sess.model.Entries[0].Fields) != 0 || len(sess.model.Entries[0].History) != 0 {
+		t.Fatalf("entry after failed save = %#v, want rolled back", sess.model.Entries[0])
+	}
+	if state.Dirty {
+		t.Fatal("Dirty = true after rolled-back association, want original false state")
+	}
+}
+
 func TestInstantiateTemplateCreatesEntryAndSelectsIt(t *testing.T) {
 	t.Parallel()
 

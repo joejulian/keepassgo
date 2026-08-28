@@ -22,6 +22,7 @@ import android.widget.RemoteViews;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.regex.Pattern;
 
 public final class KeePassGOAutofillService extends AutofillService {
     private static final String TAG = "KeePassGOAutofill";
@@ -238,10 +239,14 @@ public final class KeePassGOAutofillService extends AutofillService {
         );
 
         AutofillId[] ids = fieldPlan.IDs().toArray(new AutofillId[0]);
-        FillResponse.Builder response = new FillResponse.Builder();
+        // The picker returns the selected credential as a Dataset. Android
+        // accepts that result only for dataset-level authentication; a
+        // response-level authenticator must return another FillResponse.
+        Dataset.Builder searchDataset = new Dataset.Builder(presentation);
+        searchDataset.setId("keepassgo-search");
         boolean hasInlineAuthentication = inlineSuggestions != null
-                && inlineSuggestions.setAuthentication(
-                response,
+                && inlineSuggestions.configureAuthenticationDataset(
+                searchDataset,
                 ids,
                 pendingIntent.getIntentSender(),
                 presentation,
@@ -250,9 +255,16 @@ public final class KeePassGOAutofillService extends AutofillService {
                 pendingIntent
         );
         if (!hasInlineAuthentication) {
-            response.setAuthentication(ids, pendingIntent.getIntentSender(), presentation);
+            searchDataset.setAuthentication(pendingIntent.getIntentSender());
+            for (AutofillId id : ids) {
+                // An explicit null filter keeps the locked search dataset
+                // visible without exposing a credential value for filtering.
+                searchDataset.setValue(id, null, (Pattern) null, presentation);
+            }
         }
-        return response.build();
+        return new FillResponse.Builder()
+                .addDataset(searchDataset.build())
+                .build();
     }
 
     private static List<AutofillCacheStore.Entry> fillableCandidates(
