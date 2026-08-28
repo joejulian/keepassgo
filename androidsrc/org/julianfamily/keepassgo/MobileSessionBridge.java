@@ -109,11 +109,25 @@ public final class MobileSessionBridge {
     public static synchronized void requestBiometricUnlock(Context context) {
         clearBiometricResult();
         if (!(context instanceof Activity)) {
-            biometricError = "Biometric quick unlock requires the KeePassGO window.";
+            biometricPending = true;
+            try {
+                Intent intent = new Intent(context, KeePassGOBiometricActivity.class);
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_NO_ANIMATION);
+                context.startActivity(intent);
+            } catch (Exception err) {
+                setBiometricError("Biometric quick unlock could not be started.");
+            }
             return;
         }
-        if (!biometricAvailable(context)) {
+
+        beginBiometricUnlock((Activity) context);
+    }
+
+    static synchronized void beginBiometricUnlock(Activity activity) {
+        if (!biometricAvailable(activity)) {
             biometricError = "No enrolled biometric is available on this device.";
+            biometricPending = false;
+            finishBiometricActivity(activity);
             return;
         }
 
@@ -123,20 +137,25 @@ public final class MobileSessionBridge {
             PrivateKey privateKey = (PrivateKey) keyStore.getKey(KEY_ALIAS, null);
             if (privateKey == null || wrappedToken == null) {
                 biometricError = "Biometric quick unlock expired. Use the full master key.";
+                biometricPending = false;
+                finishBiometricActivity(activity);
                 return;
             }
             Cipher cipher = Cipher.getInstance(TRANSFORMATION);
             cipher.init(Cipher.DECRYPT_MODE, privateKey);
-            BiometricPrompt prompt = new BiometricPrompt.Builder(context)
+            BiometricPrompt prompt = new BiometricPrompt.Builder(activity)
                     .setTitle("Unlock KeePassGO")
                     .setSubtitle("Confirm your identity to unlock this vault")
-                    .setNegativeButton("Use master key", context.getMainExecutor(), (dialog, which) -> setBiometricError("Biometric unlock canceled."))
+                    .setNegativeButton("Use master key", activity.getMainExecutor(), (dialog, which) -> {
+                        setBiometricError("Biometric unlock canceled.");
+                        finishBiometricActivity(activity);
+                    })
                     .build();
             biometricPending = true;
             prompt.authenticate(
                     new BiometricPrompt.CryptoObject(cipher),
                     new CancellationSignal(),
-                    context.getMainExecutor(),
+                    activity.getMainExecutor(),
                     new BiometricPrompt.AuthenticationCallback() {
                         @Override
                         public void onAuthenticationSucceeded(BiometricPrompt.AuthenticationResult result) {
@@ -149,12 +168,15 @@ public final class MobileSessionBridge {
                                 setBiometricToken(new String(resultCipher.doFinal(wrappedToken), StandardCharsets.UTF_8));
                             } catch (Exception err) {
                                 setBiometricError("Biometric quick unlock expired. Use the full master key.");
+                            } finally {
+                                finishBiometricActivity(activity);
                             }
                         }
 
                         @Override
                         public void onAuthenticationError(int errorCode, CharSequence errString) {
                             setBiometricError(errString == null ? "Biometric unlock failed." : errString.toString());
+                            finishBiometricActivity(activity);
                         }
 
                         @Override
@@ -167,7 +189,13 @@ public final class MobileSessionBridge {
         } catch (Exception err) {
             biometricError = "Biometric quick unlock could not be started.";
             biometricPending = false;
+            finishBiometricActivity(activity);
         }
+    }
+
+    private static void finishBiometricActivity(Activity activity) {
+        activity.finish();
+        nativeRequestFrame();
     }
 
     public static synchronized String consumeBiometricToken() {
