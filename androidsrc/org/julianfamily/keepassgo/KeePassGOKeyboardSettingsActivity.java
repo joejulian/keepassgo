@@ -3,10 +3,14 @@ package org.julianfamily.keepassgo;
 import android.app.ActionBar;
 import android.app.Activity;
 import android.content.Intent;
+import android.os.Build;
 import android.os.Bundle;
 import android.provider.Settings;
 import android.util.TypedValue;
 import android.view.Gravity;
+import android.view.View;
+import android.view.WindowInsets;
+import android.view.WindowInsetsController;
 import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.TextView;
@@ -19,7 +23,18 @@ public final class KeePassGOKeyboardSettingsActivity extends Activity {
 
         ActionBar actionBar = getActionBar();
         if (actionBar != null) {
-            actionBar.setTitle("KeePassGO Fill Keyboard");
+            actionBar.hide();
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            WindowInsetsController controller = getWindow().getInsetsController();
+            if (controller != null) {
+                controller.setSystemBarsAppearance(
+                        WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS,
+                        WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+                );
+            }
+        } else {
+            getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR);
         }
 
         LinearLayout root = new LinearLayout(this);
@@ -27,6 +42,20 @@ public final class KeePassGOKeyboardSettingsActivity extends Activity {
         root.setGravity(Gravity.START);
         int padding = dp(20);
         root.setPadding(padding, padding, padding, padding);
+        root.setOnApplyWindowInsetsListener((view, insets) -> {
+            int topInset;
+            int bottomInset;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                android.graphics.Insets systemBars = insets.getInsets(WindowInsets.Type.systemBars());
+                topInset = systemBars.top;
+                bottomInset = systemBars.bottom;
+            } else {
+                topInset = insets.getSystemWindowInsetTop();
+                bottomInset = insets.getSystemWindowInsetBottom();
+            }
+            view.setPadding(padding, padding + topInset, padding, padding + bottomInset);
+            return insets;
+        });
 
         TextView title = new TextView(this);
         title.setText("Opt-in keyboard fallback");
