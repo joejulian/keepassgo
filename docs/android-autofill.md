@@ -131,8 +131,9 @@ Expected behavior:
   Android's reported editor package belongs to the bound input client's UID
   before showing or inserting a credential.
 - The keyboard never fills KeePassGO's own unlock screen. It never reads text
-  through the input connection and calls only `commitText` after the explicit
-  field button is tapped.
+  through the input connection. After the explicit field button is tapped, it
+  uses write-only select-all/clear commands and `commitText` so a credential
+  replaces the current field instead of being appended at the cursor.
 - Candidate labels can show entry titles, usernames, and paths, but passwords
   are never rendered or logged. The keyboard keeps only candidate metadata and
   re-reads the chosen entry from KeePassGO's private live cache immediately

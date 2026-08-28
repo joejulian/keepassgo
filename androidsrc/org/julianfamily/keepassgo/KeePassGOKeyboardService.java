@@ -287,11 +287,19 @@ public final class KeePassGOKeyboardService extends InputMethodService {
         }
 
         InputConnection connection = getCurrentInputConnection();
-        if (connection == null || !connection.commitText(value, 1)) {
+        if (connection == null || !replaceCurrentField(connection, value)) {
             setStatus("The current field rejected the KeePassGO " + KeyboardFillSession.fieldLabel(field).toLowerCase() + ".");
             return;
         }
         setStatus(KeyboardFillSession.fieldLabel(field) + " inserted. KeePassGO did not save or inspect typed text.");
+    }
+
+    private static boolean replaceCurrentField(InputConnection connection, String value) {
+        connection.finishComposingText();
+        if (!connection.performContextMenuAction(android.R.id.selectAll)) {
+            connection.deleteSurroundingText(1_000_000, 1_000_000);
+        }
+        return connection.commitText(value, 1);
     }
 
     private void updateFieldButtons(Candidate candidate) {
