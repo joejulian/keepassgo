@@ -12,6 +12,7 @@ import android.hardware.fingerprint.FingerprintManager;
 import android.os.Build;
 import android.os.CancellationSignal;
 import android.security.keystore.KeyGenParameterSpec;
+import android.security.keystore.KeyPermanentlyInvalidatedException;
 import android.security.keystore.KeyProperties;
 
 import java.nio.charset.StandardCharsets;
@@ -236,7 +237,17 @@ public final class MobileSessionBridge {
         KeyStore keyStore = KeyStore.getInstance("AndroidKeyStore");
         keyStore.load(null);
         if (keyStore.containsAlias(KEY_ALIAS)) {
-            return new KeyPair(keyStore.getCertificate(KEY_ALIAS).getPublicKey(), (PrivateKey) keyStore.getKey(KEY_ALIAS, null));
+            PrivateKey privateKey = (PrivateKey) keyStore.getKey(KEY_ALIAS, null);
+            if (privateKey != null && keyStore.getCertificate(KEY_ALIAS) != null) {
+                try {
+                    Cipher probe = Cipher.getInstance(TRANSFORMATION);
+                    probe.init(Cipher.DECRYPT_MODE, privateKey);
+                    return new KeyPair(keyStore.getCertificate(KEY_ALIAS).getPublicKey(), privateKey);
+                } catch (KeyPermanentlyInvalidatedException err) {
+                    // Enrollment changes invalidate the previous private key.
+                }
+            }
+            keyStore.deleteEntry(KEY_ALIAS);
         }
 
         KeyPairGenerator generator = KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_RSA, "AndroidKeyStore");
