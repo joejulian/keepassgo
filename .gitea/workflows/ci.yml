@@ -117,6 +117,10 @@ jobs:
         shell: bash
         run: make android-signing-lineage-test
 
+      - name: Test Android mobile session timeout
+        shell: bash
+        run: make android-java-test
+
       - name: Test historical release rebuild guard
         shell: bash
         run: scripts/release_rebuild_guard_test.sh

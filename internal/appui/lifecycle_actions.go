@@ -32,6 +32,7 @@ func (u *ui) finishOpeningVault() error {
 		return err
 	}
 	u.filter()
+	u.beginMobileSession()
 	return nil
 }
 
@@ -347,14 +348,10 @@ func (u *ui) lockAction() error {
 	if err := u.state.Lock(); err != nil {
 		return err
 	}
-	u.requestMasterPassFocus = true
-	u.adoptStateCurrentPath()
-	u.resetPasswordPeek()
+	u.stopMobileSession()
 	// Lock is never blocked by an unsaved draft. Security takes precedence;
 	// locking explicitly discards editor-only changes and pending navigation.
-	u.editingEntry = false
-	u.clearPendingEntryTransition()
-	u.filter()
+	u.prepareLockedUI()
 	return nil
 }
 
@@ -409,7 +406,11 @@ func (u *ui) changeMasterKeyAction() error {
 	if err != nil {
 		return err
 	}
-	return u.state.ChangeMasterKey(key)
+	if err := u.state.ChangeMasterKey(key); err != nil {
+		return err
+	}
+	u.beginMobileSession()
+	return nil
 }
 
 func (u *ui) loadSecuritySettingsFromSession() {

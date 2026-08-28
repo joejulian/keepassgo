@@ -86,6 +86,7 @@ func (u *ui) processShortcuts(gtx layout.Context) {
 		if !ok || ke.State != key.Press {
 			continue
 		}
+		u.noteMobileActivity()
 
 		handled := u.handleKeyPress(ke.Name, ke.Modifiers)
 		if !handled && (ke.Name == key.NameBack || ke.Name == key.NameEscape) {
@@ -136,6 +137,10 @@ func (u *ui) handleKeyPress(name key.Name, modifiers key.Modifiers) bool {
 		return true
 	}
 	if u.isVaultLocked() && name == key.NameReturn {
+		if u.quickUnlockSuffixAvailable() {
+			u.runAction("quick unlock", u.quickUnlockWithSuffixAction)
+			return true
+		}
 		u.startUnlockAction()
 		return true
 	}

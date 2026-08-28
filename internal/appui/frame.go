@@ -698,6 +698,12 @@ func (u *ui) noteCurrentVaultPath() {
 
 func (u *ui) layout(gtx layout.Context) layout.Dimensions {
 	paint.FillShape(gtx.Ops, bgColor, clip.Rect{Max: gtx.Constraints.Max}.Op())
+	u.processMobileSession(gtx)
+	u.processMobilePointerActivity(gtx)
+	if u.mobileSession.enabled {
+		mobileActivityArea := u.pushMobilePointerActivityArea(gtx)
+		defer mobileActivityArea.Pop()
+	}
 	u.phoneSyncMenuVisible = false
 	u.phoneMainMenuVisible = false
 	u.phoneSyncMenuOrigin = image.Point{}
@@ -752,6 +758,12 @@ func (u *ui) handleLifecycleClicks(gtx layout.Context) {
 	}
 	for u.unlockVault.Clicked(gtx) {
 		u.startUnlockAction()
+	}
+	for u.quickUnlockVault.Clicked(gtx) {
+		u.runAction("quick unlock", u.quickUnlockWithSuffixAction)
+	}
+	for u.biometricUnlockVault.Clicked(gtx) {
+		u.runAction("biometric unlock", u.requestBiometricUnlockAction)
 	}
 	for u.cancelLifecycleProgress.Clicked(gtx) {
 		u.cancelLifecycleBusyState()
@@ -1397,6 +1409,7 @@ func (u *ui) handleInputUpdates(gtx layout.Context) {
 		}
 	}
 	if _, changed := u.search.Update(gtx); changed {
+		u.noteMobileActivity()
 		u.filter()
 	}
 }
@@ -1434,12 +1447,17 @@ func (u *ui) handleEntryInputUpdates(gtx layout.Context) {
 	for i := range u.detailCustomFields {
 		editors = append(editors, &u.detailCustomFields[i])
 	}
+	updated := false
 	for _, editor := range editors {
 		for {
 			if _, ok := editor.Update(gtx); !ok {
 				break
 			}
+			updated = true
 		}
+	}
+	if updated {
+		u.noteMobileActivity()
 	}
 }
 

@@ -18,6 +18,14 @@ final class AutofillCacheStore {
     private AutofillCacheStore() {
     }
 
+    static void clear(Context context) {
+        for (File candidate : cacheCandidates(context)) {
+            if (candidate.isFile() && !candidate.delete()) {
+                Log.w(TAG, "failed to clear autofill cache " + candidate.getAbsolutePath());
+            }
+        }
+    }
+
     static Entry findBestMatch(Context context, String webDomain) {
         List<Entry> entries = readEntries(context);
         if (entries.isEmpty()) {
@@ -107,6 +115,18 @@ final class AutofillCacheStore {
     }
 
     private static File findCacheFile(Context context) {
+        List<File> candidates = cacheCandidates(context);
+        for (File candidate : candidates) {
+            if (candidate.isFile()) {
+                Log.i(TAG, "using autofill cache " + candidate.getAbsolutePath());
+                return candidate;
+            }
+        }
+        Log.i(TAG, "no autofill cache file in " + candidates);
+        return null;
+    }
+
+    private static List<File> cacheCandidates(Context context) {
         List<File> candidates = new ArrayList<>();
         File filesDir = context.getFilesDir();
         if (filesDir != null) {
@@ -120,14 +140,7 @@ final class AutofillCacheStore {
             candidates.add(new File(baseDir, "files/.config/keepassgo/autofill-cache.json"));
             candidates.add(new File(baseDir, "files/config/keepassgo/autofill-cache.json"));
         }
-        for (File candidate : candidates) {
-            if (candidate.isFile()) {
-                Log.i(TAG, "using autofill cache " + candidate.getAbsolutePath());
-                return candidate;
-            }
-        }
-        Log.i(TAG, "no autofill cache file in " + candidates);
-        return null;
+        return candidates;
     }
 
     private static List<Entry> readEntries(File cacheFile) throws IOException {
