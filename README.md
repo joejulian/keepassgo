@@ -1,6 +1,6 @@
 # KeePassGO
 
-KeePassGO is a Go-based KeePass-compatible password manager targeting desktop first, with future Android support.
+KeePassGO is a Go-based KeePass-compatible password manager for desktop and Android.
 
 ## Current Capabilities
 
@@ -70,6 +70,11 @@ The package installs:
 ## Android Packaging
 
 KeePassGO uses Gio, so Android packaging is done with `gogio`.
+
+Android vault sessions quick-lock after five minutes of inactivity and support
+biometric or opt-in last-three-character unlock. See
+[Android Mobile Session Security](docs/android-mobile-session-security.md) for
+the behavior and security boundaries.
 
 The repo now has automated tests for the packaging contract:
 - default APK build arguments

@@ -229,6 +229,7 @@ type ui struct {
 	remoteUsername                       widget.Editor
 	remotePassword                       widget.Editor
 	masterPassword                       widget.Editor
+	quickUnlockSuffix                    widget.Editor
 	keyFilePath                          widget.Editor
 	apiTokenName                         widget.Editor
 	apiTokenClientName                   widget.Editor
@@ -284,6 +285,8 @@ type ui struct {
 	copyNotesSelection                   widget.Clickable
 	lockVault                            widget.Clickable
 	unlockVault                          widget.Clickable
+	quickUnlockVault                     widget.Clickable
+	biometricUnlockVault                 widget.Clickable
 	createVault                          widget.Clickable
 	openVault                            widget.Clickable
 	lifecycleRemoteSyncAction            widget.Clickable
@@ -391,6 +394,7 @@ type ui struct {
 	settingsHistory                      widget.Bool
 	settingsDenseLayout                  widget.Bool
 	settingsDebugHeaderBounds            widget.Bool
+	settingsMobileSuffixQuickUnlock      widget.Bool
 	settingsAutoSaveRemote               widget.Bool
 	entryClicks                          []widget.Clickable
 	apiTokenClicks                       []widget.Clickable
@@ -507,6 +511,8 @@ type ui struct {
 	autofillFirstFillApprovalMode        autofillFirstFillApprovalMode
 	accessibilityPrefs                   accessibilityPreferences
 	debugLogHeaderBounds                 bool
+	mobileSuffixQuickUnlock              bool
+	mobileSession                        mobileSessionState
 	settingsDraft                        settingsDraft
 	recentVaults                         []string
 	recentRemotes                        []recentRemoteRecord
@@ -537,6 +543,7 @@ type ui struct {
 	lastLifecycleAction                  string
 	pendingLifecycleOpenIntent           lifecycleOpenIntent
 	requestMasterPassFocus               bool
+	requestQuickUnlockFocus              bool
 	lastHeaderBoundsLog                  string
 	frameInsetPx                         int
 	invalidate                           func()
@@ -603,6 +610,7 @@ func newUIWithState(mode string, sess appstate.CurrentSession, paths statePaths)
 		syncRemoteUsername:       widget.Editor{SingleLine: true, Submit: false},
 		syncRemotePassword:       widget.Editor{SingleLine: true, Submit: false, Mask: '•', InputHint: key.HintPassword},
 		masterPassword:           widget.Editor{SingleLine: true, Submit: false, InputHint: key.HintPassword},
+		quickUnlockSuffix:        widget.Editor{SingleLine: true, Submit: false, Mask: '•', InputHint: key.HintPassword, MaxLen: 3},
 		keyFilePath:              widget.Editor{SingleLine: true, Submit: false},
 		apiTokenName:             widget.Editor{SingleLine: true, Submit: false},
 		apiTokenClientName:       widget.Editor{SingleLine: true, Submit: false},
@@ -700,9 +708,13 @@ func newUIWithState(mode string, sess appstate.CurrentSession, paths statePaths)
 		apiPolicyGroupScope:           true,
 		autofillNoticePreference:      autofillNoticeAll,
 		vaultSharer:                   platform.NewVaultSharer(runtime.GOOS),
-		backgroundResults:             make(chan backgroundActionResult, 8),
-		phoneGroupBrowserExpanded:     true,
-		selectedAPIPolicyIndex:        -1,
+		mobileSession: mobileSessionState{
+			enabled: runtime.GOOS == "android",
+			bridge:  platform.NewMobileSession(runtime.GOOS),
+		},
+		backgroundResults:         make(chan backgroundActionResult, 8),
+		phoneGroupBrowserExpanded: true,
+		selectedAPIPolicyIndex:    -1,
 	}
 	if mode == "phone" {
 		u.groupControlsHidden = true
@@ -1201,6 +1213,30 @@ func (u *ui) securityDialogContent(gtx layout.Context) layout.Dimensions {
 		layout.Spacer{Height: unit.Dp(4)}.Layout,
 		func(gtx layout.Context) layout.Dimensions {
 			lbl := material.Label(u.theme, unit.Sp(12), "Write compact Android header button screen coordinates to the app log so emulator taps can read exact bounds from logcat.")
+			lbl.Color = mutedColor
+			return lbl.Layout(gtx)
+		},
+		layout.Spacer{Height: unit.Dp(14)}.Layout,
+		func(gtx layout.Context) layout.Dimensions {
+			if !u.mobileSession.enabled {
+				return layout.Dimensions{}
+			}
+			lbl := material.Label(u.theme, unit.Sp(16), "Mobile Quick Unlock")
+			lbl.Color = accentColor
+			return lbl.Layout(gtx)
+		},
+		func(gtx layout.Context) layout.Dimensions {
+			if !u.mobileSession.enabled {
+				return layout.Dimensions{}
+			}
+			check := material.CheckBox(u.theme, &u.settingsMobileSuffixQuickUnlock, "Allow the last 3 password characters")
+			return check.Layout(gtx)
+		},
+		func(gtx layout.Context) layout.Dimensions {
+			if !u.mobileSession.enabled {
+				return layout.Dimensions{}
+			}
+			lbl := material.Label(u.theme, unit.Sp(12), "Optional. The suffix is never saved. One wrong suffix ends Quick Unlock and requires the full master key. Process exit, reboot, or an explicit lock also ends it.")
 			lbl.Color = mutedColor
 			return lbl.Layout(gtx)
 		},
@@ -2138,21 +2174,41 @@ func (u *ui) detailPanelContent(gtx layout.Context) layout.Dimensions {
 }
 
 func (u *ui) lockedDetailChildren() []layout.FlexChild {
-	return []layout.FlexChild{
+	quickUnlock := u.quickUnlockAvailable()
+	title := "Unlock Vault"
+	detail := "Enter the master password, choose a key file, or provide both."
+	if quickUnlock {
+		title = "Quick Unlock"
+		detail = "KeePassGO locked this vault after 5 minutes of inactivity."
+	}
+	children := []layout.FlexChild{
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-			lbl := material.Label(u.theme, unit.Sp(18), "Unlock Vault")
+			lbl := material.Label(u.theme, unit.Sp(18), title)
 			lbl.Color = accentColor
 			return lbl.Layout(gtx)
 		}),
 		layout.Rigid(layout.Spacer{Height: unit.Dp(8)}.Layout),
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-			lbl := material.Label(u.theme, unit.Sp(14), "Enter the master password, choose a key file, or provide both.")
+			lbl := material.Label(u.theme, unit.Sp(14), detail)
 			lbl.Color = mutedColor
 			return lbl.Layout(gtx)
 		}),
 		layout.Rigid(layout.Spacer{Height: unit.Dp(12)}.Layout),
-		layout.Rigid(u.unlockPanel),
 	}
+	if quickUnlock {
+		children = append(children,
+			layout.Rigid(u.quickUnlockPanel),
+			layout.Rigid(layout.Spacer{Height: unit.Dp(14)}.Layout),
+			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+				lbl := material.Label(u.theme, unit.Sp(12), "USE THE FULL MASTER KEY")
+				lbl.Color = mutedColor
+				return lbl.Layout(gtx)
+			}),
+			layout.Rigid(layout.Spacer{Height: unit.Dp(6)}.Layout),
+		)
+	}
+	children = append(children, layout.Rigid(u.unlockPanel))
+	return children
 }
 
 func (u *ui) staticDetailPanel() []layout.FlexChild {

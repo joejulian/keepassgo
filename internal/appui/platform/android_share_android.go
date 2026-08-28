@@ -29,9 +29,23 @@ static void jni_CallStaticVoidMethodA(JNIEnv *env, jclass cls, jmethodID methodI
 	(*env)->CallStaticVoidMethodA(env, cls, methodID, args);
 }
 
+static jboolean jni_CallStaticBooleanMethodA(JNIEnv *env, jclass cls, jmethodID methodID, const jvalue *args) {
+	return (*env)->CallStaticBooleanMethodA(env, cls, methodID, args);
+}
+
+static jobject jni_CallStaticObjectMethodA(JNIEnv *env, jclass cls, jmethodID methodID, const jvalue *args) {
+	return (*env)->CallStaticObjectMethodA(env, cls, methodID, args);
+}
+
 static jvalue jni_ValueObject(jobject obj) {
 	jvalue value;
 	value.l = obj;
+	return value;
+}
+
+static jvalue jni_ValueBoolean(jboolean b) {
+	jvalue value;
+	value.z = b;
 	return value;
 }
 
@@ -45,6 +59,18 @@ static void jni_ExceptionClear(JNIEnv *env) {
 
 static jstring jni_NewString(JNIEnv *env, const jchar *unicodeChars, jsize len) {
 	return (*env)->NewString(env, unicodeChars, len);
+}
+
+static jsize jni_GetStringLength(JNIEnv *env, jstring str) {
+	return (*env)->GetStringLength(env, str);
+}
+
+static const jchar *jni_GetStringChars(JNIEnv *env, jstring str) {
+	return (*env)->GetStringChars(env, str, NULL);
+}
+
+static void jni_ReleaseStringChars(JNIEnv *env, jstring str, const jchar *chars) {
+	(*env)->ReleaseStringChars(env, str, chars);
 }
 
 static int jni_IsNull(jobject obj) {
@@ -65,6 +91,10 @@ import (
 
 type androidVaultSharer struct{}
 
+// MobileSession bridges the Go UI to Android's foreground-service and
+// biometric session support.
+type MobileSession struct{}
+
 //go:linkname gioJavaVM gioui.org/app.javaVM
 func gioJavaVM() *C.JavaVM
 
@@ -73,6 +103,78 @@ func gioRunInJVM(jvm *C.JavaVM, f func(env *C.JNIEnv))
 
 func NewVaultSharer(goos string) VaultSharer {
 	return androidVaultSharer{}
+}
+
+func NewMobileSession(goos string) *MobileSession {
+	return &MobileSession{}
+}
+
+func (*MobileSession) Start(token string) error {
+	return androidMobileContextStringCall("startSession", token)
+}
+
+func (*MobileSession) NoteActivity() error {
+	return androidMobileContextVoidCall("noteActivity")
+}
+
+func (*MobileSession) ConsumeLockRequest() (bool, error) {
+	return androidMobileStaticBoolCall("consumeLockRequest", "()Z", nil)
+}
+
+func (*MobileSession) SetLocked(locked bool) error {
+	ctx, err := androidAppContext()
+	if err != nil {
+		return err
+	}
+	var callErr error
+	gioRunInJVM(gioJavaVM(), func(env *C.JNIEnv) {
+		cls, err := androidLoadClass(env, ctx, "org.julianfamily.keepassgo.MobileSessionBridge")
+		if err != nil {
+			callErr = err
+			return
+		}
+		method, err := androidStaticMethod(env, cls, "setLocked", "(Landroid/content/Context;Z)V")
+		if err != nil {
+			callErr = err
+			return
+		}
+		args := [2]C.jvalue{C.jni_ValueObject(ctx), C.jni_ValueBoolean(C.jboolean(0))}
+		if locked {
+			args[1] = C.jni_ValueBoolean(C.jboolean(1))
+		}
+		C.jni_CallStaticVoidMethodA(env, cls, method, &args[0])
+		callErr = androidJNIError(env, "set mobile session lock state")
+	})
+	return callErr
+}
+
+func (*MobileSession) Stop() error {
+	return androidMobileContextVoidCall("stopSession")
+}
+
+func (*MobileSession) BiometricAvailable() (bool, error) {
+	ctx, err := androidAppContext()
+	if err != nil {
+		return false, err
+	}
+	args := [1]C.jvalue{C.jni_ValueObject(ctx)}
+	return androidMobileStaticBoolCall("biometricAvailable", "(Landroid/content/Context;)Z", &args[0])
+}
+
+func (*MobileSession) RequestBiometricUnlock() error {
+	return androidMobileContextVoidCall("requestBiometricUnlock")
+}
+
+func (*MobileSession) ConsumeBiometricToken() (string, error) {
+	return androidMobileStaticStringCall("consumeBiometricToken")
+}
+
+func (*MobileSession) ConsumeBiometricError() (string, error) {
+	return androidMobileStaticStringCall("consumeBiometricError")
+}
+
+func (*MobileSession) BiometricPending() (bool, error) {
+	return androidMobileStaticBoolCall("biometricPending", "()Z", nil)
 }
 
 func (androidVaultSharer) ShareVault(path, title string) error {
@@ -161,6 +263,147 @@ func androidLoadClass(env *C.JNIEnv, ctx C.jobject, name string) (C.jclass, erro
 		return zeroClass, fmt.Errorf("load AndroidShare class returned nil")
 	}
 	return C.jclass(loaded), nil
+}
+
+func androidAppContext() (C.jobject, error) {
+	ctx := C.jobject(unsafe.Pointer(app.AppContext()))
+	if C.jni_IsNull(ctx) != 0 {
+		var zeroContext C.jobject
+		return zeroContext, fmt.Errorf("android app context is not available")
+	}
+	return ctx, nil
+}
+
+func androidStaticMethod(env *C.JNIEnv, cls C.jclass, name, signature string) (C.jmethodID, error) {
+	methodName := cString(name)
+	defer C.free(unsafe.Pointer(methodName))
+	methodSig := cString(signature)
+	defer C.free(unsafe.Pointer(methodSig))
+	method := C.jni_GetStaticMethodID(env, cls, methodName, methodSig)
+	if method != nil {
+		return method, nil
+	}
+	if err := androidJNIError(env, "resolve "+name+" method"); err != nil {
+		return nil, err
+	}
+	return nil, fmt.Errorf("resolve %s method", name)
+}
+
+func androidMobileContextVoidCall(name string) error {
+	ctx, err := androidAppContext()
+	if err != nil {
+		return err
+	}
+	var callErr error
+	gioRunInJVM(gioJavaVM(), func(env *C.JNIEnv) {
+		cls, err := androidLoadClass(env, ctx, "org.julianfamily.keepassgo.MobileSessionBridge")
+		if err != nil {
+			callErr = err
+			return
+		}
+		method, err := androidStaticMethod(env, cls, name, "(Landroid/content/Context;)V")
+		if err != nil {
+			callErr = err
+			return
+		}
+		args := [1]C.jvalue{C.jni_ValueObject(ctx)}
+		C.jni_CallStaticVoidMethodA(env, cls, method, &args[0])
+		callErr = androidJNIError(env, name+" mobile session")
+	})
+	return callErr
+}
+
+func androidMobileContextStringCall(name, value string) error {
+	ctx, err := androidAppContext()
+	if err != nil {
+		return err
+	}
+	var callErr error
+	gioRunInJVM(gioJavaVM(), func(env *C.JNIEnv) {
+		cls, err := androidLoadClass(env, ctx, "org.julianfamily.keepassgo.MobileSessionBridge")
+		if err != nil {
+			callErr = err
+			return
+		}
+		method, err := androidStaticMethod(env, cls, name, "(Landroid/content/Context;Ljava/lang/String;)V")
+		if err != nil {
+			callErr = err
+			return
+		}
+		jValue := androidJavaString(env, value)
+		args := [2]C.jvalue{C.jni_ValueObject(ctx), C.jni_ValueObject(C.jobject(jValue))}
+		C.jni_CallStaticVoidMethodA(env, cls, method, &args[0])
+		callErr = androidJNIError(env, name+" mobile session")
+	})
+	return callErr
+}
+
+func androidMobileStaticBoolCall(name, signature string, args *C.jvalue) (bool, error) {
+	ctx, err := androidAppContext()
+	if err != nil {
+		return false, err
+	}
+	var (
+		result  bool
+		callErr error
+	)
+	gioRunInJVM(gioJavaVM(), func(env *C.JNIEnv) {
+		cls, err := androidLoadClass(env, ctx, "org.julianfamily.keepassgo.MobileSessionBridge")
+		if err != nil {
+			callErr = err
+			return
+		}
+		method, err := androidStaticMethod(env, cls, name, signature)
+		if err != nil {
+			callErr = err
+			return
+		}
+		result = C.jni_CallStaticBooleanMethodA(env, cls, method, args) != 0
+		callErr = androidJNIError(env, name+" mobile session")
+	})
+	return result, callErr
+}
+
+func androidMobileStaticStringCall(name string) (string, error) {
+	ctx, err := androidAppContext()
+	if err != nil {
+		return "", err
+	}
+	var (
+		result  string
+		callErr error
+	)
+	gioRunInJVM(gioJavaVM(), func(env *C.JNIEnv) {
+		cls, err := androidLoadClass(env, ctx, "org.julianfamily.keepassgo.MobileSessionBridge")
+		if err != nil {
+			callErr = err
+			return
+		}
+		method, err := androidStaticMethod(env, cls, name, "()Ljava/lang/String;")
+		if err != nil {
+			callErr = err
+			return
+		}
+		obj := C.jni_CallStaticObjectMethodA(env, cls, method, nil)
+		if err := androidJNIError(env, name+" mobile session"); err != nil {
+			callErr = err
+			return
+		}
+		if C.jni_IsNull(obj) != 0 {
+			return
+		}
+		jstr := C.jstring(obj)
+		length := C.jni_GetStringLength(env, jstr)
+		chars := C.jni_GetStringChars(env, jstr)
+		if chars == nil {
+			callErr = androidJNIError(env, "read "+name+" result")
+			return
+		}
+		defer C.jni_ReleaseStringChars(env, jstr, chars)
+		encoded := unsafe.Slice((*uint16)(unsafe.Pointer(chars)), int(length))
+		result = string(utf16.Decode(encoded))
+	})
+	return result, callErr
 }
 
 func androidJNIError(env *C.JNIEnv, action string) error {

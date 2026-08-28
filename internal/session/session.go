@@ -2,6 +2,7 @@ package session
 
 import (
 	"bytes"
+	"crypto/subtle"
 	"errors"
 	"fmt"
 	"io"
@@ -18,8 +19,10 @@ import (
 )
 
 var (
-	ErrLocked = errors.New("vault is locked")
-	ErrNoPath = errors.New("no vault path configured")
+	ErrLocked                 = errors.New("vault is locked")
+	ErrNoPath                 = errors.New("no vault path configured")
+	ErrQuickUnlockUnavailable = errors.New("quick unlock is unavailable")
+	ErrQuickUnlockFailed      = errors.New("quick unlock failed; full master key required")
 )
 
 type Manager struct {
@@ -29,6 +32,7 @@ type Manager struct {
 	key           vault.MasterKey
 	vaultRoot     string
 	locked        bool
+	quickLocked   bool
 	encoded       []byte
 	remoteClient  *webdav.Client
 	remotePath    string
@@ -98,7 +102,7 @@ func (m *Manager) Create(model vault.Model, key vault.MasterKey) error {
 	}
 
 	m.model = model
-	m.key = key
+	m.key = cloneMasterKey(key)
 	m.vaultRoot = root
 	m.encoded = encoded.Bytes()
 	m.locked = false
@@ -120,6 +124,18 @@ func (m *Manager) EncodedBytes() []byte {
 
 func (m *Manager) IsLocked() bool {
 	return m.locked
+}
+
+// QuickUnlockAvailable reports whether the vault was locked automatically and
+// can still be unlocked with process-local key material.
+func (m *Manager) QuickUnlockAvailable() bool {
+	return m.locked && m.quickLocked
+}
+
+// QuickUnlockSuffixAvailable reports whether the current quick-lock session
+// has a password with at least three characters.
+func (m *Manager) QuickUnlockSuffixAvailable() bool {
+	return m.QuickUnlockAvailable() && len([]rune(m.key.Password)) >= 3
 }
 
 func (m *Manager) IsRemote() bool {
@@ -405,9 +421,32 @@ func (m *Manager) Current() (vault.Model, error) {
 
 func (m *Manager) Lock() error {
 	if m.locked {
+		if m.quickLocked {
+			m.clearQuickUnlockKey()
+		}
 		return nil
 	}
+	if err := m.encodeForLock(); err != nil {
+		return err
+	}
+	m.clearQuickUnlockKey()
+	return nil
+}
 
+// QuickLock encrypts and removes the live vault model while retaining its
+// master key only in this process for an explicitly requested quick unlock.
+func (m *Manager) QuickLock() error {
+	if m.locked {
+		return nil
+	}
+	if err := m.encodeForLock(); err != nil {
+		return err
+	}
+	m.quickLocked = true
+	return nil
+}
+
+func (m *Manager) encodeForLock() error {
 	var encoded bytes.Buffer
 	model := normalizeUnderRoot(m.model, m.vaultRoot)
 	if err := vault.SaveKDBXWithConfigAndKey(&encoded, model, m.key, m.config); err != nil {
@@ -420,6 +459,13 @@ func (m *Manager) Lock() error {
 	return nil
 }
 
+func (m *Manager) clearQuickUnlockKey() {
+	m.key.Password = ""
+	clear(m.key.KeyFileData)
+	m.key.KeyFileData = nil
+	m.quickLocked = false
+}
+
 func (m *Manager) Unlock(key vault.MasterKey) error {
 	prepared, err := PrepareUnlock(m.encoded, key)
 	if err != nil {
@@ -427,6 +473,37 @@ func (m *Manager) Unlock(key vault.MasterKey) error {
 	}
 	m.ApplyPreparedUnlock(prepared)
 	return nil
+}
+
+// QuickUnlock unlocks a quick-locked vault with the master key retained only
+// by the current process.
+func (m *Manager) QuickUnlock() error {
+	if !m.QuickUnlockAvailable() {
+		return ErrQuickUnlockUnavailable
+	}
+	prepared, err := PrepareUnlock(m.encoded, m.key)
+	if err != nil {
+		m.clearQuickUnlockKey()
+		return fmt.Errorf("quick unlock vault: %w", err)
+	}
+	m.ApplyPreparedUnlock(prepared)
+	return nil
+}
+
+// QuickUnlockWithSuffix attempts quick unlock with the final three password
+// characters. A mismatch destroys the retained key so another quick-unlock
+// attempt cannot be made.
+func (m *Manager) QuickUnlockWithSuffix(suffix string) error {
+	if !m.QuickUnlockSuffixAvailable() {
+		return ErrQuickUnlockUnavailable
+	}
+	passwordRunes := []rune(m.key.Password)
+	want := string(passwordRunes[len(passwordRunes)-3:])
+	if subtle.ConstantTimeCompare([]byte(suffix), []byte(want)) != 1 {
+		m.clearQuickUnlockKey()
+		return ErrQuickUnlockFailed
+	}
+	return m.QuickUnlock()
 }
 
 func PrepareLocalOpen(path string, key vault.MasterKey) (PreparedLocalOpen, error) {
@@ -462,7 +539,7 @@ func PrepareLocalOpen(path string, key vault.MasterKey) (PreparedLocalOpen, erro
 		Model:     normalizeUnderRoot(model, vaultview.KeepassRoot),
 		Config:    config,
 		Path:      path,
-		Key:       key,
+		Key:       cloneMasterKey(key),
 		Encoded:   content,
 		VaultRoot: vaultview.KeepassRoot,
 		Warning:   warning,
@@ -503,7 +580,7 @@ func PrepareRemoteOpen(client webdav.Client, path string, key vault.MasterKey) (
 		Config:        config,
 		Client:        client,
 		Path:          path,
-		Key:           key,
+		Key:           cloneMasterKey(key),
 		Encoded:       content,
 		VaultRoot:     vaultview.KeepassRoot,
 		RemoteVersion: version,
@@ -532,7 +609,7 @@ func PrepareUnlock(encoded []byte, key vault.MasterKey) (PreparedUnlock, error) 
 	return PreparedUnlock{
 		Model:     normalizeUnderRoot(model, vaultview.KeepassRoot),
 		Config:    config,
-		Key:       key,
+		Key:       cloneMasterKey(key),
 		VaultRoot: vaultview.KeepassRoot,
 		Warning:   normalizationWarning(config),
 	}, nil
@@ -542,10 +619,11 @@ func (m *Manager) ApplyPreparedLocalOpen(prepared PreparedLocalOpen) {
 	m.model = prepared.Model
 	m.config = prepared.Config
 	m.path = prepared.Path
-	m.key = prepared.Key
+	m.key = cloneMasterKey(prepared.Key)
 	m.vaultRoot = prepared.VaultRoot
 	m.encoded = prepared.Encoded
 	m.locked = false
+	m.quickLocked = false
 	m.remoteClient = nil
 	m.remotePath = ""
 	m.remoteVersion = webdav.Version{}
@@ -555,10 +633,11 @@ func (m *Manager) ApplyPreparedLocalOpen(prepared PreparedLocalOpen) {
 func (m *Manager) ApplyPreparedRemoteOpen(prepared PreparedRemoteOpen) {
 	m.model = prepared.Model
 	m.config = prepared.Config
-	m.key = prepared.Key
+	m.key = cloneMasterKey(prepared.Key)
 	m.vaultRoot = prepared.VaultRoot
 	m.encoded = prepared.Encoded
 	m.locked = false
+	m.quickLocked = false
 	m.remoteClient = &prepared.Client
 	m.remotePath = prepared.Path
 	m.remoteVersion = prepared.RemoteVersion
@@ -569,9 +648,10 @@ func (m *Manager) ApplyPreparedRemoteOpen(prepared PreparedRemoteOpen) {
 func (m *Manager) ApplyPreparedUnlock(prepared PreparedUnlock) {
 	m.model = prepared.Model
 	m.config = prepared.Config
-	m.key = prepared.Key
+	m.key = cloneMasterKey(prepared.Key)
 	m.vaultRoot = prepared.VaultRoot
 	m.locked = false
+	m.quickLocked = false
 	m.warning = prepared.Warning
 }
 
@@ -583,6 +663,9 @@ func (m *Manager) ChangeMasterKey(key vault.MasterKey) error {
 	)
 
 	if m.locked {
+		if !m.quickLocked {
+			return ErrLocked
+		}
 		model, config, err = vault.LoadKDBXWithConfig(bytes.NewReader(m.encoded), m.key)
 		if err != nil {
 			return fmt.Errorf("decode locked vault: %w", err)
@@ -597,12 +680,14 @@ func (m *Manager) ChangeMasterKey(key vault.MasterKey) error {
 		return fmt.Errorf("encode vault with updated master key: %w", err)
 	}
 
-	m.key = key
+	m.key = cloneMasterKey(key)
 	m.config = config
 	m.encoded = encoded.Bytes()
-	if !m.locked {
-		m.model = model
+	if m.locked {
+		m.clearQuickUnlockKey()
+		return nil
 	}
+	m.model = model
 
 	return nil
 }
@@ -622,6 +707,11 @@ func (m *Manager) saveToPath(path string) error {
 
 	m.encoded = encoded
 	return nil
+}
+
+func cloneMasterKey(key vault.MasterKey) vault.MasterKey {
+	key.KeyFileData = slices.Clone(key.KeyFileData)
+	return key
 }
 
 func (m *Manager) persistableBytes() ([]byte, error) {

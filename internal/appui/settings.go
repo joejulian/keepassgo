@@ -37,8 +37,13 @@ const (
 type accessibilityPreferences = settingsmodel.AccessibilityPreferences
 
 type settingsFile struct {
-	Sync  syncSettings  `json:"sync,omitempty"`
-	Debug debugSettings `json:"debug,omitempty"`
+	Sync   syncSettings   `json:"sync,omitempty"`
+	Mobile mobileSettings `json:"mobile,omitempty"`
+	Debug  debugSettings  `json:"debug,omitempty"`
+}
+
+type mobileSettings struct {
+	SuffixQuickUnlock bool `json:"suffixQuickUnlock,omitempty"`
 }
 
 type syncSettings struct {
@@ -60,6 +65,7 @@ type syncSettingsDraft struct {
 type settingsDraft struct {
 	Accessibility accessibilityPreferences
 	Sync          syncSettingsDraft
+	Mobile        mobileSettings
 	Debug         debugSettings
 }
 
@@ -206,12 +212,16 @@ func (u *ui) loadSettingsDraft() {
 			DirectionDefault: u.syncDefaultDirection,
 			AutoSaveRemote:   u.autoSaveRemote,
 		},
+		Mobile: mobileSettings{
+			SuffixQuickUnlock: u.mobileSuffixQuickUnlock,
+		},
 		Debug: debugSettings{
 			LogHeaderBounds: u.debugLogHeaderBounds,
 		},
 	}
 	u.settingsDebugHeaderBounds.Value = u.settingsDraft.Debug.LogHeaderBounds
 	u.settingsAutoSaveRemote.Value = u.settingsDraft.Sync.AutoSaveRemote
+	u.settingsMobileSuffixQuickUnlock.Value = u.settingsDraft.Mobile.SuffixQuickUnlock
 }
 
 func (u *ui) saveSecuritySettingsAction() error {
@@ -235,10 +245,12 @@ func (u *ui) applySecuritySettingsLive() error {
 	}
 	u.settingsDraft.Debug.LogHeaderBounds = u.settingsDebugHeaderBounds.Value
 	u.settingsDraft.Sync.AutoSaveRemote = u.settingsAutoSaveRemote.Value
+	u.settingsDraft.Mobile.SuffixQuickUnlock = u.settingsMobileSuffixQuickUnlock.Value
 	u.settingsDenseLayout.Value = u.settingsDraft.Accessibility.DisplayDensity == displayDensityDense
 	u.syncDefaultSourceMode = sanitizeSyncSourceMode(u.settingsDraft.Sync.SourceDefault)
 	u.syncDefaultDirection = sanitizeSyncDirection(u.settingsDraft.Sync.DirectionDefault)
 	u.autoSaveRemote = u.settingsDraft.Sync.AutoSaveRemote
+	u.mobileSuffixQuickUnlock = u.settingsDraft.Mobile.SuffixQuickUnlock
 	u.state.AutoSaveRemote = u.autoSaveRemote
 	u.debugLogHeaderBounds = u.settingsDraft.Debug.LogHeaderBounds
 	if !u.debugLogHeaderBounds {
@@ -255,6 +267,7 @@ func (u *ui) loadSettings() {
 	u.syncDefaultSourceMode = syncSourceLocal
 	u.syncDefaultDirection = syncDirectionPull
 	u.autoSaveRemote = false
+	u.mobileSuffixQuickUnlock = false
 
 	if strings.TrimSpace(u.settingsPath) != "" {
 		content, err := os.ReadFile(u.settingsPath)
@@ -264,6 +277,7 @@ func (u *ui) loadSettings() {
 				u.syncDefaultSourceMode = sanitizeSyncSourceMode(syncSourceMode(settings.Sync.SourceDefault))
 				u.syncDefaultDirection = sanitizeSyncDirection(syncDirection(settings.Sync.DirectionDefault))
 				u.autoSaveRemote = settings.Sync.AutoSaveRemote
+				u.mobileSuffixQuickUnlock = settings.Mobile.SuffixQuickUnlock
 				u.state.AutoSaveRemote = u.autoSaveRemote
 				u.debugLogHeaderBounds = settings.Debug.LogHeaderBounds
 				return
@@ -303,6 +317,9 @@ func (u *ui) saveSettings() {
 			SourceDefault:    string(u.syncDefaultSourceMode),
 			DirectionDefault: string(u.syncDefaultDirection),
 			AutoSaveRemote:   u.autoSaveRemote,
+		},
+		Mobile: mobileSettings{
+			SuffixQuickUnlock: u.mobileSuffixQuickUnlock,
 		},
 		Debug: debugSettings{
 			LogHeaderBounds: u.debugLogHeaderBounds,

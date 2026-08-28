@@ -74,6 +74,108 @@ func TestCreateSaveAsLockAndUnlockRoundTripsVault(t *testing.T) {
 	}
 }
 
+func TestQuickLockUnlockKeepsKeyOnlyUntilQuickUnlockCompletes(t *testing.T) {
+	t.Parallel()
+
+	key := vault.MasterKey{Password: "correct horse battery staple", KeyFileData: []byte("key-file")}
+	model := vault.Model{Entries: []vault.Entry{{ID: "entry-1", Title: "Vault Console", Password: "token-1"}}}
+	var sess Manager
+	if err := sess.Create(model, key); err != nil {
+		t.Fatalf("Create() error = %v", err)
+	}
+	if err := sess.QuickLock(); err != nil {
+		t.Fatalf("QuickLock() error = %v", err)
+	}
+	if !sess.QuickUnlockAvailable() {
+		t.Fatal("QuickUnlockAvailable() = false, want true")
+	}
+	if err := sess.QuickUnlock(); err != nil {
+		t.Fatalf("QuickUnlock() error = %v", err)
+	}
+	current, err := sess.Current()
+	if err != nil {
+		t.Fatalf("Current() error = %v", err)
+	}
+	if got := current.Entries[0].Password; got != "token-1" {
+		t.Fatalf("Current().Entries[0].Password = %q, want token-1", got)
+	}
+}
+
+func TestQuickUnlockWithSuffixUsesFinalThreeCharacters(t *testing.T) {
+	t.Parallel()
+
+	var sess Manager
+	if err := sess.Create(vault.Model{}, vault.MasterKey{Password: "correct horse battery staple"}); err != nil {
+		t.Fatalf("Create() error = %v", err)
+	}
+	if err := sess.QuickLock(); err != nil {
+		t.Fatalf("QuickLock() error = %v", err)
+	}
+	if !sess.QuickUnlockSuffixAvailable() {
+		t.Fatal("QuickUnlockSuffixAvailable() = false, want true")
+	}
+	if err := sess.QuickUnlockWithSuffix("ple"); err != nil {
+		t.Fatalf("QuickUnlockWithSuffix(correct suffix) error = %v", err)
+	}
+	if sess.IsLocked() {
+		t.Fatal("IsLocked() = true after correct quick-unlock suffix")
+	}
+}
+
+func TestWrongQuickUnlockSuffixDestroysQuickUnlock(t *testing.T) {
+	t.Parallel()
+
+	var sess Manager
+	if err := sess.Create(vault.Model{}, vault.MasterKey{Password: "correct horse battery staple"}); err != nil {
+		t.Fatalf("Create() error = %v", err)
+	}
+	if err := sess.QuickLock(); err != nil {
+		t.Fatalf("QuickLock() error = %v", err)
+	}
+	if err := sess.QuickUnlockWithSuffix("bad"); !errors.Is(err, ErrQuickUnlockFailed) {
+		t.Fatalf("QuickUnlockWithSuffix(wrong suffix) error = %v, want ErrQuickUnlockFailed", err)
+	}
+	if sess.QuickUnlockAvailable() {
+		t.Fatal("QuickUnlockAvailable() = true after wrong suffix, want false")
+	}
+	if err := sess.QuickUnlock(); !errors.Is(err, ErrQuickUnlockUnavailable) {
+		t.Fatalf("QuickUnlock() after wrong suffix error = %v, want ErrQuickUnlockUnavailable", err)
+	}
+}
+
+func TestExplicitLockDestroysQuickUnlock(t *testing.T) {
+	t.Parallel()
+
+	var sess Manager
+	if err := sess.Create(vault.Model{}, vault.MasterKey{Password: "correct horse battery staple"}); err != nil {
+		t.Fatalf("Create() error = %v", err)
+	}
+	if err := sess.QuickLock(); err != nil {
+		t.Fatalf("QuickLock() error = %v", err)
+	}
+	if err := sess.Lock(); err != nil {
+		t.Fatalf("Lock() error = %v", err)
+	}
+	if sess.QuickUnlockAvailable() {
+		t.Fatal("QuickUnlockAvailable() = true after explicit Lock(), want false")
+	}
+}
+
+func TestQuickUnlockSuffixRequiresThreePasswordCharacters(t *testing.T) {
+	t.Parallel()
+
+	var sess Manager
+	if err := sess.Create(vault.Model{}, vault.MasterKey{Password: "ab", KeyFileData: []byte("key-file")}); err != nil {
+		t.Fatalf("Create() error = %v", err)
+	}
+	if err := sess.QuickLock(); err != nil {
+		t.Fatalf("QuickLock() error = %v", err)
+	}
+	if sess.QuickUnlockSuffixAvailable() {
+		t.Fatal("QuickUnlockSuffixAvailable() = true for two-character password, want false")
+	}
+}
+
 func TestOpenLoadsExistingKDBXFromDisk(t *testing.T) {
 	t.Parallel()
 
@@ -900,7 +1002,7 @@ func TestSaveUsesRemoteTargetWhenVaultWasOpenedFromWebDAV(t *testing.T) {
 	}
 }
 
-func TestChangeMasterKeyReencryptsSavedAndLockedVault(t *testing.T) {
+func TestChangeMasterKeyReencryptsSavedAndQuickLockedVault(t *testing.T) {
 	t.Parallel()
 
 	originalKey := vault.MasterKey{Password: "old-password"}
@@ -930,11 +1032,14 @@ func TestChangeMasterKeyReencryptsSavedAndLockedVault(t *testing.T) {
 	if err := sess.SaveAs(path); err != nil {
 		t.Fatalf("SaveAs() error = %v", err)
 	}
-	if err := sess.Lock(); err != nil {
-		t.Fatalf("Lock() error = %v", err)
+	if err := sess.QuickLock(); err != nil {
+		t.Fatalf("QuickLock() error = %v", err)
 	}
 	if err := sess.ChangeMasterKey(updatedKey); err != nil {
 		t.Fatalf("ChangeMasterKey() error = %v", err)
+	}
+	if sess.QuickUnlockAvailable() {
+		t.Fatal("QuickUnlockAvailable() = true after ChangeMasterKey(), want false")
 	}
 	if err := sess.Save(); err != nil {
 		t.Fatalf("Save() error = %v", err)

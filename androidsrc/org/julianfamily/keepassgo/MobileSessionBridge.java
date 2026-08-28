@@ -1,0 +1,236 @@
+package org.julianfamily.keepassgo;
+
+import android.Manifest;
+import android.app.Activity;
+import android.app.KeyguardManager;
+import android.content.Context;
+import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.hardware.biometrics.BiometricManager;
+import android.hardware.biometrics.BiometricPrompt;
+import android.hardware.fingerprint.FingerprintManager;
+import android.os.Build;
+import android.os.CancellationSignal;
+import android.security.keystore.KeyGenParameterSpec;
+import android.security.keystore.KeyProperties;
+
+import java.nio.charset.StandardCharsets;
+import java.security.KeyPair;
+import java.security.KeyPairGenerator;
+import java.security.KeyStore;
+import java.security.PrivateKey;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+import javax.crypto.Cipher;
+
+public final class MobileSessionBridge {
+    private static final String KEY_ALIAS = "keepassgo-mobile-session-biometric-v1";
+    private static final String TRANSFORMATION = "RSA/ECB/OAEPWithSHA-256AndMGF1Padding";
+    private static final AtomicBoolean LOCK_REQUESTED = new AtomicBoolean(false);
+
+    private static byte[] wrappedToken;
+    private static String biometricToken = "";
+    private static String biometricError = "";
+    private static boolean biometricPending;
+
+    private MobileSessionBridge() {
+    }
+
+    public static synchronized void startSession(Context context, String token) {
+        clearBiometricResult();
+        LOCK_REQUESTED.set(false);
+        try {
+            KeyPair keyPair = getOrCreateKeyPair();
+            Cipher cipher = Cipher.getInstance(TRANSFORMATION);
+            cipher.init(Cipher.ENCRYPT_MODE, keyPair.getPublic());
+            wrappedToken = cipher.doFinal(token.getBytes(StandardCharsets.UTF_8));
+        } catch (Exception err) {
+            wrappedToken = null;
+            biometricError = "Biometric quick unlock could not be prepared.";
+        }
+
+        requestNotificationPermission(context);
+        Intent intent = new Intent(context, KeePassGOSessionService.class);
+        intent.setAction(KeePassGOSessionService.ACTION_START);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            context.startForegroundService(intent);
+        } else {
+            context.startService(intent);
+        }
+    }
+
+    public static void noteActivity(Context context) {
+        Intent intent = new Intent(context, KeePassGOSessionService.class);
+        intent.setAction(KeePassGOSessionService.ACTION_NOTE_ACTIVITY);
+        context.startService(intent);
+    }
+
+    public static boolean consumeLockRequest() {
+        return LOCK_REQUESTED.getAndSet(false);
+    }
+
+    static void markLockRequested(Context context) {
+        LOCK_REQUESTED.set(true);
+        AutofillCacheStore.clear(context);
+    }
+
+    public static void setLocked(Context context, boolean locked) {
+        Intent intent = new Intent(context, KeePassGOSessionService.class);
+        intent.setAction(locked ? KeePassGOSessionService.ACTION_SET_LOCKED : KeePassGOSessionService.ACTION_SET_UNLOCKED);
+        context.startService(intent);
+    }
+
+    public static synchronized void stopSession(Context context) {
+        wrappedToken = null;
+        clearBiometricResult();
+        LOCK_REQUESTED.set(false);
+        context.stopService(new Intent(context, KeePassGOSessionService.class));
+    }
+
+    public static boolean biometricAvailable(Context context) {
+        if (wrappedToken == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
+            return false;
+        }
+        KeyguardManager keyguard = (KeyguardManager) context.getSystemService(Context.KEYGUARD_SERVICE);
+        if (keyguard == null || !keyguard.isDeviceSecure()) {
+            return false;
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            BiometricManager manager = (BiometricManager) context.getSystemService(Context.BIOMETRIC_SERVICE);
+            return manager != null && manager.canAuthenticate() == BiometricManager.BIOMETRIC_SUCCESS;
+        }
+        FingerprintManager manager = (FingerprintManager) context.getSystemService(Context.FINGERPRINT_SERVICE);
+        return manager != null && manager.isHardwareDetected() && manager.hasEnrolledFingerprints();
+    }
+
+    public static synchronized void requestBiometricUnlock(Context context) {
+        clearBiometricResult();
+        if (!(context instanceof Activity)) {
+            biometricError = "Biometric quick unlock requires the KeePassGO window.";
+            return;
+        }
+        if (!biometricAvailable(context)) {
+            biometricError = "No enrolled biometric is available on this device.";
+            return;
+        }
+
+        try {
+            KeyStore keyStore = KeyStore.getInstance("AndroidKeyStore");
+            keyStore.load(null);
+            PrivateKey privateKey = (PrivateKey) keyStore.getKey(KEY_ALIAS, null);
+            if (privateKey == null || wrappedToken == null) {
+                biometricError = "Biometric quick unlock expired. Use the full master key.";
+                return;
+            }
+            Cipher cipher = Cipher.getInstance(TRANSFORMATION);
+            cipher.init(Cipher.DECRYPT_MODE, privateKey);
+            BiometricPrompt prompt = new BiometricPrompt.Builder(context)
+                    .setTitle("Unlock KeePassGO")
+                    .setSubtitle("Confirm your identity to unlock this vault")
+                    .setNegativeButton("Use master key", context.getMainExecutor(), (dialog, which) -> setBiometricError("Biometric unlock canceled."))
+                    .build();
+            biometricPending = true;
+            prompt.authenticate(
+                    new BiometricPrompt.CryptoObject(cipher),
+                    new CancellationSignal(),
+                    context.getMainExecutor(),
+                    new BiometricPrompt.AuthenticationCallback() {
+                        @Override
+                        public void onAuthenticationSucceeded(BiometricPrompt.AuthenticationResult result) {
+                            try {
+                                Cipher resultCipher = result.getCryptoObject() == null ? null : result.getCryptoObject().getCipher();
+                                if (resultCipher == null) {
+                                    setBiometricError("Biometric quick unlock did not return a secure cipher.");
+                                    return;
+                                }
+                                setBiometricToken(new String(resultCipher.doFinal(wrappedToken), StandardCharsets.UTF_8));
+                            } catch (Exception err) {
+                                setBiometricError("Biometric quick unlock expired. Use the full master key.");
+                            }
+                        }
+
+                        @Override
+                        public void onAuthenticationError(int errorCode, CharSequence errString) {
+                            setBiometricError(errString == null ? "Biometric unlock failed." : errString.toString());
+                        }
+
+                        @Override
+                        public void onAuthenticationFailed() {
+                            // The platform prompt allows another biometric scan. No vault
+                            // key or session token is released by a failed scan.
+                        }
+                    }
+            );
+        } catch (Exception err) {
+            biometricError = "Biometric quick unlock could not be started.";
+            biometricPending = false;
+        }
+    }
+
+    public static synchronized String consumeBiometricToken() {
+        String result = biometricToken;
+        biometricToken = "";
+        return result;
+    }
+
+    public static synchronized String consumeBiometricError() {
+        String result = biometricError;
+        biometricError = "";
+        return result;
+    }
+
+    public static synchronized boolean biometricPending() {
+        return biometricPending;
+    }
+
+    private static synchronized void setBiometricToken(String token) {
+        biometricToken = token;
+        biometricError = "";
+        biometricPending = false;
+    }
+
+    private static synchronized void setBiometricError(String message) {
+        biometricToken = "";
+        biometricError = message;
+        biometricPending = false;
+    }
+
+    private static void clearBiometricResult() {
+        biometricToken = "";
+        biometricError = "";
+        biometricPending = false;
+    }
+
+    private static KeyPair getOrCreateKeyPair() throws Exception {
+        KeyStore keyStore = KeyStore.getInstance("AndroidKeyStore");
+        keyStore.load(null);
+        if (keyStore.containsAlias(KEY_ALIAS)) {
+            return new KeyPair(keyStore.getCertificate(KEY_ALIAS).getPublicKey(), (PrivateKey) keyStore.getKey(KEY_ALIAS, null));
+        }
+
+        KeyPairGenerator generator = KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_RSA, "AndroidKeyStore");
+        KeyGenParameterSpec.Builder builder = new KeyGenParameterSpec.Builder(KEY_ALIAS, KeyProperties.PURPOSE_DECRYPT)
+                .setKeySize(2048)
+                .setDigests(KeyProperties.DIGEST_SHA256, KeyProperties.DIGEST_SHA1)
+                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_RSA_OAEP)
+                .setUserAuthenticationRequired(true)
+                .setInvalidatedByBiometricEnrollment(true);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            builder.setUserAuthenticationParameters(0, KeyProperties.AUTH_BIOMETRIC_STRONG);
+        } else {
+            builder.setUserAuthenticationValidityDurationSeconds(-1);
+        }
+        generator.initialize(builder.build());
+        return generator.generateKeyPair();
+    }
+
+    private static void requestNotificationPermission(Context context) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU || !(context instanceof Activity)) {
+            return;
+        }
+        Activity activity = (Activity) context;
+        if (activity.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            activity.requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 4027);
+        }
+    }
+}

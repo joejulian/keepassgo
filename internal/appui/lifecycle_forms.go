@@ -9,7 +9,9 @@ import (
 	"runtime"
 	"strings"
 
+	"gioui.org/io/key"
 	"gioui.org/layout"
+	"gioui.org/op"
 	"gioui.org/op/clip"
 	"gioui.org/op/paint"
 	"gioui.org/unit"
@@ -1290,6 +1292,52 @@ func (u *ui) unlockPanel(gtx layout.Context) layout.Dimensions {
 			return targetCard(gtx)
 		}),
 	)
+}
+
+func (u *ui) quickUnlockPanel(gtx layout.Context) layout.Dimensions {
+	rows := []layout.FlexChild{
+		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+			if !u.mobileSession.biometricAvailable {
+				lbl := material.Label(u.theme, unit.Sp(12), "Biometric unlock is unavailable until a device biometric is enrolled.")
+				lbl.Color = mutedColor
+				return lbl.Layout(gtx)
+			}
+			label := "Unlock with Biometrics"
+			if u.mobileSession.biometricPending {
+				label = "Waiting for Biometrics…"
+			}
+			return tonedButton(gtx, u.theme, &u.biometricUnlockVault, label)
+		}),
+	}
+	if u.quickUnlockSuffixAvailable() {
+		rows = append(rows,
+			layout.Rigid(layout.Spacer{Height: unit.Dp(10)}.Layout),
+			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+				dims := labeledEditorHelp(
+					u.theme,
+					"Last 3 Password Characters",
+					"One incorrect attempt ends Quick Unlock and requires the full master key.",
+					&u.quickUnlockSuffix,
+					true,
+				)(gtx)
+				if u.requestQuickUnlockFocus {
+					gtx.Execute(key.FocusCmd{Tag: &u.quickUnlockSuffix})
+					gtx.Execute(op.InvalidateCmd{})
+					u.requestQuickUnlockFocus = false
+				}
+				return dims
+			}),
+			layout.Rigid(layout.Spacer{Height: unit.Dp(6)}.Layout),
+			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+				return tonedButton(gtx, u.theme, &u.quickUnlockVault, "Unlock with Last 3 Characters")
+			}),
+		)
+	}
+	return compactCard(gtx, func(gtx layout.Context) layout.Dimensions {
+		return layout.UniformInset(unit.Dp(10)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+			return layout.Flex{Axis: layout.Vertical}.Layout(gtx, rows...)
+		})
+	})
 }
 
 func (u *ui) masterPasswordField(gtx layout.Context, help string) layout.Dimensions {

@@ -49,7 +49,7 @@ CONTAINER_SIGNPASSFILE_MOUNT += -v "$(dir $(abspath $(SIGNPASS_FILE))):$(dir $(a
 CONTAINER_SIGN_ARGS += SIGNPASS_FILE="$(abspath $(SIGNPASS_FILE))"
 endif
 
-.PHONY: apk apk-local apk-release android-signing-lineage-test apk-container apk-container-image archlinux-pkgbuild browser-bridge browser-extension-validate browser-extension-firefox-dir browser-extension-firefox-lint browser-extension-firefox-build browser-extension-firefox-run browser-extension-firefox-sign
+.PHONY: apk apk-local apk-release android-java-test android-signing-lineage-test apk-container apk-container-image archlinux-pkgbuild browser-bridge browser-extension-validate browser-extension-firefox-dir browser-extension-firefox-lint browser-extension-firefox-build browser-extension-firefox-run browser-extension-firefox-sign
 apk:
 	@if [ -x "$(JAVA_HOME)/bin/java" ] && "$(JAVA_HOME)/bin/java" -version 2>&1 | grep -q 'version "25'; then \
 		$(MAKE) apk-local JAVA_HOME="$(JAVA_HOME)"; \
@@ -102,6 +102,15 @@ apk-release:
 
 android-signing-lineage-test:
 	@ANDROID_SDK_ROOT="$(ANDROID_SDK_ROOT)" JAVA_HOME="$(JAVA_HOME)" scripts/android_signing_lineage_test.sh
+
+android-java-test:
+	@test -x "$(JAVA_HOME)/bin/javac" || { echo "JAVA_HOME must point to a working JDK install"; exit 1; }
+	@sh -ec 'tmpdir=$$(mktemp -d); \
+		trap "rm -r -- $$tmpdir" EXIT; \
+		"$(JAVA_HOME)/bin/javac" -d "$$tmpdir" \
+			androidsrc/org/julianfamily/keepassgo/MobileSessionTimeoutState.java \
+			androidtestsrc/org/julianfamily/keepassgo/MobileSessionTimeoutStateBehaviorTest.java; \
+		"$(JAVA_HOME)/bin/java" -cp "$$tmpdir" org.julianfamily.keepassgo.MobileSessionTimeoutStateBehaviorTest'
 
 apk-container: apk-container-image
 	@command -v docker >/dev/null 2>&1 || { echo "docker is required for apk-container"; exit 1; }
