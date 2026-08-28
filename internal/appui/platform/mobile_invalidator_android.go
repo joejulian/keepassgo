@@ -8,6 +8,6 @@ package platform
 import "C"
 
 //export Java_org_julianfamily_keepassgo_MobileSessionBridge_nativeRequestFrame
-func Java_org_julianfamily_keepassgo_MobileSessionBridge_nativeRequestFrame(_ *C.JNIEnv, _ C.jclass) {
+func Java_org_julianfamily_keepassgo_MobileSessionBridge_nativeRequestFrame(jniEnv *C.JNIEnv, javaClass C.jclass) {
 	notifyMobileSessionInvalidator()
 }
