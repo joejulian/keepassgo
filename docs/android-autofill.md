@@ -73,6 +73,38 @@ Expected behavior:
   the target rejects accessibility text actions, KeePassGO shows a visible
   explanation instead of silently doing nothing.
 
+## Selected-Text Fallback
+
+User story:
+
+- When Android offers text-processing actions for a writable field, the user
+  should be able to replace selected placeholder text with one username or
+  password chosen from KeePassGO.
+- Choosing a username must never also insert a password, and choosing a
+  password must never expose it in the credential picker.
+
+Expected behavior:
+
+- Select existing text in a writable field, long-press it, open the overflow
+  menu if necessary, and choose **KeePassGO Username** or
+  **KeePassGO Password**.
+- KeePassGO shows an explicit credential picker tied to the calling app
+  package. The selected value replaces only the text selection that launched
+  the action.
+- Read-only text, malformed requests, requests with no selected text, and
+  requests without a verifiable calling package are rejected.
+- The picker is private to KeePassGO, blocks screenshots and non-system
+  overlays, never renders passwords, and re-reads the chosen entry from the
+  live autofill cache before returning a value. A picker left open when the
+  vault locks therefore cannot return its stale in-memory credential.
+
+Android controls whether these actions appear. A target field must support
+text selection and have a view ID. On Android 11 and newer, the target app's
+package-visibility policy must also allow discovery of third-party
+`ACTION_PROCESS_TEXT` handlers. Empty fields, password widgets that suppress
+selection, custom views without IDs, and apps that hide process-text handlers
+cannot expose these actions; use KeePassGO Accessibility Fill for those forms.
+
 ## Share-Driven Lookup
 
 User story:
