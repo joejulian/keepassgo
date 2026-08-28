@@ -133,12 +133,17 @@ public final class KeePassGOAutofillPickerActivity extends Activity {
         ));
 
         allEntries.clear();
+        AutofillFieldPlan<AutofillId> fieldPlan = AutofillFieldPlan.of(usernameID, passwordID);
         for (AutofillCacheStore.Entry entry : AutofillCacheStore.chooserCandidates(this, matchTarget)) {
-            if (processTextField == null || !ProcessTextFillRequest.valueFor(
+            if (accessibilityRequestToken != null && !accessibilityRequestToken.isEmpty()) {
+                allEntries.add(entry);
+            } else if (processTextField != null && !ProcessTextFillRequest.valueFor(
                     processTextField,
                     entry.username,
                     entry.password
             ).isEmpty()) {
+                allEntries.add(entry);
+            } else if (processTextField == null && fieldPlan.canFill(entry.username, entry.password)) {
                 allEntries.add(entry);
             }
         }
@@ -270,9 +275,18 @@ public final class KeePassGOAutofillPickerActivity extends Activity {
             finish();
             return;
         }
-        if (passwordID == null) {
+        if (usernameID == null && passwordID == null) {
             setResult(Activity.RESULT_CANCELED);
             finish();
+            return;
+        }
+        AutofillFieldPlan<AutofillId> fieldPlan = AutofillFieldPlan.of(usernameID, passwordID);
+        if (!fieldPlan.canFill(entry.username, entry.password)) {
+            Toast.makeText(
+                    this,
+                    "That entry has no value for the current login step.",
+                    Toast.LENGTH_LONG
+            ).show();
             return;
         }
         if (matchTarget != null && matchTarget.startsWith("androidapp://")) {
@@ -284,7 +298,9 @@ public final class KeePassGOAutofillPickerActivity extends Activity {
         if (usernameID != null && entry.username != null && !entry.username.isEmpty()) {
             dataset.setValue(usernameID, AutofillValue.forText(entry.username));
         }
-        dataset.setValue(passwordID, AutofillValue.forText(entry.password));
+        if (passwordID != null) {
+            dataset.setValue(passwordID, AutofillValue.forText(entry.password));
+        }
 
         Intent result = new Intent();
         result.putExtra(AutofillManager.EXTRA_AUTHENTICATION_RESULT, dataset.build());

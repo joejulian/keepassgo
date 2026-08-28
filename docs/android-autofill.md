@@ -39,6 +39,12 @@ Expected behavior:
 - Numeric password fields are recognized, while one-time-code and verification
   fields are excluded so a stored password is not offered to a second-factor
   prompt.
+- Username- or email-only first steps receive username datasets without
+  requiring a password field to be visible. Password-only second steps receive
+  password datasets, so apps can keep one autofill session across a multi-step
+  login.
+- A credential is offered only when it has a value for at least one field in
+  the current login step.
 - Inline suggestions show only the entry title and username. Password values
   remain fill payloads and are never rendered in the keyboard suggestion.
 - Unsupported Android versions and keyboards continue to receive the existing
