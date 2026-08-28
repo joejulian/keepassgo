@@ -20,13 +20,20 @@ import java.security.KeyPair;
 import java.security.KeyPairGenerator;
 import java.security.KeyStore;
 import java.security.PrivateKey;
+import java.security.spec.MGF1ParameterSpec;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import javax.crypto.Cipher;
+import javax.crypto.spec.OAEPParameterSpec;
+import javax.crypto.spec.PSource;
 
 public final class MobileSessionBridge {
     private static final String KEY_ALIAS = "keepassgo-mobile-session-biometric-v1";
     private static final String TRANSFORMATION = "RSA/ECB/OAEPWithSHA-256AndMGF1Padding";
+    // Android providers otherwise disagree on the implicit MGF1 digest. SHA-1
+    // is used only for OAEP's mask function; the message digest remains SHA-256.
+    private static final OAEPParameterSpec OAEP_PARAMETERS = new OAEPParameterSpec(
+            "SHA-256", "MGF1", MGF1ParameterSpec.SHA1, PSource.PSpecified.DEFAULT);
     private static final String PREFERENCES = "keepassgo-mobile-session";
     private static final String NOTIFICATION_PERMISSION_REQUESTED = "notification-permission-requested";
     private static final AtomicBoolean LOCK_REQUESTED = new AtomicBoolean(false);
@@ -45,7 +52,7 @@ public final class MobileSessionBridge {
         try {
             KeyPair keyPair = getOrCreateKeyPair();
             Cipher cipher = Cipher.getInstance(TRANSFORMATION);
-            cipher.init(Cipher.ENCRYPT_MODE, keyPair.getPublic());
+            cipher.init(Cipher.ENCRYPT_MODE, keyPair.getPublic(), OAEP_PARAMETERS);
             wrappedToken = cipher.doFinal(token.getBytes(StandardCharsets.UTF_8));
         } catch (Exception err) {
             wrappedToken = null;
@@ -143,7 +150,7 @@ public final class MobileSessionBridge {
                 return;
             }
             Cipher cipher = Cipher.getInstance(TRANSFORMATION);
-            cipher.init(Cipher.DECRYPT_MODE, privateKey);
+            cipher.init(Cipher.DECRYPT_MODE, privateKey, OAEP_PARAMETERS);
             BiometricPrompt prompt = new BiometricPrompt.Builder(activity)
                     .setTitle("Unlock KeePassGO")
                     .setSubtitle("Confirm your identity to unlock this vault")
@@ -241,7 +248,7 @@ public final class MobileSessionBridge {
             if (privateKey != null && keyStore.getCertificate(KEY_ALIAS) != null) {
                 try {
                     Cipher probe = Cipher.getInstance(TRANSFORMATION);
-                    probe.init(Cipher.DECRYPT_MODE, privateKey);
+                    probe.init(Cipher.DECRYPT_MODE, privateKey, OAEP_PARAMETERS);
                     return new KeyPair(keyStore.getCertificate(KEY_ALIAS).getPublicKey(), privateKey);
                 } catch (KeyPermanentlyInvalidatedException err) {
                     // Enrollment changes invalidate the previous private key.
