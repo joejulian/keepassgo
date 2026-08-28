@@ -96,13 +96,15 @@ final class AndroidInlineSuggestions {
                     inline
             );
         }
-        dataset.setValue(
-                passwordID,
-                AutofillValue.forText(password == null ? "" : password),
-                menuPresentation,
-                inline
-        );
-        return true;
+        if (passwordID != null) {
+            dataset.setValue(
+                    passwordID,
+                    AutofillValue.forText(password == null ? "" : password),
+                    menuPresentation,
+                    inline
+            );
+        }
+        return usernameID != null || passwordID != null;
     }
 
     boolean setAuthentication(

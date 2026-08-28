@@ -57,6 +57,10 @@ public final class KeePassGOAutofillService extends AutofillService {
             AssistStructure structure = contexts.get(contexts.size() - 1).getStructure();
             ParsedFields fields = new ParsedFields();
             ParsedTarget target = parseWindow(structure, fields);
+            AutofillFieldPlan<AutofillId> fieldPlan = AutofillFieldPlan.of(
+                    fields.usernameId,
+                    fields.passwordId
+            );
             Log.i(
                     TAG,
                     "parsed target=" + target.matchTarget
@@ -64,8 +68,8 @@ public final class KeePassGOAutofillService extends AutofillService {
                             + " usernameId=" + fields.usernameId
                             + " passwordId=" + fields.passwordId
             );
-            if (fields.passwordId == null) {
-                Log.i(TAG, "no password field found");
+            if (fieldPlan.isEmpty()) {
+                Log.i(TAG, "no username or password field found");
                 callback.onSuccess(null);
                 return;
             }
@@ -76,10 +80,16 @@ public final class KeePassGOAutofillService extends AutofillService {
             }
 
             AutofillCacheStore.Entry entry = findBoundEntry(target.matchTarget);
+            if (entry != null && !fieldPlan.canFill(entry.username, entry.password)) {
+                entry = null;
+            }
             if (entry == null) {
-                List<AutofillCacheStore.Entry> candidates = AutofillCacheStore.relevantCandidates(this, target.matchTarget);
+                List<AutofillCacheStore.Entry> candidates = fillableCandidates(
+                        AutofillCacheStore.relevantCandidates(this, target.matchTarget),
+                        fieldPlan
+                );
                 if (candidates.isEmpty()) {
-                    FillResponse chooser = chooserResponse(target, fields, inlineSuggestions);
+                    FillResponse chooser = chooserResponse(target, fieldPlan, inlineSuggestions);
                     if (chooser == null) {
                         Log.i(TAG, "no autofill cache match");
                         callback.onSuccess(null);
@@ -91,7 +101,7 @@ public final class KeePassGOAutofillService extends AutofillService {
                 }
                 if (candidates.size() > 1) {
                     Log.i(TAG, "returning " + candidates.size() + " scoped autofill datasets for " + target.matchTarget);
-                    callback.onSuccess(candidatesFillResponse(candidates, fields, inlineSuggestions));
+                    callback.onSuccess(candidatesFillResponse(candidates, fieldPlan, inlineSuggestions));
                     return;
                 }
                 entry = candidates.get(0);
@@ -103,7 +113,7 @@ public final class KeePassGOAutofillService extends AutofillService {
             }
             Log.i(TAG, "matched entry title=" + entry.title + " user=" + entry.username + " host=" + entry.host);
 
-            FillResponse response = directFillResponse(entry, fields, inlineSuggestions);
+            FillResponse response = directFillResponse(entry, fieldPlan, inlineSuggestions);
             Log.i(TAG, "returning dataset");
             callback.onSuccess(response);
         } catch (Exception err) {
@@ -131,29 +141,29 @@ public final class KeePassGOAutofillService extends AutofillService {
 
     private FillResponse directFillResponse(
             AutofillCacheStore.Entry entry,
-            ParsedFields fields,
+            AutofillFieldPlan<AutofillId> fieldPlan,
             AndroidInlineSuggestions inlineSuggestions
     ) {
         return new FillResponse.Builder()
-                .addDataset(datasetForEntry(entry, fields, inlineSuggestions))
+                .addDataset(datasetForEntry(entry, fieldPlan, inlineSuggestions))
                 .build();
     }
 
     private FillResponse candidatesFillResponse(
             List<AutofillCacheStore.Entry> entries,
-            ParsedFields fields,
+            AutofillFieldPlan<AutofillId> fieldPlan,
             AndroidInlineSuggestions inlineSuggestions
     ) {
         FillResponse.Builder response = new FillResponse.Builder();
         for (AutofillCacheStore.Entry entry : entries) {
-            response.addDataset(datasetForEntry(entry, fields, inlineSuggestions));
+            response.addDataset(datasetForEntry(entry, fieldPlan, inlineSuggestions));
         }
         return response.build();
     }
 
     private Dataset datasetForEntry(
             AutofillCacheStore.Entry entry,
-            ParsedFields fields,
+            AutofillFieldPlan<AutofillId> fieldPlan,
             AndroidInlineSuggestions inlineSuggestions
     ) {
         RemoteViews presentation = new RemoteViews(getPackageName(), android.R.layout.simple_list_item_1);
@@ -169,9 +179,9 @@ public final class KeePassGOAutofillService extends AutofillService {
         boolean hasInlineValues = inlineSuggestions != null
                 && inlineSuggestions.setDatasetValues(
                 dataset,
-                fields.usernameId,
+                fieldPlan.usernameID(),
                 entry.username,
-                fields.passwordId,
+                fieldPlan.passwordID(),
                 entry.password,
                 presentation,
                 title,
@@ -179,29 +189,34 @@ public final class KeePassGOAutofillService extends AutofillService {
                 appAttributionIntent(entry.id)
         );
         if (!hasInlineValues) {
-            if (fields.usernameId != null) {
+            if (fieldPlan.usernameID() != null) {
                 dataset.setValue(
-                        fields.usernameId,
+                        fieldPlan.usernameID(),
                         AutofillValue.forText(entry.username == null ? "" : entry.username)
                 );
             }
-            dataset.setValue(
-                    fields.passwordId,
-                    AutofillValue.forText(entry.password == null ? "" : entry.password)
-            );
+            if (fieldPlan.passwordID() != null) {
+                dataset.setValue(
+                        fieldPlan.passwordID(),
+                        AutofillValue.forText(entry.password == null ? "" : entry.password)
+                );
+            }
         }
         return dataset.build();
     }
 
     private FillResponse chooserResponse(
             ParsedTarget target,
-            ParsedFields fields,
+            AutofillFieldPlan<AutofillId> fieldPlan,
             AndroidInlineSuggestions inlineSuggestions
     ) {
-        if (fields.passwordId == null) {
+        if (fieldPlan.isEmpty()) {
             return null;
         }
-        List<AutofillCacheStore.Entry> candidates = AutofillCacheStore.chooserCandidates(this, target.matchTarget);
+        List<AutofillCacheStore.Entry> candidates = fillableCandidates(
+                AutofillCacheStore.chooserCandidates(this, target.matchTarget),
+                fieldPlan
+        );
         if (candidates.isEmpty()) {
             return null;
         }
@@ -212,8 +227,8 @@ public final class KeePassGOAutofillService extends AutofillService {
         Intent intent = new Intent(this, KeePassGOAutofillPickerActivity.class);
         intent.putExtra(KeePassGOAutofillPickerActivity.EXTRA_TARGET, target.matchTarget);
         intent.putExtra(KeePassGOAutofillPickerActivity.EXTRA_PACKAGE_NAME, target.packageName);
-        intent.putExtra(KeePassGOAutofillPickerActivity.EXTRA_USERNAME_ID, fields.usernameId);
-        intent.putExtra(KeePassGOAutofillPickerActivity.EXTRA_PASSWORD_ID, fields.passwordId);
+        intent.putExtra(KeePassGOAutofillPickerActivity.EXTRA_USERNAME_ID, fieldPlan.usernameID());
+        intent.putExtra(KeePassGOAutofillPickerActivity.EXTRA_PASSWORD_ID, fieldPlan.passwordID());
 
         PendingIntent pendingIntent = PendingIntent.getActivity(
                 this,
@@ -222,12 +237,7 @@ public final class KeePassGOAutofillService extends AutofillService {
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_MUTABLE
         );
 
-        AutofillId[] ids;
-        if (fields.usernameId != null) {
-            ids = new AutofillId[]{fields.usernameId, fields.passwordId};
-        } else {
-            ids = new AutofillId[]{fields.passwordId};
-        }
+        AutofillId[] ids = fieldPlan.IDs().toArray(new AutofillId[0]);
         FillResponse.Builder response = new FillResponse.Builder();
         boolean hasInlineAuthentication = inlineSuggestions != null
                 && inlineSuggestions.setAuthentication(
@@ -243,6 +253,19 @@ public final class KeePassGOAutofillService extends AutofillService {
             response.setAuthentication(ids, pendingIntent.getIntentSender(), presentation);
         }
         return response.build();
+    }
+
+    private static List<AutofillCacheStore.Entry> fillableCandidates(
+            List<AutofillCacheStore.Entry> entries,
+            AutofillFieldPlan<AutofillId> fieldPlan
+    ) {
+        List<AutofillCacheStore.Entry> fillable = new ArrayList<>();
+        for (AutofillCacheStore.Entry entry : entries) {
+            if (fieldPlan.canFill(entry.username, entry.password)) {
+                fillable.add(entry);
+            }
+        }
+        return fillable;
     }
 
     private PendingIntent appAttributionIntent(String key) {
