@@ -172,9 +172,6 @@ upstream tools where it fits KeePassGO's security model.
 - Android autofill approval and visibility:
   add stronger first-fill approval, visible candidate/missing/blocked states,
   app privacy controls, and a real-app reliability regression suite.
-- Android manual accessibility fill:
-  replace automatic accessibility filling with an explicit user-triggered
-  credential picker that can fill apps which do not cooperate with autofill.
 - Android selected-text fill:
   add a long-press text-selection action for filling a chosen username or
   password into one field at a time.
@@ -499,18 +496,16 @@ Exit criteria:
 - Focus and accessibility states are visible and intentional.
 - `go test ./...` passes.
 
-### Segment 21: Accessibility Fill Generalization
+### Segment 21: Accessibility Fill Policy
 
 Scope:
-- Extend Android accessibility-based fill beyond the current Chrome demo path.
 - Support package-specific rules so apps with stable package identities can have tailored matching behavior.
-- Support view-id matching so custom login forms can be identified more reliably than by generic hints alone.
 - Support app allowlists so only approved apps/packages are eligible for accessibility-based credential fill.
-- Require an approval step before filling into a newly seen app/package unless the user has already made a persistent decision.
+- Let users persist allow or deny decisions for newly seen apps/packages; the
+  current manual picker remains the per-fill approval when no decision exists.
 
 Exit criteria:
-- The design for package-specific rules, view-id matching, app allowlists, and first-fill approval is implemented or broken into executable sub-slices.
-- Accessibility fill no longer depends solely on Chrome-style generic username/password heuristics.
+- Package-specific rules, app allowlists, and persistent approval decisions are implemented.
 - New app/package fill attempts can be allowed, denied, or made persistent by the user.
 - `go test ./...` passes.
 

@@ -1,13 +1,17 @@
 package org.julianfamily.keepassgo;
 
+import android.app.ActionBar;
 import android.app.Activity;
 import android.content.Intent;
+import android.os.Build;
 import android.os.Bundle;
 import android.text.Editable;
 import android.text.TextWatcher;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
+import android.view.WindowInsets;
+import android.view.WindowInsetsController;
 import android.view.autofill.AutofillId;
 import android.view.autofill.AutofillManager;
 import android.view.autofill.AutofillValue;
@@ -29,6 +33,7 @@ public final class KeePassGOAutofillPickerActivity extends Activity {
     static final String EXTRA_PACKAGE_NAME = "org.julianfamily.keepassgo.extra.AUTOFILL_PACKAGE";
     static final String EXTRA_USERNAME_ID = "org.julianfamily.keepassgo.extra.USERNAME_ID";
     static final String EXTRA_PASSWORD_ID = "org.julianfamily.keepassgo.extra.PASSWORD_ID";
+    static final String EXTRA_ACCESSIBILITY_REQUEST_TOKEN = "org.julianfamily.keepassgo.extra.ACCESSIBILITY_REQUEST_TOKEN";
 
     private final List<AutofillCacheStore.Entry> allEntries = new ArrayList<>();
     private final List<AutofillCacheStore.Entry> visibleEntries = new ArrayList<>();
@@ -37,21 +42,53 @@ public final class KeePassGOAutofillPickerActivity extends Activity {
     private String packageName = "";
     private AutofillId usernameID;
     private AutofillId passwordID;
+    private String accessibilityRequestToken = "";
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+
+        ActionBar actionBar = getActionBar();
+        if (actionBar != null) {
+            actionBar.hide();
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            WindowInsetsController controller = getWindow().getInsetsController();
+            if (controller != null) {
+                controller.setSystemBarsAppearance(
+                        WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS,
+                        WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+                );
+            }
+        } else {
+            getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR);
+        }
 
         Intent intent = getIntent();
         matchTarget = intent.getStringExtra(EXTRA_TARGET);
         packageName = intent.getStringExtra(EXTRA_PACKAGE_NAME);
         usernameID = intent.getParcelableExtra(EXTRA_USERNAME_ID, AutofillId.class);
         passwordID = intent.getParcelableExtra(EXTRA_PASSWORD_ID, AutofillId.class);
+        accessibilityRequestToken = intent.getStringExtra(EXTRA_ACCESSIBILITY_REQUEST_TOKEN);
 
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         int padding = dp(16);
         root.setPadding(padding, padding, padding, padding);
+        root.setOnApplyWindowInsetsListener((view, insets) -> {
+            int topInset;
+            int bottomInset;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                android.graphics.Insets systemBars = insets.getInsets(WindowInsets.Type.systemBars());
+                topInset = systemBars.top;
+                bottomInset = systemBars.bottom;
+            } else {
+                topInset = insets.getSystemWindowInsetTop();
+                bottomInset = insets.getSystemWindowInsetBottom();
+            }
+            view.setPadding(padding, padding + topInset, padding, padding + bottomInset);
+            return insets;
+        });
 
         TextView title = new TextView(this);
         title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 20);
@@ -133,12 +170,26 @@ public final class KeePassGOAutofillPickerActivity extends Activity {
     }
 
     private void onEntrySelected(AdapterView<?> parent, View view, int position, long id) {
-        if (position < 0 || position >= visibleEntries.size() || passwordID == null) {
+        if (position < 0 || position >= visibleEntries.size()) {
             setResult(Activity.RESULT_CANCELED);
             finish();
             return;
         }
         AutofillCacheStore.Entry entry = visibleEntries.get(position);
+        if (accessibilityRequestToken != null && !accessibilityRequestToken.isEmpty()) {
+            boolean accepted = KeePassGOAccessibilityService.submitPickerSelection(
+                    accessibilityRequestToken,
+                    entry.id
+            );
+            setResult(accepted ? Activity.RESULT_OK : Activity.RESULT_CANCELED);
+            finish();
+            return;
+        }
+        if (passwordID == null) {
+            setResult(Activity.RESULT_CANCELED);
+            finish();
+            return;
+        }
         if (matchTarget != null && matchTarget.startsWith("androidapp://")) {
             AutofillBindingStore.rememberBinding(this, matchTarget, entry.id);
         }
