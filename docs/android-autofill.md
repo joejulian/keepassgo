@@ -48,19 +48,30 @@ Expected behavior:
 
 User story:
 
-- When Android accessibility fallback is needed, KeePassGO should not be
-  limited to Chrome-only URL bar parsing.
-- Apps with stable package identities should still be fillable when an entry
-  carries a matching `AndroidApp*` target.
+- When an app does not cooperate with Android autofill, the user should be able
+  to explicitly ask KeePassGO to fill its visible login form.
+- Merely focusing or editing a field must never cause the accessibility service
+  to choose or inject a credential automatically.
 
 Expected behavior:
 
+- Enable `KeePassGO Accessibility Fill` in Android accessibility settings and
+  assign it to the device's accessibility shortcut/button.
+- Open a login form, invoke the KeePassGO accessibility shortcut, and choose a
+  credential from the KeePassGO picker. Nothing is filled before that choice.
 - Accessibility fallback derives its match target from the web domain when one
   is available.
 - If no web domain is available, accessibility fallback uses the active app
   package as `androidapp://<package>`.
-- The fallback path can therefore fill supported apps that never expose a
-  browser-style URL bar.
+- The selected credential is bound to the package and target that opened the
+  picker, expires after 15 seconds, and can be used only once. Switching to a
+  different app or form cannot consume it.
+- Passwords are never displayed in the picker or written to logs. The service
+  reads the selected entry from KeePassGO's private cache only when it performs
+  the one-shot fill.
+- If Android reports no password field, the vault has no cached candidates, or
+  the target rejects accessibility text actions, KeePassGO shows a visible
+  explanation instead of silently doing nothing.
 
 ## Share-Driven Lookup
 

@@ -110,12 +110,15 @@ android-java-test:
 		trap "rm -r -- $$tmpdir" EXIT; \
 		android_jar="$(ANDROID_SDK_ROOT)/platforms/android-$(ANDROID_TARGET_SDK)/android.jar"; \
 		"$(JAVA_HOME)/bin/javac" -classpath "$$android_jar" -d "$$tmpdir" \
+			androidsrc/org/julianfamily/keepassgo/AccessibilityFillRequestState.java \
 			androidsrc/org/julianfamily/keepassgo/AutofillFallbackTarget.java \
 			androidsrc/org/julianfamily/keepassgo/AutofillFieldClassifier.java \
 			androidsrc/org/julianfamily/keepassgo/MobileSessionTimeoutState.java \
+			androidtestsrc/org/julianfamily/keepassgo/AccessibilityFillRequestStateBehaviorTest.java \
 			androidtestsrc/org/julianfamily/keepassgo/AutofillFallbackTargetBehaviorTest.java \
 			androidtestsrc/org/julianfamily/keepassgo/AutofillFieldClassifierBehaviorTest.java \
 			androidtestsrc/org/julianfamily/keepassgo/MobileSessionTimeoutStateBehaviorTest.java; \
+		"$(JAVA_HOME)/bin/java" -cp "$$tmpdir:$$android_jar" org.julianfamily.keepassgo.AccessibilityFillRequestStateBehaviorTest; \
 		"$(JAVA_HOME)/bin/java" -cp "$$tmpdir:$$android_jar" org.julianfamily.keepassgo.AutofillFallbackTargetBehaviorTest; \
 		"$(JAVA_HOME)/bin/java" -cp "$$tmpdir:$$android_jar" org.julianfamily.keepassgo.AutofillFieldClassifierBehaviorTest; \
 		"$(JAVA_HOME)/bin/java" -cp "$$tmpdir:$$android_jar" org.julianfamily.keepassgo.MobileSessionTimeoutStateBehaviorTest'
