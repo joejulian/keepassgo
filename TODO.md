@@ -172,9 +172,6 @@ upstream tools where it fits KeePassGO's security model.
 - Android autofill approval and visibility:
   add stronger first-fill approval, visible candidate/missing/blocked states,
   app privacy controls, and a real-app reliability regression suite.
-- Android keyboard fallback:
-  add an opt-in KeePassGO input method for explicit username/password entry in
-  apps that expose neither usable autofill nor selected-text actions.
 - Browser extension save/update:
   add the browser-side save/update-credential workflow after successful form
   submission, not only lookup and fill.

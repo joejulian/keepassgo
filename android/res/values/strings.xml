@@ -1,4 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
 	<string name="keepassgo_accessibility_service_description">Use the accessibility shortcut on a login form, then choose the KeePassGO credential to fill.</string>
+	<string name="keepassgo_keyboard_label">KeePassGO Fill Keyboard</string>
+	<string name="keepassgo_keyboard_settings_label">KeePassGO Fill Keyboard Settings</string>
 </resources>
