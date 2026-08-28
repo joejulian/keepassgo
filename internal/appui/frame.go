@@ -862,6 +862,9 @@ func (u *ui) handleBannerClicks(gtx layout.Context) {
 }
 
 func (u *ui) handleSettingsClicks(gtx layout.Context) {
+	for u.openAndroidFillingSettings.Clicked(gtx) {
+		u.runAction("open Android filling setup", u.openAndroidFillingSettingsAction)
+	}
 	u.handleStatusPreferenceClicks(gtx)
 	u.handleAutofillPreferenceClicks(gtx)
 	u.handleAccessibilityClicks(gtx)

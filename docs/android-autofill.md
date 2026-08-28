@@ -1,5 +1,25 @@
 # Android Autofill
 
+## Setup And Fallback Order
+
+Open **Android Filling Setup** from KeePassGO's initial vault screen or its
+Settings dialog. The native setup screen reports the current state of all
+three Android filling paths and links to the system-owned controls that enable
+them:
+
+1. Select **KeePassGO Autofill** first. This is the recommended, least
+   privileged path and handles regular and multi-step login forms.
+2. Enable **KeePassGO Accessibility Fill** only for apps that do not expose
+   usable autofill fields. Filling still requires an explicit accessibility
+   shortcut and credential choice.
+3. Enable and temporarily select **KeePassGO Fill Keyboard** only as a last
+   resort. Switch back to the normal keyboard after inserting the requested
+   username or password.
+
+Android requires the user to enable or select each privileged service in its
+own system UI. KeePassGO cannot silently turn on Autofill, Accessibility, or an
+input method.
+
 ## App Target Matching
 
 User story:
