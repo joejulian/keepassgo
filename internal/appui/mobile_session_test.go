@@ -136,7 +136,7 @@ func TestMobileQuickLockSuffixRoundTripRotatesSessionToken(t *testing.T) {
 	if !manager.QuickUnlockAvailable() || !bridge.locked {
 		t.Fatalf("quick lock state = (%t, %t), want (true, true)", manager.QuickUnlockAvailable(), bridge.locked)
 	}
-	u.quickUnlockSuffix.SetText("ple")
+	u.quickUnlockSuffix.SetText("gio")
 	if err := u.quickUnlockWithSuffixAction(); err != nil {
 		t.Fatalf("quickUnlockWithSuffixAction() error = %v", err)
 	}
@@ -160,7 +160,7 @@ func TestWrongMobileSuffixStopsSessionAndRequiresMasterKey(t *testing.T) {
 	if err := u.quickLockAction(); err != nil {
 		t.Fatalf("quickLockAction() error = %v", err)
 	}
-	u.quickUnlockSuffix.SetText("bad")
+	u.quickUnlockSuffix.SetText("yen")
 	err := u.quickUnlockWithSuffixAction()
 	if !errors.Is(err, session.ErrQuickUnlockFailed) {
 		t.Fatalf("quickUnlockWithSuffixAction() error = %v, want ErrQuickUnlockFailed", err)
@@ -183,7 +183,7 @@ func TestBiometricTokenMustMatchCurrentProcessSession(t *testing.T) {
 		t.Fatalf("quickLockAction() error = %v", err)
 	}
 	u.mobileSession.biometricPending = true
-	bridge.biometricToken = "token-from-another-process-session"
+	bridge.biometricToken = "benedict-crew-session-token"
 	u.processBiometricResult(layout.Context{})
 	if manager.QuickUnlockAvailable() {
 		t.Fatal("QuickUnlockAvailable() = true after mismatched biometric token")
@@ -213,8 +213,8 @@ func newMobileSessionTestUI(t *testing.T) (*ui, *session.Manager, *mobileSession
 	t.Helper()
 	manager := &session.Manager{}
 	if err := manager.Create(
-		vault.Model{Entries: []vault.Entry{{ID: "entry-1", Title: "Vault Console", Password: "token-1"}}},
-		vault.MasterKey{Password: "correct horse battery staple"},
+		vault.Model{Entries: []vault.Entry{{ID: "bellagio-entry", Title: "Bellagio Vault Console", Password: "rusty-ryan-night-shift-code"}}},
+		vault.MasterKey{Password: "danny-ocean-bellagio"},
 	); err != nil {
 		t.Fatalf("Create() error = %v", err)
 	}

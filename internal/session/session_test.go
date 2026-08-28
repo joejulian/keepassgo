@@ -77,8 +77,8 @@ func TestCreateSaveAsLockAndUnlockRoundTripsVault(t *testing.T) {
 func TestQuickLockUnlockKeepsKeyOnlyUntilQuickUnlockCompletes(t *testing.T) {
 	t.Parallel()
 
-	key := vault.MasterKey{Password: "correct horse battery staple", KeyFileData: []byte("key-file")}
-	model := vault.Model{Entries: []vault.Entry{{ID: "entry-1", Title: "Vault Console", Password: "token-1"}}}
+	key := vault.MasterKey{Password: "danny-ocean-bellagio", KeyFileData: []byte("eleven-crew-key-file")}
+	model := vault.Model{Entries: []vault.Entry{{ID: "bellagio-entry", Title: "Bellagio Vault Console", Password: "rusty-ryan-night-shift-code"}}}
 	var sess Manager
 	if err := sess.Create(model, key); err != nil {
 		t.Fatalf("Create() error = %v", err)
@@ -96,8 +96,8 @@ func TestQuickLockUnlockKeepsKeyOnlyUntilQuickUnlockCompletes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Current() error = %v", err)
 	}
-	if got := current.Entries[0].Password; got != "token-1" {
-		t.Fatalf("Current().Entries[0].Password = %q, want token-1", got)
+	if got := current.Entries[0].Password; got != "rusty-ryan-night-shift-code" {
+		t.Fatalf("Current().Entries[0].Password = %q, want Rusty Ryan's night-shift code", got)
 	}
 }
 
@@ -105,7 +105,7 @@ func TestQuickUnlockWithSuffixUsesFinalThreeCharacters(t *testing.T) {
 	t.Parallel()
 
 	var sess Manager
-	if err := sess.Create(vault.Model{}, vault.MasterKey{Password: "correct horse battery staple"}); err != nil {
+	if err := sess.Create(vault.Model{}, vault.MasterKey{Password: "danny-ocean-bellagio"}); err != nil {
 		t.Fatalf("Create() error = %v", err)
 	}
 	if err := sess.QuickLock(); err != nil {
@@ -114,7 +114,7 @@ func TestQuickUnlockWithSuffixUsesFinalThreeCharacters(t *testing.T) {
 	if !sess.QuickUnlockSuffixAvailable() {
 		t.Fatal("QuickUnlockSuffixAvailable() = false, want true")
 	}
-	if err := sess.QuickUnlockWithSuffix("ple"); err != nil {
+	if err := sess.QuickUnlockWithSuffix("gio"); err != nil {
 		t.Fatalf("QuickUnlockWithSuffix(correct suffix) error = %v", err)
 	}
 	if sess.IsLocked() {
@@ -126,13 +126,13 @@ func TestWrongQuickUnlockSuffixDestroysQuickUnlock(t *testing.T) {
 	t.Parallel()
 
 	var sess Manager
-	if err := sess.Create(vault.Model{}, vault.MasterKey{Password: "correct horse battery staple"}); err != nil {
+	if err := sess.Create(vault.Model{}, vault.MasterKey{Password: "danny-ocean-bellagio"}); err != nil {
 		t.Fatalf("Create() error = %v", err)
 	}
 	if err := sess.QuickLock(); err != nil {
 		t.Fatalf("QuickLock() error = %v", err)
 	}
-	if err := sess.QuickUnlockWithSuffix("bad"); !errors.Is(err, ErrQuickUnlockFailed) {
+	if err := sess.QuickUnlockWithSuffix("yen"); !errors.Is(err, ErrQuickUnlockFailed) {
 		t.Fatalf("QuickUnlockWithSuffix(wrong suffix) error = %v, want ErrQuickUnlockFailed", err)
 	}
 	if sess.QuickUnlockAvailable() {
@@ -147,7 +147,7 @@ func TestExplicitLockDestroysQuickUnlock(t *testing.T) {
 	t.Parallel()
 
 	var sess Manager
-	if err := sess.Create(vault.Model{}, vault.MasterKey{Password: "correct horse battery staple"}); err != nil {
+	if err := sess.Create(vault.Model{}, vault.MasterKey{Password: "danny-ocean-bellagio"}); err != nil {
 		t.Fatalf("Create() error = %v", err)
 	}
 	if err := sess.QuickLock(); err != nil {
@@ -165,7 +165,7 @@ func TestQuickUnlockSuffixRequiresThreePasswordCharacters(t *testing.T) {
 	t.Parallel()
 
 	var sess Manager
-	if err := sess.Create(vault.Model{}, vault.MasterKey{Password: "ab", KeyFileData: []byte("key-file")}); err != nil {
+	if err := sess.Create(vault.Model{}, vault.MasterKey{Password: "11", KeyFileData: []byte("reuben-key-file")}); err != nil {
 		t.Fatalf("Create() error = %v", err)
 	}
 	if err := sess.QuickLock(); err != nil {
