@@ -8,6 +8,13 @@ The product is not complete until the global exit criteria at the end of this fi
 
 ## Security and Release Infrastructure
 
+- Android application identity:
+  change the application ID from `org.julianfamily.keepassgo` to
+  `name.joejulian.keepassgo`. Update and verify the Java package names,
+  manifest components, provider authorities, build configuration, tests,
+  documentation, CI, signing, and release tooling. Plan the transition
+  explicitly because Android treats a new application ID as a separate app,
+  so existing app data and settings will not migrate automatically.
 - Release signing:
   provision and audit a disposable, network-isolated signing host outside the
   build environment. Inject signing credentials only for the signing operation,
