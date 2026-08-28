@@ -7,6 +7,8 @@ import android.app.PendingIntent;
 import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.ServiceInfo;
+import android.os.Build;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
@@ -43,11 +45,11 @@ public final class KeePassGOSessionService extends Service {
             locked = true;
             timeoutState.setLocked(true, now);
             cancelTimeout();
-            startForeground(NOTIFICATION_ID, buildNotification());
+            showNotification();
         } else if (ACTION_SET_UNLOCKED.equals(action) || ACTION_START.equals(action)) {
             locked = false;
             timeoutState.start(now);
-            startForeground(NOTIFICATION_ID, buildNotification());
+            showNotification();
             scheduleTimeout(now);
         } else if (ACTION_NOTE_ACTIVITY.equals(action) && !locked) {
             timeoutState.noteActivity(now);
@@ -84,7 +86,7 @@ public final class KeePassGOSessionService extends Service {
         timeoutState.setLocked(true, SystemClock.elapsedRealtime());
         cancelTimeout();
         MobileSessionBridge.markLockRequested(this);
-        startForeground(NOTIFICATION_ID, buildNotification());
+        showNotification();
     }
 
     private void createNotificationChannel() {
@@ -96,6 +98,15 @@ public final class KeePassGOSessionService extends Service {
         channel.setDescription("KeePassGO auto-lock status while a vault session is open");
         NotificationManager manager = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
         manager.createNotificationChannel(channel);
+    }
+
+    private void showNotification() {
+        Notification notification = buildNotification();
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
+            return;
+        }
+        startForeground(NOTIFICATION_ID, notification);
     }
 
     private Notification buildNotification() {

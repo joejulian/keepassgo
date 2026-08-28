@@ -26,6 +26,8 @@ import javax.crypto.Cipher;
 public final class MobileSessionBridge {
     private static final String KEY_ALIAS = "keepassgo-mobile-session-biometric-v1";
     private static final String TRANSFORMATION = "RSA/ECB/OAEPWithSHA-256AndMGF1Padding";
+    private static final String PREFERENCES = "keepassgo-mobile-session";
+    private static final String NOTIFICATION_PERMISSION_REQUESTED = "notification-permission-requested";
     private static final AtomicBoolean LOCK_REQUESTED = new AtomicBoolean(false);
 
     private static byte[] wrappedToken;
@@ -225,12 +227,20 @@ public final class MobileSessionBridge {
     }
 
     private static void requestNotificationPermission(Context context) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU || !(context instanceof Activity)) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU
+                || context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) {
             return;
         }
-        Activity activity = (Activity) context;
-        if (activity.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
-            activity.requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 4027);
+        if (context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
+                .getBoolean(NOTIFICATION_PERMISSION_REQUESTED, false)) {
+            return;
         }
+        context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
+                .edit()
+                .putBoolean(NOTIFICATION_PERMISSION_REQUESTED, true)
+                .apply();
+        Intent intent = new Intent(context, KeePassGONotificationPermissionActivity.class);
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_NO_ANIMATION);
+        context.startActivity(intent);
     }
 }
