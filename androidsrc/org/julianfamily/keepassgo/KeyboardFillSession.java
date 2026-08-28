@@ -1,0 +1,91 @@
+package org.julianfamily.keepassgo;
+
+final class KeyboardFillSession {
+    static final String OWN_PACKAGE = "org.julianfamily.keepassgo";
+
+    enum Field {
+        USERNAME,
+        PASSWORD
+    }
+
+    private String targetPackage = "";
+    private String selectedEntryID = "";
+
+    void startInput(String rawPackageName) {
+        String packageName = normalize(rawPackageName);
+        if (!packageName.equals(targetPackage)) {
+            selectedEntryID = "";
+        }
+        targetPackage = packageName;
+        if (!hasExternalTarget()) {
+            selectedEntryID = "";
+        }
+    }
+
+    boolean select(String rawEntryID) {
+        String entryID = normalize(rawEntryID);
+        if (!hasExternalTarget() || entryID.isEmpty()) {
+            selectedEntryID = "";
+            return false;
+        }
+        selectedEntryID = entryID;
+        return true;
+    }
+
+    String targetPackage() {
+        return targetPackage;
+    }
+
+    String selectedEntryIDFor(String rawCurrentPackage) {
+        return canUseTarget(rawCurrentPackage) ? selectedEntryID : "";
+    }
+
+    boolean canFill(String rawCurrentPackage, String rawEntryID, String value) {
+        return canUseTarget(rawCurrentPackage)
+                && selectedEntryID.equals(normalize(rawEntryID))
+                && value != null
+                && !value.isEmpty();
+    }
+
+    void entryUnavailable(String rawEntryID) {
+        if (selectedEntryID.equals(normalize(rawEntryID))) {
+            selectedEntryID = "";
+        }
+    }
+
+    boolean hasExternalTarget() {
+        return !targetPackage.isEmpty() && !OWN_PACKAGE.equals(targetPackage);
+    }
+
+    static String matchTarget(String rawPackageName) {
+        String packageName = normalize(rawPackageName);
+        if (packageName.isEmpty() || OWN_PACKAGE.equals(packageName)) {
+            return "";
+        }
+        return "androidapp://" + packageName;
+    }
+
+    static String valueFor(Field field, String username, String password) {
+        if (field == Field.USERNAME) {
+            return normalize(username).isEmpty() ? "" : username;
+        }
+        if (field == Field.PASSWORD) {
+            return password == null ? "" : password;
+        }
+        return "";
+    }
+
+    static String fieldLabel(Field field) {
+        return field == Field.PASSWORD ? "Password" : "Username";
+    }
+
+    private boolean canUseTarget(String rawCurrentPackage) {
+        return hasExternalTarget()
+                && targetPackage.equals(normalize(rawCurrentPackage))
+                && !selectedEntryID.isEmpty();
+    }
+
+    private static String normalize(String value) {
+        return value == null ? "" : value.trim();
+    }
+}

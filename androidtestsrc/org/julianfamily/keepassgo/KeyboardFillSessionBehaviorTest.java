@@ -1,0 +1,96 @@
+package org.julianfamily.keepassgo;
+
+public final class KeyboardFillSessionBehaviorTest {
+    public static void main(String[] args) {
+        selectionRequiresAnExternalTarget();
+        selectionStaysScopedToOnePackage();
+        samePackageInputRestartKeepsSelection();
+        unavailableEntriesClearSelection();
+        fillRequiresTheLiveSelectedEntryAndValue();
+        fieldsReturnOnlyTheRequestedValue();
+    }
+
+    private static void selectionRequiresAnExternalTarget() {
+        KeyboardFillSession session = new KeyboardFillSession();
+        assertFalse(session.select("crew-entry"), "selection without a target");
+
+        session.startInput(KeyboardFillSession.OWN_PACKAGE);
+        assertFalse(session.select("crew-entry"), "KeePassGO must not fill itself");
+        assertEquals("", KeyboardFillSession.matchTarget(KeyboardFillSession.OWN_PACKAGE), "own package match target");
+
+        session.startInput(" invalid.example.casino ");
+        assertTrue(session.select("crew-entry"), "external target selection");
+        assertEquals("androidapp://invalid.example.casino", KeyboardFillSession.matchTarget(" invalid.example.casino "), "app match target");
+    }
+
+    private static void selectionStaysScopedToOnePackage() {
+        KeyboardFillSession session = new KeyboardFillSession();
+        session.startInput("invalid.example.casino");
+        session.select("crew-entry");
+
+        assertEquals("crew-entry", session.selectedEntryIDFor("invalid.example.casino"), "same-package selection");
+        assertEquals("", session.selectedEntryIDFor("invalid.example.getaway"), "cross-package selection");
+
+        session.startInput("invalid.example.getaway");
+        assertEquals("", session.selectedEntryIDFor("invalid.example.getaway"), "package change clears selection");
+    }
+
+    private static void samePackageInputRestartKeepsSelection() {
+        KeyboardFillSession session = new KeyboardFillSession();
+        session.startInput("invalid.example.casino");
+        session.select("crew-entry");
+        session.startInput("invalid.example.casino");
+
+        assertEquals("crew-entry", session.selectedEntryIDFor("invalid.example.casino"), "same-package restart selection");
+    }
+
+    private static void unavailableEntriesClearSelection() {
+        KeyboardFillSession session = new KeyboardFillSession();
+        session.startInput("invalid.example.casino");
+        session.select("crew-entry");
+        session.entryUnavailable("other-entry");
+        assertEquals("crew-entry", session.selectedEntryIDFor("invalid.example.casino"), "unrelated unavailable entry");
+
+        session.entryUnavailable("crew-entry");
+        assertEquals("", session.selectedEntryIDFor("invalid.example.casino"), "selected unavailable entry");
+    }
+
+    private static void fillRequiresTheLiveSelectedEntryAndValue() {
+        KeyboardFillSession session = new KeyboardFillSession();
+        session.startInput("invalid.example.casino");
+        session.select("crew-entry");
+
+        assertTrue(session.canFill("invalid.example.casino", "crew-entry", "Danny"), "live selected username");
+        assertFalse(session.canFill("invalid.example.getaway", "crew-entry", "Danny"), "wrong package");
+        assertFalse(session.canFill("invalid.example.casino", "other-entry", "Danny"), "wrong entry");
+        assertFalse(session.canFill("invalid.example.casino", "crew-entry", ""), "empty value");
+        assertFalse(session.canFill("invalid.example.casino", "crew-entry", null), "missing value");
+    }
+
+    private static void fieldsReturnOnlyTheRequestedValue() {
+        assertEquals("Danny", KeyboardFillSession.valueFor(KeyboardFillSession.Field.USERNAME, "Danny", "Bellagio"), "username value");
+        assertEquals("", KeyboardFillSession.valueFor(KeyboardFillSession.Field.USERNAME, "   ", "Bellagio"), "blank username");
+        assertEquals("Bellagio", KeyboardFillSession.valueFor(KeyboardFillSession.Field.PASSWORD, "Danny", "Bellagio"), "password value");
+        assertEquals("", KeyboardFillSession.valueFor(KeyboardFillSession.Field.PASSWORD, "Danny", null), "missing password");
+        assertEquals("Username", KeyboardFillSession.fieldLabel(KeyboardFillSession.Field.USERNAME), "username label");
+        assertEquals("Password", KeyboardFillSession.fieldLabel(KeyboardFillSession.Field.PASSWORD), "password label");
+    }
+
+    private static void assertTrue(boolean condition, String label) {
+        if (!condition) {
+            throw new AssertionError(label + ": expected true");
+        }
+    }
+
+    private static void assertFalse(boolean condition, String label) {
+        if (condition) {
+            throw new AssertionError(label + ": expected false");
+        }
+    }
+
+    private static void assertEquals(String expected, String actual, String label) {
+        if (!expected.equals(actual)) {
+            throw new AssertionError(label + ": got " + actual + ", want " + expected);
+        }
+    }
+}

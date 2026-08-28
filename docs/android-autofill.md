@@ -105,6 +105,48 @@ package-visibility policy must also allow discovery of third-party
 selection, custom views without IDs, and apps that hide process-text handlers
 cannot expose these actions; use KeePassGO Accessibility Fill for those forms.
 
+## Fill Keyboard Fallback
+
+User story:
+
+- When a writable field exposes neither usable Android autofill nor
+  selected-text actions, the user should be able to opt into a small KeePassGO
+  input method and explicitly insert one selected username or password.
+- KeePassGO must not behave like a general keyboard, inspect surrounding text,
+  retain keystrokes, use the clipboard, or insert a credential without a user
+  choosing both the entry and the field.
+
+Expected behavior:
+
+- Open **KeePassGO Fill Keyboard Settings** from Android's keyboard settings,
+  enable the input method, and choose it only when a fallback is needed.
+  Android shows its standard third-party-keyboard warning because all input
+  methods are trusted system components.
+- Focus a writable field, choose a credential in the KeePassGO keyboard, then
+  tap **Username** or **Password**. Use **Switch keyboard** to return to the
+  normal typing keyboard.
+- Candidate ordering uses the active app package as
+  `androidapp://<package>`. The selection remains scoped to that package and is
+  cleared when the input target moves to another app. KeePassGO verifies that
+  Android's reported editor package belongs to the bound input client's UID
+  before showing or inserting a credential.
+- The keyboard never fills KeePassGO's own unlock screen. It never reads text
+  through the input connection and calls only `commitText` after the explicit
+  field button is tapped.
+- Candidate labels can show entry titles, usernames, and paths, but passwords
+  are never rendered or logged. The keyboard keeps only candidate metadata and
+  re-reads the chosen entry from KeePassGO's private live cache immediately
+  before insertion.
+- Locking the vault clears that cache. A previously selected credential then
+  becomes unavailable instead of allowing a stale password to be inserted.
+- The IME window blocks screenshots and non-system overlays. Sensitive buttons
+  also reject obscured touches on Android versions where overlay hiding is not
+  available.
+
+The Fill Keyboard intentionally has no letter or number keys. Leaving it as
+the active keyboard would prevent ordinary typing, so its switch action remains
+visible even when no KeePassGO credential is available.
+
 ## Share-Driven Lookup
 
 User story:
