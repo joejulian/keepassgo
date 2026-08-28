@@ -105,12 +105,20 @@ android-signing-lineage-test:
 
 android-java-test:
 	@test -x "$(JAVA_HOME)/bin/javac" || { echo "JAVA_HOME must point to a working JDK install"; exit 1; }
+	@test -f "$(ANDROID_SDK_ROOT)/platforms/android-$(ANDROID_TARGET_SDK)/android.jar" || { echo "Android platform android-$(ANDROID_TARGET_SDK) is missing"; exit 1; }
 	@sh -ec 'tmpdir=$$(mktemp -d); \
 		trap "rm -r -- $$tmpdir" EXIT; \
-		"$(JAVA_HOME)/bin/javac" -d "$$tmpdir" \
+		android_jar="$(ANDROID_SDK_ROOT)/platforms/android-$(ANDROID_TARGET_SDK)/android.jar"; \
+		"$(JAVA_HOME)/bin/javac" -classpath "$$android_jar" -d "$$tmpdir" \
+			androidsrc/org/julianfamily/keepassgo/AutofillFallbackTarget.java \
+			androidsrc/org/julianfamily/keepassgo/AutofillFieldClassifier.java \
 			androidsrc/org/julianfamily/keepassgo/MobileSessionTimeoutState.java \
+			androidtestsrc/org/julianfamily/keepassgo/AutofillFallbackTargetBehaviorTest.java \
+			androidtestsrc/org/julianfamily/keepassgo/AutofillFieldClassifierBehaviorTest.java \
 			androidtestsrc/org/julianfamily/keepassgo/MobileSessionTimeoutStateBehaviorTest.java; \
-		"$(JAVA_HOME)/bin/java" -cp "$$tmpdir" org.julianfamily.keepassgo.MobileSessionTimeoutStateBehaviorTest'
+		"$(JAVA_HOME)/bin/java" -cp "$$tmpdir:$$android_jar" org.julianfamily.keepassgo.AutofillFallbackTargetBehaviorTest; \
+		"$(JAVA_HOME)/bin/java" -cp "$$tmpdir:$$android_jar" org.julianfamily.keepassgo.AutofillFieldClassifierBehaviorTest; \
+		"$(JAVA_HOME)/bin/java" -cp "$$tmpdir:$$android_jar" org.julianfamily.keepassgo.MobileSessionTimeoutStateBehaviorTest'
 
 apk-container: apk-container-image
 	@command -v docker >/dev/null 2>&1 || { echo "docker is required for apk-container"; exit 1; }

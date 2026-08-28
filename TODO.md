@@ -169,14 +169,18 @@ upstream tools where it fits KeePassGO's security model.
 
 ### Stage 1
 
-- Android autofill parity/completeness:
-  close the remaining gaps in Android autofill behavior, including broader
-  page/app detection coverage, stronger approval and visibility UX, and more
-  reliable fill behavior across real-world apps and browsers.
-- Android fallback fill workflows:
-  provide a non-autofill fallback comparable in usefulness to KP2A's keyboard
-  and share-driven workflows for apps and browsers that do not cooperate with
-  platform autofill.
+- Android autofill approval and visibility:
+  add stronger first-fill approval, visible candidate/missing/blocked states,
+  app privacy controls, and a real-app reliability regression suite.
+- Android manual accessibility fill:
+  replace automatic accessibility filling with an explicit user-triggered
+  credential picker that can fill apps which do not cooperate with autofill.
+- Android selected-text fill:
+  add a long-press text-selection action for filling a chosen username or
+  password into one field at a time.
+- Android keyboard fallback:
+  add an opt-in KeePassGO input method for explicit username/password entry in
+  apps that expose neither usable autofill nor selected-text actions.
 - Browser extension save/update:
   add the browser-side save/update-credential workflow after successful form
   submission, not only lookup and fill.
