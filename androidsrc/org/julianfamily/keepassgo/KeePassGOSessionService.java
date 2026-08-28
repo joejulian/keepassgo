@@ -20,6 +20,7 @@ public final class KeePassGOSessionService extends Service {
     static final String ACTION_LOCK = "org.julianfamily.keepassgo.session.LOCK";
     static final String ACTION_SET_LOCKED = "org.julianfamily.keepassgo.session.SET_LOCKED";
     static final String ACTION_SET_UNLOCKED = "org.julianfamily.keepassgo.session.SET_UNLOCKED";
+    static final String ACTION_REFRESH_NOTIFICATION = "org.julianfamily.keepassgo.session.REFRESH_NOTIFICATION";
 
     private static final int NOTIFICATION_ID = 4027;
     private static final String CHANNEL_ID = "keepassgo-vault-session";
@@ -41,6 +42,8 @@ public final class KeePassGOSessionService extends Service {
         long now = SystemClock.elapsedRealtime();
         if (ACTION_LOCK.equals(action)) {
             lockNow();
+        } else if (ACTION_REFRESH_NOTIFICATION.equals(action)) {
+            showNotification();
         } else if (ACTION_SET_LOCKED.equals(action)) {
             locked = true;
             timeoutState.setLocked(true, now);

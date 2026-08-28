@@ -2,6 +2,7 @@ package org.julianfamily.keepassgo;
 
 import android.Manifest;
 import android.app.Activity;
+import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.os.Build;
 import android.os.Bundle;
@@ -24,6 +25,11 @@ public final class KeePassGONotificationPermissionActivity extends Activity {
     public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
         if (requestCode == REQUEST_NOTIFICATIONS) {
+            if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) {
+                Intent intent = new Intent(this, KeePassGOSessionService.class);
+                intent.setAction(KeePassGOSessionService.ACTION_REFRESH_NOTIFICATION);
+                startService(intent);
+            }
             finish();
         }
     }
