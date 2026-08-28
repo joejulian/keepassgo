@@ -127,7 +127,7 @@ func (u *ui) processMobileSession(gtx layout.Context) {
 			return
 		}
 		u.syncAutofillCache()
-		u.showStatusMessage("Vault locked after 5 minutes of inactivity.")
+		u.showStatusMessage("Vault quick-locked. Quick Unlock is ready.")
 		return
 	}
 	gtx.Execute(op.InvalidateCmd{At: deadline})

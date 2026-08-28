@@ -2179,7 +2179,7 @@ func (u *ui) lockedDetailChildren() []layout.FlexChild {
 	detail := "Enter the master password, choose a key file, or provide both."
 	if quickUnlock {
 		title = "Quick Unlock"
-		detail = "KeePassGO locked this vault after 5 minutes of inactivity."
+		detail = "KeePassGO quick-locked this vault after inactivity or the notification's Lock now action."
 	}
 	children := []layout.FlexChild{
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
@@ -2200,11 +2200,12 @@ func (u *ui) lockedDetailChildren() []layout.FlexChild {
 			layout.Rigid(u.quickUnlockPanel),
 			layout.Rigid(layout.Spacer{Height: unit.Dp(14)}.Layout),
 			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-				lbl := material.Label(u.theme, unit.Sp(12), "USE THE FULL MASTER KEY")
-				lbl.Color = mutedColor
-				return lbl.Layout(gtx)
+				return layout.Inset{Bottom: unit.Dp(12)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+					lbl := material.Label(u.theme, unit.Sp(12), "USE THE FULL MASTER KEY")
+					lbl.Color = mutedColor
+					return lbl.Layout(gtx)
+				})
 			}),
-			layout.Rigid(layout.Spacer{Height: unit.Dp(6)}.Layout),
 		)
 	}
 	children = append(children, layout.Rigid(u.unlockPanel))
