@@ -1,5 +1,7 @@
 package org.julianfamily.keepassgo;
 
+import java.util.List;
+
 final class KeyboardFillSession {
     static final String OWN_PACKAGE = "org.julianfamily.keepassgo";
 
@@ -92,6 +94,21 @@ final class KeyboardFillSession {
         return field == Field.PASSWORD ? "Password" : "Username";
     }
 
+    static String entryLabel(String rawTitle, String rawUsername, List<String> path) {
+        StringBuilder label = new StringBuilder();
+        String title = normalizedLabelPart(rawTitle, 80);
+        label.append(title.isEmpty() ? "Untitled entry" : title);
+
+        String username = normalizedLabelPart(rawUsername, 64);
+        if (!username.isEmpty()) {
+            label.append(" (").append(username).append(")");
+        }
+        if (path != null && !path.isEmpty()) {
+            label.append(" • ").append(normalizedLabelPart(String.join(" / ", path), 80));
+        }
+        return normalizedLabelPart(label.toString(), 180);
+    }
+
     private boolean canUseTarget(String rawCurrentPackage) {
         return hasExternalTarget()
                 && targetPackage.equals(normalize(rawCurrentPackage))
@@ -100,5 +117,13 @@ final class KeyboardFillSession {
 
     private static String normalize(String value) {
         return value == null ? "" : value.trim();
+    }
+
+    private static String normalizedLabelPart(String raw, int maximumLength) {
+        String value = raw == null ? "" : raw.trim().replaceAll("\\s+", " ");
+        if (value.length() <= maximumLength) {
+            return value;
+        }
+        return value.substring(0, maximumLength - 1).trim() + "…";
     }
 }

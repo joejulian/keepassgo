@@ -205,7 +205,12 @@ public final class KeePassGOKeyboardService extends InputMethodService {
                 if (!hasUsername && !hasPassword) {
                     continue;
                 }
-                Candidate candidate = new Candidate(entry.id, entryLabel(entry), hasUsername, hasPassword);
+                Candidate candidate = new Candidate(
+                        entry.id,
+                        KeyboardFillSession.entryLabel(entry.title, entry.username, entry.path),
+                        hasUsername,
+                        hasPassword
+                );
                 candidates.add(candidate);
                 labels.add(candidate.label);
             }
@@ -338,27 +343,6 @@ public final class KeePassGOKeyboardService extends InputMethodService {
         }
         String[] packages = getPackageManager().getPackagesForUid(binding.getUid());
         return KeyboardFillSession.verifiedPackage(packageName, packages);
-    }
-
-    private static String entryLabel(AutofillCacheStore.Entry entry) {
-        StringBuilder label = new StringBuilder();
-        String title = normalizedLabelPart(entry.title, 80);
-        label.append(title.isEmpty() ? "Untitled entry" : title);
-        if (entry.username != null && !entry.username.trim().isEmpty()) {
-            label.append(" (").append(normalizedLabelPart(entry.username, 64)).append(")");
-        }
-        if (entry.path != null && !entry.path.isEmpty()) {
-            label.append(" • ").append(normalizedLabelPart(String.join(" / ", entry.path), 80));
-        }
-        return normalizedLabelPart(label.toString(), 180);
-    }
-
-    private static String normalizedLabelPart(String raw, int maximumLength) {
-        String value = raw == null ? "" : raw.trim().replaceAll("\\s+", " ");
-        if (value.length() <= maximumLength) {
-            return value;
-        }
-        return value.substring(0, maximumLength - 1).trim() + "…";
     }
 
     private LinearLayout.LayoutParams weightedButtonParams() {

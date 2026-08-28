@@ -1,5 +1,7 @@
 package org.julianfamily.keepassgo;
 
+import java.util.Arrays;
+
 public final class KeyboardFillSessionBehaviorTest {
     public static void main(String[] args) {
         selectionRequiresAnExternalTarget();
@@ -9,6 +11,7 @@ public final class KeyboardFillSessionBehaviorTest {
         fillRequiresTheLiveSelectedEntryAndValue();
         fieldsReturnOnlyTheRequestedValue();
         reportedPackagesMustBelongToTheInputClientUID();
+        candidateLabelsAreBoundedAndSingleLine();
     }
 
     private static void selectionRequiresAnExternalTarget() {
@@ -90,6 +93,23 @@ public final class KeyboardFillSessionBehaviorTest {
                 "spoofed editor package"
         );
         assertEquals("", KeyboardFillSession.verifiedPackage("invalid.example.casino", null), "missing UID packages");
+    }
+
+    private static void candidateLabelsAreBoundedAndSingleLine() {
+        String label = KeyboardFillSession.entryLabel(
+                "  Ocean's\nEleven  ",
+                " Danny\tOcean ",
+                Arrays.asList("Bellagio", "Night crew")
+        );
+        assertEquals("Ocean's Eleven (Danny Ocean) • Bellagio / Night crew", label, "normalized candidate label");
+
+        String longPart = "x".repeat(300);
+        String bounded = KeyboardFillSession.entryLabel(longPart, longPart, Arrays.asList(longPart));
+        if (bounded.length() > 180) {
+            throw new AssertionError("bounded candidate label: length " + bounded.length() + ", want at most 180");
+        }
+        assertFalse(bounded.contains("\n"), "candidate label newline");
+        assertEquals("Untitled entry", KeyboardFillSession.entryLabel(" ", "", null), "untitled candidate label");
     }
 
     private static void assertTrue(boolean condition, String label) {
