@@ -2,5 +2,5 @@
 <resources>
 	<string name="keepassgo_accessibility_service_description">Use the accessibility shortcut on a login form, then choose the KeePassGO credential to fill.</string>
 	<string name="keepassgo_keyboard_label">KeePassGO Fill Keyboard</string>
-	<string name="keepassgo_keyboard_settings_label">KeePassGO Fill Keyboard Settings</string>
+	<string name="keepassgo_filling_settings_label">KeePassGO Android Filling Setup</string>
 </resources>

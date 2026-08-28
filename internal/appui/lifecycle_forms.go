@@ -54,6 +54,7 @@ func (u *ui) lifecycleControls(gtx layout.Context) layout.Dimensions {
 			lbl.Color = accentColor
 			return lbl.Layout(gtx)
 		}),
+		layout.Rigid(u.lifecycleAndroidFillingSettings),
 		layout.Rigid(layout.Spacer{Height: unit.Dp(8)}.Layout),
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 			return u.lifecycleVaultChooserSection(gtx, busy, showLocalChooser, selectedLocalPath)

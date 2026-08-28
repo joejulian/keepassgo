@@ -302,6 +302,7 @@ type ui struct {
 	openSelectedVaultRemote              widget.Clickable
 	saveCurrentRemoteBinding             widget.Clickable
 	removeSelectedRemoteBinding          widget.Clickable
+	openAndroidFillingSettings           widget.Clickable
 	openSecuritySettings                 widget.Clickable
 	openRemotePrefsHelp                  widget.Clickable
 	closeAdvancedSync                    widget.Clickable
@@ -457,6 +458,7 @@ type ui struct {
 	menuIcon                             *widget.Icon
 	clipboardWriter                      clipboard.Writer
 	vaultSharer                          platform.VaultSharer
+	fillingSettings                      fillingSettingsOpener
 	loadingMessage                       string
 	loadingActionLabel                   string
 	lifecycleMode                        string
@@ -588,6 +590,10 @@ func newUIWithState(mode string, sess appstate.CurrentSession, paths statePaths)
 	th.Fg = color.NRGBA{R: 31, G: 29, B: 27, A: 255}
 	th.ContrastBg = accentColor
 	th.ContrastFg = color.NRGBA{R: 255, G: 252, B: 247, A: 255}
+	var fillingSettings fillingSettingsOpener
+	if settings := platform.NewFillingSettings(); settings != nil {
+		fillingSettings = settings
+	}
 
 	u := &ui{
 		mode:           mode,
@@ -708,6 +714,7 @@ func newUIWithState(mode string, sess appstate.CurrentSession, paths statePaths)
 		apiPolicyGroupScope:           true,
 		autofillNoticePreference:      autofillNoticeAll,
 		vaultSharer:                   platform.NewVaultSharer(runtime.GOOS),
+		fillingSettings:               fillingSettings,
 		mobileSession: mobileSessionState{
 			enabled: runtime.GOOS == "android",
 			bridge:  platform.NewMobileSession(runtime.GOOS),
@@ -1135,6 +1142,8 @@ func (u *ui) securityDialogContent(gtx layout.Context) layout.Dimensions {
 			lbl.Color = accentColor
 			return lbl.Layout(gtx)
 		},
+		layout.Spacer{Height: unit.Dp(6)}.Layout,
+		u.androidFillingSettingsCard,
 		layout.Spacer{Height: unit.Dp(6)}.Layout,
 		func(gtx layout.Context) layout.Dimensions {
 			lbl := material.Label(u.theme, unit.Sp(12), "ACCESSIBILITY")

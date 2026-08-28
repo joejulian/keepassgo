@@ -256,11 +256,11 @@ func androidLoadClass(env *C.JNIEnv, ctx C.jobject, name string) (C.jclass, erro
 	args := [1]C.jvalue{}
 	args[0] = C.jni_ValueObject(C.jobject(jClassName))
 	loaded := C.jni_CallObjectMethodA(env, classLoader, loadClass, &args[0])
-	if err := androidJNIError(env, "load AndroidShare class"); err != nil {
+	if err := androidJNIError(env, "load Android class "+name); err != nil {
 		return zeroClass, err
 	}
 	if C.jni_IsNull(loaded) != 0 {
-		return zeroClass, fmt.Errorf("load AndroidShare class returned nil")
+		return zeroClass, fmt.Errorf("load Android class %q returned nil", name)
 	}
 	return C.jclass(loaded), nil
 }
@@ -290,13 +290,21 @@ func androidStaticMethod(env *C.JNIEnv, cls C.jclass, name, signature string) (C
 }
 
 func androidMobileContextVoidCall(name string) error {
+	return androidContextVoidCall(
+		"org.julianfamily.keepassgo.MobileSessionBridge",
+		name,
+		name+" mobile session",
+	)
+}
+
+func androidContextVoidCall(className, name, action string) error {
 	ctx, err := androidAppContext()
 	if err != nil {
 		return err
 	}
 	var callErr error
 	gioRunInJVM(gioJavaVM(), func(env *C.JNIEnv) {
-		cls, err := androidLoadClass(env, ctx, "org.julianfamily.keepassgo.MobileSessionBridge")
+		cls, err := androidLoadClass(env, ctx, className)
 		if err != nil {
 			callErr = err
 			return
@@ -308,7 +316,7 @@ func androidMobileContextVoidCall(name string) error {
 		}
 		args := [1]C.jvalue{C.jni_ValueObject(ctx)}
 		C.jni_CallStaticVoidMethodA(env, cls, method, &args[0])
-		callErr = androidJNIError(env, name+" mobile session")
+		callErr = androidJNIError(env, action)
 	})
 	return callErr
 }

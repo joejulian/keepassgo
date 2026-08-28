@@ -55,9 +55,9 @@
 				android:resource="@xml/keepassgo_input_method" />
 		</service>
 		<activity
-			android:name="org.julianfamily.keepassgo.KeePassGOKeyboardSettingsActivity"
+			android:name="org.julianfamily.keepassgo.KeePassGOAndroidFillingSettingsActivity"
 			android:exported="true"
-			android:label="@string/keepassgo_keyboard_settings_label" />
+			android:label="@string/keepassgo_filling_settings_label" />
 		<activity
 			android:name="org.julianfamily.keepassgo.KeePassGOAutofillPickerActivity"
 			android:excludeFromRecents="true"
