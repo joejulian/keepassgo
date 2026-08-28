@@ -2,10 +2,17 @@ package appui
 
 import (
 	"errors"
+	"image"
 	"testing"
 	"time"
 
+	"gioui.org/f32"
+	"gioui.org/io/event"
+	"gioui.org/io/input"
+	"gioui.org/io/pointer"
 	"gioui.org/layout"
+	"gioui.org/op"
+	"gioui.org/op/clip"
 	"git.julianfamily.org/keepassgo/internal/session"
 	"git.julianfamily.org/keepassgo/internal/vault"
 )
@@ -72,6 +79,47 @@ func TestMobileSessionLocksAtFiveMinutes(t *testing.T) {
 	}
 	if !state.lockDue(started.Add(mobileInactivityTimeout)) {
 		t.Fatal("lockDue() = false at five minutes")
+	}
+}
+
+func TestMobilePointerActivityAlsoReachesChildControls(t *testing.T) {
+	t.Parallel()
+
+	u, _, bridge := newMobileSessionTestUI(t)
+	u.beginMobileSession()
+	var router input.Router
+	gtx := layout.Context{
+		Ops:         new(op.Ops),
+		Constraints: layout.Exact(image.Pt(100, 100)),
+		Source:      router.Source(),
+	}
+
+	activityArea := u.pushMobilePointerActivityArea(gtx)
+	childTag := new(int)
+	childArea := clip.Rect{Max: gtx.Constraints.Max}.Push(gtx.Ops)
+	event.Op(gtx.Ops, childTag)
+	childArea.Pop()
+	activityArea.Pop()
+	router.Frame(gtx.Ops)
+	gtx.Reset()
+	u.processMobilePointerActivity(gtx)
+	if bridge.noteActivityCount != 0 {
+		t.Fatalf("initial router events counted as activity: %d", bridge.noteActivityCount)
+	}
+	_, _ = router.Event(pointer.Filter{Target: childTag, Kinds: pointer.Press})
+	router.Queue(pointer.Event{
+		Kind:     pointer.Press,
+		Source:   pointer.Touch,
+		Buttons:  pointer.ButtonPrimary,
+		Position: f32.Pt(50, 50),
+	})
+
+	u.processMobilePointerActivity(gtx)
+	if bridge.noteActivityCount != 1 {
+		t.Fatalf("noteActivityCount = %d, want 1", bridge.noteActivityCount)
+	}
+	if _, ok := gtx.Event(pointer.Filter{Target: childTag, Kinds: pointer.Press}); !ok {
+		t.Fatal("child control did not receive the observed pointer press")
 	}
 }
 

@@ -138,15 +138,24 @@ func (u *ui) processMobilePointerActivity(gtx layout.Context) {
 		return
 	}
 	for {
-		_, ok := gtx.Event(pointer.Filter{Target: &u.mobileSession.activityTag, Kinds: pointer.Press})
+		eventValue, ok := gtx.Event(pointer.Filter{Target: &u.mobileSession.activityTag, Kinds: pointer.Press})
 		if !ok {
 			break
 		}
-		u.noteMobileActivity()
+		pointerEvent, ok := eventValue.(pointer.Event)
+		if ok && pointerEvent.Kind == pointer.Press {
+			u.noteMobileActivity()
+		}
 	}
+}
+
+// pushMobilePointerActivityArea attaches the activity handler to a clip that
+// must remain on the operation stack while the rest of the UI is laid out. It
+// then observes controls as their parent without preventing their own events.
+func (u *ui) pushMobilePointerActivityArea(gtx layout.Context) clip.Stack {
 	area := clip.Rect{Max: gtx.Constraints.Max}.Push(gtx.Ops)
 	event.Op(gtx.Ops, &u.mobileSession.activityTag)
-	area.Pop()
+	return area
 }
 
 func (u *ui) quickLockAction() error {

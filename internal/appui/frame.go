@@ -700,6 +700,10 @@ func (u *ui) layout(gtx layout.Context) layout.Dimensions {
 	paint.FillShape(gtx.Ops, bgColor, clip.Rect{Max: gtx.Constraints.Max}.Op())
 	u.processMobileSession(gtx)
 	u.processMobilePointerActivity(gtx)
+	if u.mobileSession.enabled {
+		mobileActivityArea := u.pushMobilePointerActivityArea(gtx)
+		defer mobileActivityArea.Pop()
+	}
 	u.phoneSyncMenuVisible = false
 	u.phoneMainMenuVisible = false
 	u.phoneSyncMenuOrigin = image.Point{}
