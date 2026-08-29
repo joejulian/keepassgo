@@ -1,8 +1,12 @@
 package appui
 
 import (
+	"encoding/json"
 	"errors"
 	"image"
+	"os"
+	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -13,19 +17,22 @@ import (
 	"gioui.org/layout"
 	"gioui.org/op"
 	"gioui.org/op/clip"
+	"git.julianfamily.org/keepassgo/internal/autofillcache"
 	"git.julianfamily.org/keepassgo/internal/session"
 	"git.julianfamily.org/keepassgo/internal/vault"
 )
 
 type mobileSessionBridgeStub struct {
-	startedTokens      []string
-	noteActivityCount  int
-	locked             bool
-	stopped            bool
-	biometricAvailable bool
-	biometricToken     string
-	biometricError     string
-	biometricPending   bool
+	startedTokens              []string
+	noteActivityCount          int
+	locked                     bool
+	stopped                    bool
+	biometricAvailable         bool
+	biometricToken             string
+	biometricError             string
+	biometricPending           bool
+	autofillAssociation        string
+	autofillAssociationResults []string
 }
 
 func (s *mobileSessionBridgeStub) Start(token string) error {
@@ -40,6 +47,15 @@ func (s *mobileSessionBridgeStub) NoteActivity() error {
 }
 
 func (s *mobileSessionBridgeStub) ConsumeLockRequest() (bool, error) { return false, nil }
+func (s *mobileSessionBridgeStub) ConsumeAutofillAssociation() (string, error) {
+	request := s.autofillAssociation
+	s.autofillAssociation = ""
+	return request, nil
+}
+func (s *mobileSessionBridgeStub) CompleteAutofillAssociation(message string) error {
+	s.autofillAssociationResults = append(s.autofillAssociationResults, message)
+	return nil
+}
 func (s *mobileSessionBridgeStub) SetLocked(locked bool) error {
 	s.locked = locked
 	return nil
@@ -209,11 +225,111 @@ func TestExplicitMobileLockStopsQuickUnlockSession(t *testing.T) {
 	}
 }
 
+func TestMobileSessionAssociatesAndroidAppAndRefreshesAutofillCache(t *testing.T) {
+	t.Parallel()
+
+	u, manager, bridge := newMobileSessionTestUI(t)
+	u.autofillCachePath = filepath.Join(t.TempDir(), "autofill-cache.json")
+	bridge.autofillAssociation = "bellagio-entry\nandroidapp://com.benedict.bellagio"
+
+	u.processPendingAutofillAssociation()
+
+	model, err := manager.Current()
+	if err != nil {
+		t.Fatalf("Current() error = %v", err)
+	}
+	entry, err := model.EntryByID("bellagio-entry")
+	if err != nil {
+		t.Fatalf("EntryByID() error = %v", err)
+	}
+	if got := entry.Fields["ANDROIDAPP1"]; got != "androidapp://com.benedict.bellagio" {
+		t.Fatalf("ANDROIDAPP1 = %q, want Benedict app target", got)
+	}
+	if bridge.autofillAssociation != "" {
+		t.Fatalf("pending association = %q, want consumed", bridge.autofillAssociation)
+	}
+	if !slices.Equal(bridge.autofillAssociationResults, []string{""}) {
+		t.Fatalf("association results = %#v, want one successful completion", bridge.autofillAssociationResults)
+	}
+	cacheData, err := os.ReadFile(u.autofillCachePath)
+	if err != nil {
+		t.Fatalf("ReadFile(autofill cache) error = %v", err)
+	}
+	var cache autofillcache.File
+	if err := json.Unmarshal(cacheData, &cache); err != nil {
+		t.Fatalf("Unmarshal(autofill cache) error = %v", err)
+	}
+	if len(cache.Entries) != 1 || !slices.Contains(cache.Entries[0].Targets, "androidapp://com.benedict.bellagio") {
+		t.Fatalf("autofill cache entries = %#v, want refreshed Benedict app target", cache.Entries)
+	}
+	if u.state.ErrorMessage != "" {
+		t.Fatalf("ErrorMessage = %q, want empty", u.state.ErrorMessage)
+	}
+}
+
+func TestMobileSessionRejectsMalformedAndroidAppAssociation(t *testing.T) {
+	t.Parallel()
+
+	u, manager, bridge := newMobileSessionTestUI(t)
+	bridge.autofillAssociation = "rusty-entry\nhttps://bellagio.example.invalid/login"
+
+	u.processPendingAutofillAssociation()
+
+	model, err := manager.Current()
+	if err != nil {
+		t.Fatalf("Current() error = %v", err)
+	}
+	entry, err := model.EntryByID("bellagio-entry")
+	if err != nil {
+		t.Fatalf("EntryByID() error = %v", err)
+	}
+	if len(entry.Fields) != 0 {
+		t.Fatalf("Fields = %#v, want unchanged", entry.Fields)
+	}
+	if u.state.ErrorMessage == "" {
+		t.Fatal("ErrorMessage is empty, want malformed-association error")
+	}
+	if len(bridge.autofillAssociationResults) != 1 || bridge.autofillAssociationResults[0] == "" {
+		t.Fatalf("association results = %#v, want one user-visible failure", bridge.autofillAssociationResults)
+	}
+}
+
+func TestParseAndroidAppAssociation(t *testing.T) {
+	t.Parallel()
+
+	entryID, target, err := parseAndroidAppAssociation(
+		"linus-caldwell-login\nandroidapp://com.caldwell.devices",
+	)
+	if err != nil {
+		t.Fatalf("parseAndroidAppAssociation() error = %v", err)
+	}
+	if entryID != "linus-caldwell-login" || target != "androidapp://com.caldwell.devices" {
+		t.Fatalf("parseAndroidAppAssociation() = (%q, %q), want Linus request", entryID, target)
+	}
+
+	for _, raw := range []string{
+		"",
+		"danny-ocean",
+		"danny-ocean\nandroidapp://not a package",
+		"danny-ocean\nandroidapp://com.ocean.planning\nextra",
+	} {
+		if _, _, err := parseAndroidAppAssociation(raw); err == nil {
+			t.Errorf("parseAndroidAppAssociation(%q) error = nil, want error", raw)
+		}
+	}
+}
+
 func newMobileSessionTestUI(t *testing.T) (*ui, *session.Manager, *mobileSessionBridgeStub) {
 	t.Helper()
 	manager := &session.Manager{}
 	if err := manager.Create(
-		vault.Model{Entries: []vault.Entry{{ID: "bellagio-entry", Title: "Bellagio Vault Console", Password: "rusty-ryan-night-shift-code"}}},
+		vault.Model{Entries: []vault.Entry{{
+			ID:       "bellagio-entry",
+			Title:    "Bellagio Vault Console",
+			Username: "rusty.ryan",
+			Password: "rusty-ryan-night-shift-code",
+			URL:      "https://bellagio.example.invalid/login",
+		}}},
 		vault.MasterKey{Password: "danny-ocean-bellagio"},
 	); err != nil {
 		t.Fatalf("Create() error = %v", err)

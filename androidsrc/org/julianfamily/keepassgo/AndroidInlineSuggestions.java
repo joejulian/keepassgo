@@ -10,7 +10,6 @@ import android.os.Build;
 import android.os.Bundle;
 import android.service.autofill.Dataset;
 import android.service.autofill.FillRequest;
-import android.service.autofill.FillResponse;
 import android.service.autofill.InlinePresentation;
 import android.util.Log;
 import android.view.autofill.AutofillId;
@@ -22,6 +21,7 @@ import android.widget.inline.InlinePresentationSpec;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.regex.Pattern;
 
 @TargetApi(Build.VERSION_CODES.R)
 final class AndroidInlineSuggestions {
@@ -107,8 +107,8 @@ final class AndroidInlineSuggestions {
         return usernameID != null || passwordID != null;
     }
 
-    boolean setAuthentication(
-            FillResponse.Builder response,
+    boolean configureAuthenticationDataset(
+            Dataset.Builder dataset,
             AutofillId[] ids,
             IntentSender authentication,
             RemoteViews menuPresentation,
@@ -120,7 +120,10 @@ final class AndroidInlineSuggestions {
         if (inline == null) {
             return false;
         }
-        response.setAuthentication(ids, authentication, menuPresentation, inline);
+        dataset.setAuthentication(authentication);
+        for (AutofillId id : ids) {
+            dataset.setValue(id, null, (Pattern) null, menuPresentation, inline);
+        }
         return true;
     }
 

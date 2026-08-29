@@ -2,6 +2,7 @@ package org.julianfamily.keepassgo;
 
 import android.Manifest;
 import android.app.Activity;
+import android.app.ActivityManager;
 import android.app.KeyguardManager;
 import android.content.Context;
 import android.content.Intent;
@@ -15,12 +16,14 @@ import android.security.keystore.KeyGenParameterSpec;
 import android.security.keystore.KeyPermanentlyInvalidatedException;
 import android.security.keystore.KeyProperties;
 
+import java.lang.ref.WeakReference;
 import java.nio.charset.StandardCharsets;
 import java.security.KeyPair;
 import java.security.KeyPairGenerator;
 import java.security.KeyStore;
 import java.security.PrivateKey;
 import java.security.spec.MGF1ParameterSpec;
+import java.util.ArrayDeque;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import javax.crypto.Cipher;
@@ -37,6 +40,9 @@ public final class MobileSessionBridge {
     private static final String PREFERENCES = "keepassgo-mobile-session";
     private static final String NOTIFICATION_PERMISSION_REQUESTED = "notification-permission-requested";
     private static final AtomicBoolean LOCK_REQUESTED = new AtomicBoolean(false);
+    private static final ArrayDeque<String> AUTOFILL_ASSOCIATIONS = new ArrayDeque<>();
+    private static WeakReference<KeePassGOAutofillPickerActivity> pendingAutofillPicker =
+            new WeakReference<>(null);
 
     private static byte[] wrappedToken;
     private static String biometricToken = "";
@@ -79,6 +85,65 @@ public final class MobileSessionBridge {
         return LOCK_REQUESTED.getAndSet(false);
     }
 
+    static synchronized boolean requestAutofillAssociation(
+            KeePassGOAutofillPickerActivity picker,
+            String entryID,
+            String target
+    ) {
+        String request;
+        try {
+            request = AndroidAppAssociationRequest.encode(entryID, target);
+        } catch (IllegalArgumentException err) {
+            return false;
+        }
+
+        Intent launchIntent = picker.getPackageManager().getLaunchIntentForPackage(picker.getPackageName());
+        if (launchIntent == null || pendingAutofillPicker.get() != null) {
+            return false;
+        }
+        launchIntent.addFlags(
+                Intent.FLAG_ACTIVITY_NEW_TASK
+                        | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
+                        | Intent.FLAG_ACTIVITY_NO_ANIMATION
+        );
+        AUTOFILL_ASSOCIATIONS.addLast(request);
+        pendingAutofillPicker = new WeakReference<>(picker);
+        try {
+            picker.startActivity(launchIntent);
+        } catch (RuntimeException err) {
+            AUTOFILL_ASSOCIATIONS.removeLastOccurrence(request);
+            pendingAutofillPicker.clear();
+            return false;
+        }
+        nativeRequestFrame();
+        return true;
+    }
+
+    public static synchronized String consumeAutofillAssociation() {
+        String request = AUTOFILL_ASSOCIATIONS.pollFirst();
+        return request == null ? "" : request;
+    }
+
+    public static synchronized void completeAutofillAssociation(Context context, String message) {
+        KeePassGOAutofillPickerActivity picker = pendingAutofillPicker.get();
+        pendingAutofillPicker.clear();
+        if (picker == null || picker.isFinishing()) {
+            return;
+        }
+        picker.runOnUiThread(() -> {
+            ActivityManager manager = (ActivityManager) context.getSystemService(Context.ACTIVITY_SERVICE);
+            if (manager != null) {
+                try {
+                    manager.moveTaskToFront(picker.getTaskId(), ActivityManager.MOVE_TASK_NO_USER_ACTION);
+                } catch (RuntimeException ignored) {
+                    // Completing the authentication result still returns Android
+                    // to the requesting login when task reordering is unavailable.
+                }
+            }
+            picker.completePendingAndroidAppAssociation(message);
+        });
+    }
+
     static void markLockRequested(Context context) {
         LOCK_REQUESTED.set(true);
         AutofillCacheStore.clear(context);
@@ -94,6 +159,8 @@ public final class MobileSessionBridge {
     public static synchronized void stopSession(Context context) {
         wrappedToken = null;
         clearBiometricResult();
+        AUTOFILL_ASSOCIATIONS.clear();
+        pendingAutofillPicker.clear();
         LOCK_REQUESTED.set(false);
         context.stopService(new Intent(context, KeePassGOSessionService.class));
     }

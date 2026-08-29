@@ -39,6 +39,33 @@ Expected behavior:
 - The chooser path should still collapse to a single direct result when there
   is one exact app-target match.
 
+## Associate An App From Search
+
+User story:
+
+- When an Android login has no direct match, the user should be able to search
+  all unlocked KeePassGO entries, choose the login that belongs to the app,
+  and save that app association without separately editing the entry.
+- A one-time fill must remain available when the user does not want to change
+  the vault.
+
+Expected behavior:
+
+- Choosing an entry that does not already contain the verified
+  `androidapp://<package>` target offers **Associate & Fill**, **Fill Once**,
+  and **Cancel**.
+- **Associate & Fill** adds the target to the next unused `ANDROIDAPPn` custom
+  field, applies the vault's normal autosave policy, refreshes the private
+  autofill cache, and fills the current login step. KeePassGO briefly comes to
+  the foreground to perform the vault update, then returns to the requesting
+  login automatically. Existing custom fields and Android app targets are
+  preserved.
+- **Fill Once** fills the current login step without modifying the vault or
+  creating a persistent device-local binding.
+- Entries that already contain the exact app target fill normally without an
+  extra confirmation. Duplicate association requests do not create another
+  field or history revision.
+
 ## Field Detection And Keyboard Suggestions
 
 User story:
