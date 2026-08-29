@@ -13,6 +13,7 @@ public final class AutofillCacheStoreBehaviorTest {
         testCacheStoreChooserCandidatesStayScopedToExactHostMatches();
         testCacheStoreChooserCandidatesFallBackToAllEntriesOnlyWhenUnrelated();
         testCacheStoreRelevantCandidatesDoNotFallBackToAllEntries();
+        testLockedMatchEntriesRetainOnlyOpaqueTargets();
     }
 
     private static void testFindBestMatchUsesAndroidAppTargets() {
@@ -225,6 +226,42 @@ public final class AutofillCacheStoreBehaviorTest {
         List<AutofillCacheStore.Entry> got = AutofillCacheStore.relevantCandidatesFromEntries(entries, "https://tessio.example.invalid/login");
         if (!got.isEmpty()) {
             throw new AssertionError("AutofillCacheStore relevant unrelated candidates = " + describeStore(got) + ", want []");
+        }
+    }
+
+    private static void testLockedMatchEntriesRetainOnlyOpaqueTargets() {
+        List<AutofillCacheStore.Entry> entries = new ArrayList<>();
+        entries.add(new AutofillCacheStore.Entry(
+                "bellagio-primary",
+                "Bellagio Primary",
+                "dannyocean",
+                "vault-code",
+                "bellagio.example.invalid",
+                "https://bellagio.example.invalid/security?crew=eleven",
+                Arrays.asList(
+                        "https://bellagio.example.invalid/security?crew=eleven",
+                        "androidapp://com.benedict.bellagio/login"
+                ),
+                Arrays.asList("Crew", "Internet")
+        ));
+
+        List<AutofillCacheStore.Entry> got = AutofillCacheStore.matchOnlyEntries(entries);
+        if (got.size() != 1) {
+            throw new AssertionError("locked match entry count = " + got.size() + ", want 1");
+        }
+        AutofillCacheStore.Entry entry = got.get(0);
+        if ("bellagio-primary".equals(entry.id)
+                || !entry.title.isEmpty()
+                || !entry.username.isEmpty()
+                || !entry.password.isEmpty()
+                || !entry.path.isEmpty()) {
+            throw new AssertionError("locked match entry retained vault identity or credential data");
+        }
+        if (!entry.targets.equals(Arrays.asList(
+                "https://bellagio.example.invalid",
+                "androidapp://com.benedict.bellagio"
+        ))) {
+            throw new AssertionError("locked match targets = " + entry.targets + ", want host/package only");
         }
     }
 

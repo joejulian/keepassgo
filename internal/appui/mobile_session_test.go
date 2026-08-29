@@ -25,6 +25,7 @@ import (
 type mobileSessionBridgeStub struct {
 	startedTokens              []string
 	noteActivityCount          int
+	activityRequested          bool
 	locked                     bool
 	stopped                    bool
 	biometricAvailable         bool
@@ -33,6 +34,7 @@ type mobileSessionBridgeStub struct {
 	biometricPending           bool
 	autofillAssociation        string
 	autofillAssociationResults []string
+	autofillUnlockCompletions  int
 }
 
 func (s *mobileSessionBridgeStub) Start(token string) error {
@@ -46,6 +48,12 @@ func (s *mobileSessionBridgeStub) NoteActivity() error {
 	return nil
 }
 
+func (s *mobileSessionBridgeStub) ConsumeActivityRequest() (bool, error) {
+	requested := s.activityRequested
+	s.activityRequested = false
+	return requested, nil
+}
+
 func (s *mobileSessionBridgeStub) ConsumeLockRequest() (bool, error) { return false, nil }
 func (s *mobileSessionBridgeStub) ConsumeAutofillAssociation() (string, error) {
 	request := s.autofillAssociation
@@ -54,6 +62,10 @@ func (s *mobileSessionBridgeStub) ConsumeAutofillAssociation() (string, error) {
 }
 func (s *mobileSessionBridgeStub) CompleteAutofillAssociation(message string) error {
 	s.autofillAssociationResults = append(s.autofillAssociationResults, message)
+	return nil
+}
+func (s *mobileSessionBridgeStub) CompleteAutofillUnlock() error {
+	s.autofillUnlockCompletions++
 	return nil
 }
 func (s *mobileSessionBridgeStub) SetLocked(locked bool) error {
@@ -95,6 +107,30 @@ func TestMobileSessionLocksAtFiveMinutes(t *testing.T) {
 	}
 	if !state.lockDue(started.Add(mobileInactivityTimeout)) {
 		t.Fatal("lockDue() = false at five minutes")
+	}
+}
+
+func TestExternalAutofillActivityResetsGoInactivityDeadline(t *testing.T) {
+	t.Parallel()
+
+	u, manager, bridge := newMobileSessionTestUI(t)
+	started := u.now()
+	u.beginMobileSession()
+	u.now = func() time.Time { return started.Add(mobileInactivityTimeout) }
+	bridge.activityRequested = true
+	var router input.Router
+	gtx := layout.Context{Ops: new(op.Ops), Source: router.Source()}
+
+	u.processMobileSession(gtx)
+
+	if manager.IsLocked() {
+		t.Fatal("manager.IsLocked() = true after Autofill activity reset")
+	}
+	if got := u.mobileSession.lastActivity; !got.Equal(u.now()) {
+		t.Fatalf("lastActivity = %v, want %v", got, u.now())
+	}
+	if bridge.activityRequested {
+		t.Fatal("activity request was not consumed")
 	}
 }
 
@@ -165,6 +201,33 @@ func TestMobileQuickLockSuffixRoundTripRotatesSessionToken(t *testing.T) {
 	if u.mobileSession.token == firstToken {
 		t.Fatal("mobile session token was reused after quick unlock")
 	}
+	if bridge.autofillUnlockCompletions != 1 {
+		t.Fatalf("autofillUnlockCompletions = %d, want 1 after suffix unlock", bridge.autofillUnlockCompletions)
+	}
+}
+
+func TestFullMobileUnlockRefreshesAutofillAndResumesPendingRequest(t *testing.T) {
+	t.Parallel()
+
+	u, manager, bridge := newMobileSessionTestUI(t)
+	u.autofillCachePath = filepath.Join(t.TempDir(), "autofill-cache.json")
+	u.beginMobileSession()
+	if err := u.lockAction(); err != nil {
+		t.Fatalf("lockAction() error = %v", err)
+	}
+	u.masterPassword.SetText("danny-ocean-bellagio")
+
+	if err := u.unlockAction(); err != nil {
+		t.Fatalf("unlockAction() error = %v", err)
+	}
+
+	if manager.IsLocked() {
+		t.Fatal("manager.IsLocked() = true after full unlock")
+	}
+	if bridge.autofillUnlockCompletions != 1 {
+		t.Fatalf("autofillUnlockCompletions = %d, want 1", bridge.autofillUnlockCompletions)
+	}
+	assertBellagioAutofillCache(t, u.autofillCachePath)
 }
 
 func TestWrongMobileSuffixStopsSessionAndRequiresMasterKey(t *testing.T) {
@@ -206,6 +269,46 @@ func TestBiometricTokenMustMatchCurrentProcessSession(t *testing.T) {
 	}
 	if !manager.IsLocked() || !bridge.stopped {
 		t.Fatalf("locked/stopped = (%t, %t), want (true, true)", manager.IsLocked(), bridge.stopped)
+	}
+}
+
+func TestBiometricUnlockRefreshesAutofillAndResumesPendingRequest(t *testing.T) {
+	t.Parallel()
+
+	u, manager, bridge := newMobileSessionTestUI(t)
+	u.autofillCachePath = filepath.Join(t.TempDir(), "autofill-cache.json")
+	bridge.biometricAvailable = true
+	u.beginMobileSession()
+	if err := u.quickLockAction(); err != nil {
+		t.Fatalf("quickLockAction() error = %v", err)
+	}
+	u.mobileSession.biometricPending = true
+	bridge.biometricPending = true
+	bridge.biometricToken = u.mobileSession.token
+
+	u.processBiometricResult(layout.Context{})
+
+	if manager.IsLocked() {
+		t.Fatal("manager.IsLocked() = true after biometric unlock")
+	}
+	if bridge.autofillUnlockCompletions != 1 {
+		t.Fatalf("autofillUnlockCompletions = %d, want 1", bridge.autofillUnlockCompletions)
+	}
+	assertBellagioAutofillCache(t, u.autofillCachePath)
+}
+
+func assertBellagioAutofillCache(t *testing.T, path string) {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("ReadFile(autofill cache) error = %v", err)
+	}
+	var cache autofillcache.File
+	if err := json.Unmarshal(data, &cache); err != nil {
+		t.Fatalf("Unmarshal(autofill cache) error = %v", err)
+	}
+	if len(cache.Entries) != 1 || cache.Entries[0].Username != "rusty.ryan" || cache.Entries[0].Password == "" {
+		t.Fatalf("autofill cache = %#v, want restored Bellagio credential", cache.Entries)
 	}
 }
 

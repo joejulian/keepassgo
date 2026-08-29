@@ -162,6 +162,9 @@ public final class KeePassGOAccessibilityService extends AccessibilityService {
                     && !entry.username.isEmpty();
             boolean usernameFilled = !usernameExpected || setNodeText(form.usernameField, entry.username);
             boolean passwordFilled = setNodeText(form.passwordField, entry.password);
+            if (passwordFilled) {
+                MobileSessionBridge.noteActivity(this);
+            }
             if (usernameFilled && passwordFilled) {
                 Log.i(TAG, "completed explicit accessibility fill for " + form.matchTarget);
             } else if (passwordFilled) {
