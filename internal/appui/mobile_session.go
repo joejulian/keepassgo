@@ -31,9 +31,11 @@ type quickUnlockSession interface {
 type mobileSessionPlatform interface {
 	Start(string) error
 	NoteActivity() error
+	ConsumeActivityRequest() (bool, error)
 	ConsumeLockRequest() (bool, error)
 	ConsumeAutofillAssociation() (string, error)
 	CompleteAutofillAssociation(string) error
+	CompleteAutofillUnlock() error
 	SetLocked(bool) error
 	Stop() error
 	BiometricAvailable() (bool, error)
@@ -114,6 +116,12 @@ func (u *ui) processMobileSession(gtx layout.Context) {
 	if !u.mobileSessionActive() {
 		return
 	}
+	activityRequested, err := u.mobileSession.bridge.ConsumeActivityRequest()
+	if err != nil {
+		u.state.ErrorMessage = "Android vault-activity status could not be read."
+	} else if activityRequested && !u.isVaultLocked() {
+		u.mobileSession.lastActivity = u.now()
+	}
 	if u.isVaultLocked() {
 		u.processBiometricResult(gtx)
 		return
@@ -135,6 +143,16 @@ func (u *ui) processMobileSession(gtx layout.Context) {
 		return
 	}
 	gtx.Execute(op.InvalidateCmd{At: deadline})
+}
+
+func (u *ui) refreshMobileAutofillAfterUnlock() {
+	if !u.mobileSession.enabled || u.mobileSession.bridge == nil {
+		return
+	}
+	u.syncAutofillCache()
+	if err := u.mobileSession.bridge.CompleteAutofillUnlock(); err != nil {
+		u.state.ErrorMessage = "Android could not resume the pending Autofill request."
+	}
 }
 
 func (u *ui) processPendingAutofillAssociation() {

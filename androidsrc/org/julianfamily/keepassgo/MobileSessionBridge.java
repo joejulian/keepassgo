@@ -40,8 +40,11 @@ public final class MobileSessionBridge {
     private static final String PREFERENCES = "keepassgo-mobile-session";
     private static final String NOTIFICATION_PERMISSION_REQUESTED = "notification-permission-requested";
     private static final AtomicBoolean LOCK_REQUESTED = new AtomicBoolean(false);
+    private static final AtomicBoolean ACTIVITY_REQUESTED = new AtomicBoolean(false);
     private static final ArrayDeque<String> AUTOFILL_ASSOCIATIONS = new ArrayDeque<>();
     private static WeakReference<KeePassGOAutofillPickerActivity> pendingAutofillPicker =
+            new WeakReference<>(null);
+    private static WeakReference<KeePassGOAutofillPickerActivity> pendingAutofillUnlockPicker =
             new WeakReference<>(null);
 
     private static byte[] wrappedToken;
@@ -55,6 +58,7 @@ public final class MobileSessionBridge {
     public static synchronized void startSession(Context context, String token) {
         clearBiometricResult();
         LOCK_REQUESTED.set(false);
+        ACTIVITY_REQUESTED.set(false);
         try {
             KeyPair keyPair = getOrCreateKeyPair();
             Cipher cipher = Cipher.getInstance(TRANSFORMATION);
@@ -76,13 +80,61 @@ public final class MobileSessionBridge {
     }
 
     public static void noteActivity(Context context) {
+        ACTIVITY_REQUESTED.set(true);
         Intent intent = new Intent(context, KeePassGOSessionService.class);
         intent.setAction(KeePassGOSessionService.ACTION_NOTE_ACTIVITY);
         context.startService(intent);
+        nativeRequestFrame();
     }
 
     public static boolean consumeLockRequest() {
         return LOCK_REQUESTED.getAndSet(false);
+    }
+
+    public static boolean consumeActivityRequest() {
+        return ACTIVITY_REQUESTED.getAndSet(false);
+    }
+
+    static synchronized boolean requestAutofillUnlock(KeePassGOAutofillPickerActivity picker) {
+        Intent launchIntent = picker.getPackageManager().getLaunchIntentForPackage(picker.getPackageName());
+        if (launchIntent == null
+                || pendingAutofillPicker.get() != null
+                || pendingAutofillUnlockPicker.get() != null) {
+            return false;
+        }
+        launchIntent.addFlags(
+                Intent.FLAG_ACTIVITY_NEW_TASK
+                        | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
+                        | Intent.FLAG_ACTIVITY_NO_ANIMATION
+        );
+        pendingAutofillUnlockPicker = new WeakReference<>(picker);
+        try {
+            picker.startActivity(launchIntent);
+        } catch (RuntimeException err) {
+            pendingAutofillUnlockPicker.clear();
+            return false;
+        }
+        nativeRequestFrame();
+        return true;
+    }
+
+    static synchronized void cancelAutofillUnlock(KeePassGOAutofillPickerActivity picker) {
+        if (pendingAutofillUnlockPicker.get() == picker) {
+            pendingAutofillUnlockPicker.clear();
+        }
+    }
+
+    public static synchronized void completeAutofillUnlock(Context context) {
+        AutofillCacheStore.finishUnlock(context);
+        KeePassGOAutofillPickerActivity picker = pendingAutofillUnlockPicker.get();
+        pendingAutofillUnlockPicker.clear();
+        if (picker == null || picker.isFinishing()) {
+            return;
+        }
+        picker.runOnUiThread(() -> {
+            movePickerTaskToFront(context, picker);
+            picker.resumeAfterUnlock();
+        });
     }
 
     static synchronized boolean requestAutofillAssociation(
@@ -131,37 +183,52 @@ public final class MobileSessionBridge {
             return;
         }
         picker.runOnUiThread(() -> {
-            ActivityManager manager = (ActivityManager) context.getSystemService(Context.ACTIVITY_SERVICE);
-            if (manager != null) {
-                try {
-                    manager.moveTaskToFront(picker.getTaskId(), ActivityManager.MOVE_TASK_NO_USER_ACTION);
-                } catch (RuntimeException ignored) {
-                    // Completing the authentication result still returns Android
-                    // to the requesting login when task reordering is unavailable.
-                }
-            }
+            movePickerTaskToFront(context, picker);
             picker.completePendingAndroidAppAssociation(message);
         });
     }
 
+    private static void movePickerTaskToFront(
+            Context context,
+            KeePassGOAutofillPickerActivity picker
+    ) {
+        ActivityManager manager = (ActivityManager) context.getSystemService(Context.ACTIVITY_SERVICE);
+        if (manager == null) {
+            return;
+        }
+        try {
+            manager.moveTaskToFront(picker.getTaskId(), ActivityManager.MOVE_TASK_NO_USER_ACTION);
+        } catch (RuntimeException ignored) {
+            // Completing the authentication result still returns Android to the
+            // requesting login when task reordering is unavailable.
+        }
+    }
+
     static void markLockRequested(Context context) {
         LOCK_REQUESTED.set(true);
-        AutofillCacheStore.clear(context);
+        ACTIVITY_REQUESTED.set(false);
+        AutofillCacheStore.lock(context);
         nativeRequestFrame();
     }
 
     public static void setLocked(Context context, boolean locked) {
+        if (locked) {
+            ACTIVITY_REQUESTED.set(false);
+            AutofillCacheStore.lock(context);
+        }
         Intent intent = new Intent(context, KeePassGOSessionService.class);
         intent.setAction(locked ? KeePassGOSessionService.ACTION_SET_LOCKED : KeePassGOSessionService.ACTION_SET_UNLOCKED);
         context.startService(intent);
     }
 
     public static synchronized void stopSession(Context context) {
+        AutofillCacheStore.lock(context);
         wrappedToken = null;
         clearBiometricResult();
         AUTOFILL_ASSOCIATIONS.clear();
         pendingAutofillPicker.clear();
         LOCK_REQUESTED.set(false);
+        ACTIVITY_REQUESTED.set(false);
         context.stopService(new Intent(context, KeePassGOSessionService.class));
     }
 

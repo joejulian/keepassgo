@@ -66,6 +66,25 @@ Expected behavior:
   extra confirmation. Duplicate association requests do not create another
   field or history revision.
 
+## Locked Vault Requests
+
+- Locking removes the credential cache containing usernames and passwords.
+  While the foreground vault session remains available for Quick Unlock,
+  KeePassGO retains only an in-memory list of opaque records containing website
+  hosts and Android package targets. Entry IDs, titles, usernames, passwords,
+  group paths, URL paths, queries, and fragments are not retained in that
+  locked-match list.
+- When the locked-match list indicates that KeePassGO can handle a login,
+  Android Autofill offers **Unlock KeePassGO**. Selecting it brings KeePassGO
+  forward for full, suffix, or biometric unlock. A successful unlock rebuilds
+  the private credential cache and automatically resumes the pending Autofill
+  request; a single direct match fills immediately, while ambiguous or
+  unrelated targets return to search.
+- Successful Android Autofill requests and selections, Accessibility Fill,
+  selected-text fill, and Fill Keyboard insertions reset both the Android
+  foreground-service timer and the Go vault-session timer. Locked requests do
+  not extend the timer until the vault is successfully unlocked.
+
 ## Field Detection And Keyboard Suggestions
 
 User story:

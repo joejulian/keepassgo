@@ -6,19 +6,6 @@ These segments are intended to be independently executable wherever possible.
 Each segment has its own local exit criteria.
 The product is not complete until the global exit criteria at the end of this file are also met.
 
-## Active Bugs
-
-- Android locked-vault autofill lifecycle:
-  keep non-secret match metadata available while the vault is locked so an
-  autofill request can identify KeePassGO matches and open KeePassGO for
-  unlock, without retaining fillable usernames or passwords. Repopulate the
-  private credential cache after every full, suffix, and biometric unlock,
-  resume the pending autofill request after successful unlock, and count
-  Autofill, Accessibility Fill, selected-text fill, and fill-keyboard use as
-  vault activity that resets the five-minute inactivity timer. Cover the
-  locked request, unlock/resume, cache refresh, and activity-reset behavior in
-  tests and on the Android emulator.
-
 ## Security and Release Infrastructure
 
 - Android application identity:

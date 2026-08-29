@@ -47,6 +47,7 @@ public final class KeePassGOAutofillPickerActivity extends Activity {
     private ArrayAdapter<String> adapter;
     private ListView entryList;
     private TextView emptyState;
+    private EditText search;
     private String matchTarget = "";
     private String packageName = "";
     private String callerLabel = "";
@@ -55,6 +56,7 @@ public final class KeePassGOAutofillPickerActivity extends Activity {
     private String accessibilityRequestToken = "";
     private ProcessTextFillRequest.Field processTextField;
     private AutofillCacheStore.Entry pendingAssociationEntry;
+    private boolean waitingForUnlock;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -128,30 +130,18 @@ public final class KeePassGOAutofillPickerActivity extends Activity {
                 LinearLayout.LayoutParams.WRAP_CONTENT
         ));
 
-        EditText search = new EditText(this);
+        search = new EditText(this);
         search.setHint("Search entries");
         root.addView(search, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
         ));
 
-        allEntries.clear();
-        AutofillFieldPlan<AutofillId> fieldPlan = AutofillFieldPlan.of(usernameID, passwordID);
-        for (AutofillCacheStore.Entry entry : AutofillCacheStore.chooserCandidates(this, matchTarget)) {
-            if (accessibilityRequestToken != null && !accessibilityRequestToken.isEmpty()) {
-                allEntries.add(entry);
-            } else if (processTextField != null && !ProcessTextFillRequest.valueFor(
-                    processTextField,
-                    entry.username,
-                    entry.password
-            ).isEmpty()) {
-                allEntries.add(entry);
-            } else if (processTextField == null && fieldPlan.canFill(entry.username, entry.password)) {
-                allEntries.add(entry);
-            }
-        }
-        visibleEntries.clear();
-        visibleEntries.addAll(allEntries);
+        waitingForUnlock = processTextField == null
+                && (accessibilityRequestToken == null || accessibilityRequestToken.isEmpty())
+                && !AutofillCacheStore.hasCredentialCache(this)
+                && AutofillCacheStore.hasLockedCandidates(matchTarget);
+        reloadEntries();
 
         adapter = new ArrayAdapter<>(this, android.R.layout.simple_list_item_1, labelsFor(visibleEntries));
         entryList = new ListView(this);
@@ -189,6 +179,69 @@ public final class KeePassGOAutofillPickerActivity extends Activity {
         });
 
         setContentView(root);
+        if (waitingForUnlock && !MobileSessionBridge.requestAutofillUnlock(this)) {
+            waitingForUnlock = false;
+            updateEmptyState("");
+            Toast.makeText(
+                    this,
+                    "KeePassGO could not open the vault unlock screen.",
+                    Toast.LENGTH_LONG
+            ).show();
+        }
+    }
+
+    @Override
+    protected void onDestroy() {
+        if (isFinishing()) {
+            MobileSessionBridge.cancelAutofillUnlock(this);
+        }
+        super.onDestroy();
+    }
+
+    private void reloadEntries() {
+        allEntries.clear();
+        AutofillFieldPlan<AutofillId> fieldPlan = AutofillFieldPlan.of(usernameID, passwordID);
+        for (AutofillCacheStore.Entry entry : AutofillCacheStore.chooserCandidates(this, matchTarget)) {
+            if (accessibilityRequestToken != null && !accessibilityRequestToken.isEmpty()) {
+                allEntries.add(entry);
+            } else if (processTextField != null && !ProcessTextFillRequest.valueFor(
+                    processTextField,
+                    entry.username,
+                    entry.password
+            ).isEmpty()) {
+                allEntries.add(entry);
+            } else if (processTextField == null && fieldPlan.canFill(entry.username, entry.password)) {
+                allEntries.add(entry);
+            }
+        }
+        visibleEntries.clear();
+        visibleEntries.addAll(allEntries);
+    }
+
+    void resumeAfterUnlock() {
+        if (!AutofillCacheStore.hasCredentialCache(this)) {
+            Toast.makeText(
+                    this,
+                    "KeePassGO unlocked, but its Autofill credentials were not available.",
+                    Toast.LENGTH_LONG
+            ).show();
+            return;
+        }
+        waitingForUnlock = false;
+        reloadEntries();
+
+        AutofillFieldPlan<AutofillId> fieldPlan = AutofillFieldPlan.of(usernameID, passwordID);
+        List<AutofillCacheStore.Entry> direct = new ArrayList<>();
+        for (AutofillCacheStore.Entry entry : AutofillCacheStore.relevantCandidates(this, matchTarget)) {
+            if (fieldPlan.canFill(entry.username, entry.password)) {
+                direct.add(entry);
+            }
+        }
+        if (direct.size() == 1) {
+            completeEntrySelection(direct.get(0));
+            return;
+        }
+        filterEntries(search == null ? "" : search.getText().toString());
     }
 
     private void filterEntries(String rawQuery) {
@@ -210,6 +263,12 @@ public final class KeePassGOAutofillPickerActivity extends Activity {
     }
 
     private void updateEmptyState(String query) {
+        if (waitingForUnlock) {
+            emptyState.setText("Unlock KeePassGO to continue this Autofill request.");
+            emptyState.setVisibility(View.VISIBLE);
+            entryList.setVisibility(View.GONE);
+            return;
+        }
         if (!visibleEntries.isEmpty()) {
             emptyState.setVisibility(View.GONE);
             entryList.setVisibility(View.VISIBLE);
@@ -317,6 +376,9 @@ public final class KeePassGOAutofillPickerActivity extends Activity {
                     accessibilityRequestToken,
                     selectedEntry.id
             );
+            if (accepted) {
+                MobileSessionBridge.noteActivity(this);
+            }
             setResult(accepted ? Activity.RESULT_OK : Activity.RESULT_CANCELED);
             finish();
             return;
@@ -349,6 +411,7 @@ public final class KeePassGOAutofillPickerActivity extends Activity {
             }
             Intent result = new Intent();
             result.putExtra(EXTRA_PROCESS_TEXT_RESULT, selectedText);
+            MobileSessionBridge.noteActivity(this);
             setResult(Activity.RESULT_OK, result);
             finish();
             return;
@@ -367,6 +430,7 @@ public final class KeePassGOAutofillPickerActivity extends Activity {
             ).show();
             return;
         }
+        MobileSessionBridge.noteActivity(this);
         Dataset.Builder dataset = new Dataset.Builder();
         dataset.setId(entry.id);
         if (usernameID != null && entry.username != null && !entry.username.isEmpty()) {

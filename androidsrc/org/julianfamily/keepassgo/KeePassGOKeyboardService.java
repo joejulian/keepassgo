@@ -296,6 +296,7 @@ public final class KeePassGOKeyboardService extends InputMethodService {
             setStatus("The current field rejected the KeePassGO " + KeyboardFillSession.fieldLabel(field).toLowerCase() + ".");
             return;
         }
+        MobileSessionBridge.noteActivity(this);
         setStatus(KeyboardFillSession.fieldLabel(field) + " inserted. KeePassGO did not save or inspect typed text.");
     }
 

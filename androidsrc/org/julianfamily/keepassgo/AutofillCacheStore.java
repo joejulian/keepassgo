@@ -14,6 +14,7 @@ import java.util.List;
 
 final class AutofillCacheStore {
     private static final String TAG = "KeePassGOAutofill";
+    private static final List<Entry> LOCKED_MATCH_ENTRIES = new ArrayList<>();
 
     private AutofillCacheStore() {
     }
@@ -24,6 +25,74 @@ final class AutofillCacheStore {
                 Log.w(TAG, "failed to clear autofill cache " + candidate.getAbsolutePath());
             }
         }
+    }
+
+    static synchronized void lock(Context context) {
+        if (hasCredentialCache(context)) {
+            LOCKED_MATCH_ENTRIES.clear();
+            LOCKED_MATCH_ENTRIES.addAll(matchOnlyEntries(readEntries(context)));
+        }
+        clear(context);
+    }
+
+    static synchronized void finishUnlock(Context context) {
+        if (hasCredentialCache(context)) {
+            LOCKED_MATCH_ENTRIES.clear();
+        }
+    }
+
+    static boolean hasCredentialCache(Context context) {
+        for (File candidate : cacheCandidates(context)) {
+            if (candidate.isFile()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    static synchronized boolean hasLockedCandidates(String rawTarget) {
+        return !chooserCandidatesFromEntries(LOCKED_MATCH_ENTRIES, rawTarget).isEmpty();
+    }
+
+    static List<Entry> matchOnlyEntries(List<Entry> entries) {
+        List<Entry> sanitized = new ArrayList<>();
+        for (Entry entry : entries) {
+            List<String> targets = new ArrayList<>();
+            List<String> sourceTargets = entry.targets.isEmpty()
+                    ? java.util.Collections.singletonList(entry.url)
+                    : entry.targets;
+            for (String rawTarget : sourceTargets) {
+                String target = matchOnlyTarget(rawTarget);
+                if (!target.isEmpty() && !targets.contains(target)) {
+                    targets.add(target);
+                }
+            }
+            if (targets.isEmpty()) {
+                continue;
+            }
+            String url = targets.get(0);
+            sanitized.add(new Entry(
+                    "locked-entry-" + sanitized.size(),
+                    "",
+                    "",
+                    "",
+                    normalizeHost(url),
+                    url,
+                    targets,
+                    new ArrayList<>()
+            ));
+        }
+        return sanitized;
+    }
+
+    private static String matchOnlyTarget(String rawTarget) {
+        AutofillTargetMatcher.NormalizedTarget target = AutofillTargetMatcher.normalize(rawTarget);
+        if (target.host.isEmpty()) {
+            return "";
+        }
+        String value = rawTarget == null ? "" : rawTarget.trim().toLowerCase(java.util.Locale.US);
+        String scheme = value.startsWith("androidapp://") ? "androidapp://" : "https://";
+        return scheme + target.host;
     }
 
     static Entry findBestMatch(Context context, String webDomain) {

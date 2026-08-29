@@ -33,6 +33,7 @@ func (u *ui) finishOpeningVault() error {
 	}
 	u.filter()
 	u.beginMobileSession()
+	u.refreshMobileAutofillAfterUnlock()
 	return nil
 }
 

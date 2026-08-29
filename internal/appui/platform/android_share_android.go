@@ -121,12 +121,20 @@ func (*MobileSession) ConsumeLockRequest() (bool, error) {
 	return androidMobileStaticBoolCall("consumeLockRequest", "()Z", nil)
 }
 
+func (*MobileSession) ConsumeActivityRequest() (bool, error) {
+	return androidMobileStaticBoolCall("consumeActivityRequest", "()Z", nil)
+}
+
 func (*MobileSession) ConsumeAutofillAssociation() (string, error) {
 	return androidMobileStaticStringCall("consumeAutofillAssociation")
 }
 
 func (*MobileSession) CompleteAutofillAssociation(message string) error {
 	return androidMobileContextStringCall("completeAutofillAssociation", message)
+}
+
+func (*MobileSession) CompleteAutofillUnlock() error {
+	return androidMobileContextVoidCall("completeAutofillUnlock")
 }
 
 func (*MobileSession) SetLocked(locked bool) error {

@@ -74,6 +74,9 @@ public final class KeePassGOAutofillService extends AutofillService {
                 callback.onSuccess(null);
                 return;
             }
+            if (AutofillCacheStore.hasCredentialCache(this)) {
+                MobileSessionBridge.noteActivity(this);
+            }
 
             AndroidInlineSuggestions inlineSuggestions = null;
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -218,12 +221,18 @@ public final class KeePassGOAutofillService extends AutofillService {
                 AutofillCacheStore.chooserCandidates(this, target.matchTarget),
                 fieldPlan
         );
-        if (candidates.isEmpty()) {
+        boolean requiresUnlock = candidates.isEmpty()
+                && !AutofillCacheStore.hasCredentialCache(this)
+                && AutofillCacheStore.hasLockedCandidates(target.matchTarget);
+        if (candidates.isEmpty() && !requiresUnlock) {
             return null;
         }
 
         RemoteViews presentation = new RemoteViews(getPackageName(), android.R.layout.simple_list_item_1);
-        presentation.setTextViewText(android.R.id.text1, "Search KeePassGO");
+        presentation.setTextViewText(
+                android.R.id.text1,
+                requiresUnlock ? "Unlock KeePassGO" : "Search KeePassGO"
+        );
 
         Intent intent = new Intent(this, KeePassGOAutofillPickerActivity.class);
         intent.putExtra(KeePassGOAutofillPickerActivity.EXTRA_TARGET, target.matchTarget);
@@ -250,8 +259,8 @@ public final class KeePassGOAutofillService extends AutofillService {
                 ids,
                 pendingIntent.getIntentSender(),
                 presentation,
-                "Search KeePassGO",
-                "Choose a credential",
+                requiresUnlock ? "Unlock KeePassGO" : "Search KeePassGO",
+                requiresUnlock ? "Continue Autofill" : "Choose a credential",
                 pendingIntent
         );
         if (!hasInlineAuthentication) {
