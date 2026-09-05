@@ -130,7 +130,8 @@ android-java-test:
 			androidtestsrc/org/julianfamily/keepassgo/AutofillCacheStoreBehaviorTest.java \
 			androidtestsrc/org/julianfamily/keepassgo/KeyboardFillSessionBehaviorTest.java \
 			androidtestsrc/org/julianfamily/keepassgo/MobileSessionTimeoutStateBehaviorTest.java \
-			androidtestsrc/org/julianfamily/keepassgo/ProcessTextFillRequestBehaviorTest.java; \
+			androidtestsrc/org/julianfamily/keepassgo/ProcessTextFillRequestBehaviorTest.java \
+			androidtestsrc/org/julianfamily/keepassgo/SessionServiceManifestBehaviorTest.java; \
 		"$(JAVA_HOME)/bin/java" -cp "$$tmpdir:$$android_jar" org.julianfamily.keepassgo.AccessibilityFillRequestStateBehaviorTest; \
 		"$(JAVA_HOME)/bin/java" -cp "$$tmpdir:$$android_jar" org.julianfamily.keepassgo.AutofillFallbackTargetBehaviorTest; \
 		"$(JAVA_HOME)/bin/java" -cp "$$tmpdir:$$android_jar" org.julianfamily.keepassgo.AutofillFieldClassifierBehaviorTest; \
@@ -140,7 +141,8 @@ android-java-test:
 		"$(JAVA_HOME)/bin/java" -cp "$$tmpdir:$$android_jar" org.julianfamily.keepassgo.AutofillCacheStoreBehaviorTest; \
 		"$(JAVA_HOME)/bin/java" -cp "$$tmpdir:$$android_jar" org.julianfamily.keepassgo.KeyboardFillSessionBehaviorTest; \
 		"$(JAVA_HOME)/bin/java" -cp "$$tmpdir:$$android_jar" org.julianfamily.keepassgo.MobileSessionTimeoutStateBehaviorTest; \
-		"$(JAVA_HOME)/bin/java" -cp "$$tmpdir:$$android_jar" org.julianfamily.keepassgo.ProcessTextFillRequestBehaviorTest'
+		"$(JAVA_HOME)/bin/java" -cp "$$tmpdir:$$android_jar" org.julianfamily.keepassgo.ProcessTextFillRequestBehaviorTest; \
+		"$(JAVA_HOME)/bin/java" -cp "$$tmpdir:$$android_jar" org.julianfamily.keepassgo.SessionServiceManifestBehaviorTest'
 
 apk-container: apk-container-image
 	@command -v docker >/dev/null 2>&1 || { echo "docker is required for apk-container"; exit 1; }

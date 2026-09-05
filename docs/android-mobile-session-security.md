@@ -7,8 +7,10 @@ toward the same deadline.
 While a vault session is open, Android shows a low-priority, ongoing KeePassGO
 notification. The notification keeps the quick-unlock session less likely to be
 discarded by Android, shows whether the vault is unlocked or locked, and offers
-a **Lock now** action. Android may still stop the process under memory pressure;
-when that happens, KeePassGO requires the full master key again.
+a **Lock now** action. The foreground session remains active when Android removes
+the KeePassGO activity from its recent-apps task; only an explicit lock or the
+security conditions below stop it. Android may still stop the process under
+memory pressure; when that happens, KeePassGO requires the full master key again.
 
 ## Quick Unlock Options
 
