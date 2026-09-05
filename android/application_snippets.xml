@@ -2,7 +2,7 @@
 			android:name="org.julianfamily.keepassgo.KeePassGOSessionService"
 			android:exported="false"
 			android:foregroundServiceType="specialUse"
-			android:stopWithTask="true">
+			android:stopWithTask="false">
 			<property
 				android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
 				android:value="KeePassGO keeps an unlocked vault session available for user-requested quick unlock and inactivity auto-lock." />
