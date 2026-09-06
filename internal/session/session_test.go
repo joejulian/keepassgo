@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"git.julianfamily.org/keepassgo/internal/vault"
 	"git.julianfamily.org/keepassgo/internal/webdav"
@@ -1927,6 +1928,151 @@ func TestSynchronizeRemoteTwoDevicesPropagatesChanges(t *testing.T) {
 		if _, err := model.EntryByID(id); err != nil {
 			t.Errorf("deviceA.Current().EntryByID(%q) error = %v, want both device changes", id, err)
 		}
+	}
+}
+
+func TestRemoteBindingSynchronizationPropagatesDeletedEntryAfterRestart(t *testing.T) {
+	t.Parallel()
+
+	key := vault.MasterKey{Password: "eleven-person-crew"}
+	initialModel := vault.Model{Entries: []vault.Entry{{
+		ID:       "fifth-avenue-decoy",
+		Title:    "Fifth Avenue Decoy",
+		Username: "linuscaldwell",
+		Password: "incorrect-override",
+		Path:     []string{"Root", "Internet"},
+	}}}
+	config, err := vault.NewSecurityConfig(vault.SecuritySettings{
+		Cipher: vault.CipherAES256,
+		KDF:    vault.KDFAES,
+	})
+	if err != nil {
+		t.Fatalf("NewSecurityConfig(AES-KDF) error = %v", err)
+	}
+	// KeePass uses the AES-KDF UUID represented by gokeepasslib.KdfAES3 in
+	// both KDBX 3 and KDBX 4; KDBX 4 stores its settings in a variant map.
+	config.Header.FileHeaders.KdfParameters.UUID = slices.Clone(gokeepasslib.KdfAES3)
+	localPath := filepath.Join(t.TempDir(), "bellagio-local.kdbx")
+	var localBytes bytes.Buffer
+	if err := vault.SaveKDBXWithConfigAndKey(&localBytes, initialModel, key, config); err != nil {
+		t.Fatalf("SaveKDBXWithConfigAndKey(initial local) error = %v", err)
+	}
+	if err := os.WriteFile(localPath, localBytes.Bytes(), 0o600); err != nil {
+		t.Fatalf("WriteFile(initial local) error = %v", err)
+	}
+
+	var remoteBytes bytes.Buffer
+	if err := vault.SaveKDBXWithConfigAndKey(&remoteBytes, initialModel, key, config); err != nil {
+		t.Fatalf("SaveKDBXWithConfigAndKey(initial remote) error = %v", err)
+	}
+	etag := `"v1"`
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case http.MethodGet:
+			w.Header().Set("ETag", etag)
+			_, _ = w.Write(remoteBytes.Bytes())
+		case http.MethodPut:
+			if got := r.Header.Get("If-Match"); got != etag {
+				t.Errorf("PUT If-Match = %q, want %q", got, etag)
+				w.WriteHeader(http.StatusPreconditionFailed)
+				return
+			}
+			payload, err := io.ReadAll(r.Body)
+			if err != nil {
+				t.Errorf("ReadAll(PUT body) error = %v", err)
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			remoteBytes.Reset()
+			_, _ = remoteBytes.Write(payload)
+			etag = `"v2"`
+			w.Header().Set("ETag", etag)
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			t.Errorf("remote binding sync method = %s, want GET or PUT", r.Method)
+			w.WriteHeader(http.StatusMethodNotAllowed)
+		}
+	}))
+	t.Cleanup(server.Close)
+
+	var local Manager
+	if err := local.Open(localPath, key); err != nil {
+		t.Fatalf("Open(local cache) error = %v", err)
+	}
+	model, err := local.Current()
+	if err != nil {
+		t.Fatalf("Current() before delete error = %v", err)
+	}
+	if err := model.DeleteEntry("fifth-avenue-decoy"); err != nil {
+		t.Fatalf("DeleteEntry(fifth-avenue-decoy) error = %v", err)
+	}
+	local.Replace(model)
+	if err := local.Save(); err != nil {
+		t.Fatalf("Save(local deletion) error = %v", err)
+	}
+
+	var restarted Manager
+	if err := restarted.Open(localPath, key); err != nil {
+		t.Fatalf("Open(local cache after restart) error = %v", err)
+	}
+	prepared, err := PrepareRemoteBindingSynchronization(
+		&restarted,
+		webdav.Client{BaseURL: server.URL},
+		"vault.kdbx",
+	)
+	if err != nil {
+		t.Fatalf("PrepareRemoteBindingSynchronization() error = %v", err)
+	}
+	restarted.ApplyPreparedSynchronization(prepared)
+
+	current, err := restarted.Current()
+	if err != nil {
+		t.Fatalf("Current() after remote binding sync error = %v", err)
+	}
+	if _, err := current.EntryByID("fifth-avenue-decoy"); !errors.Is(err, vault.ErrEntryNotFound) {
+		t.Errorf("Current().EntryByID(fifth-avenue-decoy) error = %v, want %v", err, vault.ErrEntryNotFound)
+	}
+	if got := len(current.RecycleBin); got != 1 || current.RecycleBin[0].ID != "fifth-avenue-decoy" {
+		t.Errorf("Current().RecycleBin = %#v, want one fifth-avenue-decoy entry", current.RecycleBin)
+	}
+
+	remoteModel, err := vault.LoadKDBXWithKey(bytes.NewReader(remoteBytes.Bytes()), key)
+	if err != nil {
+		t.Fatalf("LoadKDBXWithKey(remote after deletion sync) error = %v", err)
+	}
+	if _, err := remoteModel.EntryByID("fifth-avenue-decoy"); !errors.Is(err, vault.ErrEntryNotFound) {
+		t.Errorf("remote EntryByID(fifth-avenue-decoy) error = %v, want %v", err, vault.ErrEntryNotFound)
+	}
+	if got := len(remoteModel.RecycleBin); got != 1 || remoteModel.RecycleBin[0].ID != "fifth-avenue-decoy" {
+		t.Errorf("remote RecycleBin = %#v, want one fifth-avenue-decoy entry", remoteModel.RecycleBin)
+	}
+	checkKDBXWithExternalReaders(t, remoteBytes.Bytes(), key.Password)
+}
+
+func TestMergePeerModelsKeepsNewerRestoredEntryLocation(t *testing.T) {
+	t.Parallel()
+
+	recycledAt := time.Date(2026, time.August, 22, 19, 11, 12, 0, time.UTC)
+	restoredAt := recycledAt.Add(time.Minute)
+	primary := vault.Model{Entries: []vault.Entry{{
+		ID:                "bellagio-route",
+		Title:             "Bellagio Route",
+		Path:              []string{"Root", "Plans"},
+		LocationChangedAt: restoredAt,
+	}}}
+	secondary := vault.Model{RecycleBin: []vault.Entry{{
+		ID:                "bellagio-route",
+		Title:             "Bellagio Route",
+		Path:              []string{"Root", "Plans"},
+		LocationChangedAt: recycledAt,
+	}}}
+
+	merged := mergePeerModels(primary, secondary)
+	if got := len(merged.Entries); got != 1 || merged.Entries[0].ID != "bellagio-route" {
+		t.Errorf("mergePeerModels().Entries = %#v, want one restored bellagio-route entry", merged.Entries)
+	}
+	if got := len(merged.RecycleBin); got != 0 {
+		t.Errorf("len(mergePeerModels().RecycleBin) = %d, want 0 for newer restored location", got)
 	}
 }
 

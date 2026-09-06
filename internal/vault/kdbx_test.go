@@ -5,6 +5,7 @@ import (
 	"errors"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/tobischo/gokeepasslib/v3"
 	w "github.com/tobischo/gokeepasslib/v3/wrappers"
@@ -321,6 +322,34 @@ func TestSaveKDBXRoundTripsModel(t *testing.T) {
 
 	if homeAssistant[0].Password != "bellagio-pass-2" {
 		t.Fatalf("Security Office password = %q, want %q", homeAssistant[0].Password, "bellagio-pass-2")
+	}
+}
+
+func TestSaveKDBXRoundTripsEntryLocationChangedTime(t *testing.T) {
+	t.Parallel()
+
+	want := time.Date(2026, time.August, 22, 19, 11, 12, 0, time.UTC)
+	model := Model{Entries: []Entry{{
+		ID:                "fifth-avenue-decoy",
+		Title:             "Fifth Avenue Decoy",
+		Path:              []string{"Root", "Internet"},
+		LocationChangedAt: want,
+	}}}
+
+	var encoded bytes.Buffer
+	if err := SaveKDBX(&encoded, model, "eleven-person-crew"); err != nil {
+		t.Fatalf("SaveKDBX(location timestamp) error = %v", err)
+	}
+	loaded, err := LoadKDBX(bytes.NewReader(encoded.Bytes()), "eleven-person-crew")
+	if err != nil {
+		t.Fatalf("LoadKDBX(location timestamp) error = %v", err)
+	}
+	entry, err := loaded.EntryByID("fifth-avenue-decoy")
+	if err != nil {
+		t.Fatalf("EntryByID(fifth-avenue-decoy) error = %v", err)
+	}
+	if got := entry.LocationChangedAt; !got.Equal(want) {
+		t.Errorf("EntryByID(fifth-avenue-decoy).LocationChangedAt = %v, want %v", got, want)
 	}
 }
 

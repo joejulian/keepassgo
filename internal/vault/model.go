@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 )
 
 var ErrEntryNotFound = errors.New("entry not found")
@@ -26,17 +27,18 @@ type RemoteProfile struct {
 }
 
 type Entry struct {
-	ID          string
-	Title       string
-	Username    string
-	Password    string
-	URL         string
-	Notes       string
-	Tags        []string
-	Fields      map[string]string
-	Attachments map[string][]byte
-	History     []Entry
-	Path        []string
+	ID                string
+	Title             string
+	Username          string
+	Password          string
+	URL               string
+	Notes             string
+	Tags              []string
+	Fields            map[string]string
+	Attachments       map[string][]byte
+	History           []Entry
+	Path              []string
+	LocationChangedAt time.Time
 }
 
 type SearchResult struct {
@@ -340,11 +342,20 @@ func (m *Model) UpsertEntry(entry Entry) {
 		}
 
 		previous := cloneEntry(m.Entries[i])
+		if entry.LocationChangedAt.IsZero() {
+			entry.LocationChangedAt = previous.LocationChangedAt
+		}
+		if !slices.Equal(previous.Path, entry.Path) && !entry.LocationChangedAt.After(previous.LocationChangedAt) {
+			entry.LocationChangedAt = nextLocationChanged(previous.LocationChangedAt)
+		}
 		entry.History = append([]Entry{previous}, cloneHistory(m.Entries[i].History)...)
 		m.Entries[i] = cloneEntry(entry)
 		return
 	}
 
+	if entry.LocationChangedAt.IsZero() {
+		entry.LocationChangedAt = nextLocationChanged(time.Time{})
+	}
 	m.Entries = append(m.Entries, cloneEntry(entry))
 }
 
@@ -431,7 +442,9 @@ func (m *Model) DeleteEntry(id string) error {
 			continue
 		}
 
-		m.RecycleBin = append(m.RecycleBin, cloneEntry(m.Entries[i]))
+		entry := cloneEntry(m.Entries[i])
+		entry.LocationChangedAt = nextLocationChanged(entry.LocationChangedAt)
+		m.RecycleBin = append(m.RecycleBin, entry)
 		m.Entries = append(m.Entries[:i], m.Entries[i+1:]...)
 		return nil
 	}
@@ -445,7 +458,9 @@ func (m *Model) RestoreEntry(id string) error {
 			continue
 		}
 
-		m.Entries = append(m.Entries, cloneEntry(m.RecycleBin[i]))
+		entry := cloneEntry(m.RecycleBin[i])
+		entry.LocationChangedAt = nextLocationChanged(entry.LocationChangedAt)
+		m.Entries = append(m.Entries, entry)
 		m.RecycleBin = append(m.RecycleBin[:i], m.RecycleBin[i+1:]...)
 		return nil
 	}
@@ -477,6 +492,7 @@ func (m *Model) DuplicateEntry(id, duplicateID string) (Entry, error) {
 		duplicate.ID = duplicateID
 		duplicate.Title = duplicate.Title + " (Copy)"
 		duplicate.History = nil
+		duplicate.LocationChangedAt = nextLocationChanged(time.Time{})
 		m.Entries = append(m.Entries, duplicate)
 		return cloneEntry(duplicate), nil
 	}
@@ -557,7 +573,11 @@ func (m *Model) MoveEntry(id string, path []string) error {
 		if m.Entries[i].ID != id {
 			continue
 		}
+		if slices.Equal(m.Entries[i].Path, path) {
+			return nil
+		}
 		m.Entries[i].Path = append([]string(nil), path...)
+		m.Entries[i].LocationChangedAt = nextLocationChanged(m.Entries[i].LocationChangedAt)
 		return nil
 	}
 	return ErrEntryNotFound
@@ -750,6 +770,17 @@ func cloneEntry(entry Entry) Entry {
 		entry.Attachments = attachments
 	}
 	return entry
+}
+
+// nextLocationChanged returns a KDBX-serializable timestamp newer than the
+// entry's previous location timestamp, including across wall-clock rollback.
+func nextLocationChanged(previous time.Time) time.Time {
+	previous = previous.UTC().Truncate(time.Second)
+	now := time.Now().UTC().Truncate(time.Second)
+	if now.After(previous) {
+		return now
+	}
+	return previous.Add(time.Second)
 }
 
 func cloneHistory(history []Entry) []Entry {

@@ -243,6 +243,9 @@ func TestDuplicateEntryCopiesEntryWithNewIDAndTitle(t *testing.T) {
 	if duplicate.Title != "Vault Console (Copy)" {
 		t.Fatalf("duplicate.Title = %q, want %q", duplicate.Title, "Vault Console (Copy)")
 	}
+	if duplicate.LocationChangedAt.IsZero() {
+		t.Error("duplicate.LocationChangedAt is zero, want new entry location timestamp")
+	}
 	got := model.EntriesInPath([]string{"Root", "Internet"})
 	if len(got) != 2 {
 		t.Fatalf("len(EntriesInPath()) = %d, want 2", len(got))

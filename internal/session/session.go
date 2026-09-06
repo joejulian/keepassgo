@@ -924,6 +924,7 @@ func mergeModels(base, local, latest vault.Model) vault.Model {
 	merged.Templates = mergeEntrySet(base.Templates, local.Templates, latest.Templates)
 	merged.RecycleBin = mergeEntrySet(base.RecycleBin, local.RecycleBin, latest.RecycleBin)
 	merged.Groups = mergeGroups(base.Groups, local.Groups, latest.Groups)
+	resolveEntryLocations(&merged)
 	return merged
 }
 
@@ -933,7 +934,38 @@ func mergePeerModels(primary, secondary vault.Model) vault.Model {
 	merged.Templates = mergePeerEntrySet(primary.Templates, secondary.Templates)
 	merged.RecycleBin = mergePeerEntrySet(primary.RecycleBin, secondary.RecycleBin)
 	merged.Groups = mergePeerGroups(primary.Groups, secondary.Groups)
+	resolveEntryLocations(&merged)
 	return merged
+}
+
+// resolveEntryLocations collapses a live/recycle conflict to the entry's
+// newest KDBX location. Recycled entries win equal timestamps so stale live
+// copies cannot resurrect a deletion when KDBX second-level times tie.
+func resolveEntryLocations(model *vault.Model) {
+	recycledByID := mapEntries(model.RecycleBin)
+	liveLocations := make(map[string]bool, len(model.Entries))
+	entries := make([]vault.Entry, 0, len(model.Entries))
+	for _, entry := range model.Entries {
+		recycled, found := recycledByID[entry.ID]
+		if !found {
+			entries = append(entries, entry)
+			continue
+		}
+		if entry.LocationChangedAt.After(recycled.LocationChangedAt) {
+			entries = append(entries, entry)
+			liveLocations[entry.ID] = true
+		}
+	}
+
+	recycleBin := make([]vault.Entry, 0, len(model.RecycleBin))
+	for _, entry := range model.RecycleBin {
+		if liveLocations[entry.ID] {
+			continue
+		}
+		recycleBin = append(recycleBin, entry)
+	}
+	model.Entries = entries
+	model.RecycleBin = recycleBin
 }
 
 func mergeEntrySet(base, local, latest []vault.Entry) []vault.Entry {
