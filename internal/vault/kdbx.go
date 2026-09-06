@@ -173,17 +173,18 @@ func appendGroupEntries(model *Model, db *gokeepasslib.Database, group gokeepass
 
 	for _, entry := range group.Entries {
 		item := Entry{
-			ID:          extractEntryID(entry),
-			Title:       entry.GetTitle(),
-			Username:    entry.GetContent("UserName"),
-			Password:    entry.GetPassword(),
-			URL:         entry.GetContent("URL"),
-			Notes:       entry.GetContent("Notes"),
-			Tags:        splitTags(entry.Tags),
-			Fields:      extractCustomFields(entry),
-			Attachments: extractAttachments(db, entry),
-			History:     extractHistory(db, entry, modelPath),
-			Path:        clonePath(modelPath),
+			ID:                extractEntryID(entry),
+			Title:             entry.GetTitle(),
+			Username:          entry.GetContent("UserName"),
+			Password:          entry.GetPassword(),
+			URL:               entry.GetContent("URL"),
+			Notes:             entry.GetContent("Notes"),
+			Tags:              splitTags(entry.Tags),
+			Fields:            extractCustomFields(entry),
+			Attachments:       extractAttachments(db, entry),
+			History:           extractHistory(db, entry, modelPath),
+			Path:              clonePath(modelPath),
+			LocationChangedAt: wrappedTime(entry.Times.LocationChanged),
 		}
 		switch nextCollection {
 		case groupCollectionTemplates:
@@ -295,16 +296,17 @@ func extractHistory(db *gokeepasslib.Database, entry gokeepasslib.Entry, path []
 	for _, item := range entry.Histories {
 		for _, historical := range item.Entries {
 			history = append(history, Entry{
-				ID:          extractEntryID(historical),
-				Title:       historical.GetTitle(),
-				Username:    historical.GetContent("UserName"),
-				Password:    historical.GetPassword(),
-				URL:         historical.GetContent("URL"),
-				Notes:       historical.GetContent("Notes"),
-				Tags:        splitTags(historical.Tags),
-				Fields:      extractCustomFields(historical),
-				Attachments: extractAttachments(db, historical),
-				Path:        clonePath(path),
+				ID:                extractEntryID(historical),
+				Title:             historical.GetTitle(),
+				Username:          historical.GetContent("UserName"),
+				Password:          historical.GetPassword(),
+				URL:               historical.GetContent("URL"),
+				Notes:             historical.GetContent("Notes"),
+				Tags:              splitTags(historical.Tags),
+				Fields:            extractCustomFields(historical),
+				Attachments:       extractAttachments(db, historical),
+				Path:              clonePath(path),
+				LocationChangedAt: wrappedTime(historical.Times.LocationChanged),
 			})
 		}
 	}
@@ -958,6 +960,10 @@ func marshalEntries(db *gokeepasslib.Database, entries []Entry) []gokeepasslib.E
 func marshalEntry(db *gokeepasslib.Database, entry Entry) gokeepasslib.Entry {
 	item := gokeepasslib.NewEntry()
 	item.UUID = uuidForEntryID(entry.ID)
+	if !entry.LocationChangedAt.IsZero() {
+		locationChanged := w.TimeWrapper{Time: entry.LocationChangedAt.UTC()}
+		item.Times.LocationChanged = &locationChanged
+	}
 	item.Tags = strings.Join(entry.Tags, "; ")
 	item.Values = append(item.Values,
 		value("Title", entry.Title),
@@ -988,6 +994,13 @@ func marshalEntry(db *gokeepasslib.Database, entry Entry) gokeepasslib.Entry {
 	}
 
 	return item
+}
+
+func wrappedTime(value *w.TimeWrapper) time.Time {
+	if value == nil {
+		return time.Time{}
+	}
+	return value.Time.UTC()
 }
 
 // NewEntryID returns a cryptographically random identifier suitable for a new

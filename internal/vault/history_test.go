@@ -1,6 +1,9 @@
 package vault
 
-import "testing"
+import (
+	"testing"
+	"time"
+)
 
 func TestUpsertEntryPreservesPreviousVersionInHistory(t *testing.T) {
 	t.Parallel()
@@ -50,15 +53,17 @@ func TestUpsertEntryPreservesPreviousVersionInHistory(t *testing.T) {
 func TestDeleteEntryMovesItToRecycleBin(t *testing.T) {
 	t.Parallel()
 
+	previousLocation := time.Date(2026, time.August, 22, 19, 11, 12, 0, time.UTC)
 	model := Model{
 		Entries: []Entry{
 			{
-				ID:       "surveillance-console",
-				Title:    "Surveillance Console",
-				Username: "codex",
-				Password: "token-2",
-				URL:      "https://surveillance.crew.example.invalid",
-				Path:     []string{"Root", "Home Assistant"},
+				ID:                "surveillance-console",
+				Title:             "Surveillance Console",
+				Username:          "codex",
+				Password:          "token-2",
+				URL:               "https://surveillance.crew.example.invalid",
+				Path:              []string{"Root", "Home Assistant"},
+				LocationChangedAt: previousLocation,
 			},
 		},
 	}
@@ -78,20 +83,25 @@ func TestDeleteEntryMovesItToRecycleBin(t *testing.T) {
 	if model.RecycleBin[0].Title != "Surveillance Console" {
 		t.Fatalf("RecycleBin[0].Title = %q, want %q", model.RecycleBin[0].Title, "Surveillance Console")
 	}
+	if got := model.RecycleBin[0].LocationChangedAt; !got.After(previousLocation) {
+		t.Errorf("RecycleBin[0].LocationChangedAt = %v, want after %v", got, previousLocation)
+	}
 }
 
 func TestRestoreEntryMovesItBackFromRecycleBin(t *testing.T) {
 	t.Parallel()
 
+	previousLocation := time.Date(2026, time.August, 22, 19, 11, 12, 0, time.UTC)
 	model := Model{
 		RecycleBin: []Entry{
 			{
-				ID:       "bellagio",
-				Title:    "Bellagio",
-				Username: "rustyryan",
-				Password: "token-3",
-				URL:      "https://bellagio.example.invalid",
-				Path:     []string{"Root", "Internet"},
+				ID:                "bellagio",
+				Title:             "Bellagio",
+				Username:          "rustyryan",
+				Password:          "token-3",
+				URL:               "https://bellagio.example.invalid",
+				Path:              []string{"Root", "Internet"},
+				LocationChangedAt: previousLocation,
 			},
 		},
 	}
@@ -108,9 +118,35 @@ func TestRestoreEntryMovesItBackFromRecycleBin(t *testing.T) {
 	if got[0].Title != "Bellagio" {
 		t.Fatalf("EntriesInPath()[0].Title = %q, want %q", got[0].Title, "Bellagio")
 	}
+	if !got[0].LocationChangedAt.After(previousLocation) {
+		t.Errorf("EntriesInPath()[0].LocationChangedAt = %v, want after %v", got[0].LocationChangedAt, previousLocation)
+	}
 
 	if len(model.RecycleBin) != 0 {
 		t.Fatalf("len(RecycleBin) = %d, want 0", len(model.RecycleBin))
+	}
+}
+
+func TestMoveEntryAdvancesLocationChangedTime(t *testing.T) {
+	t.Parallel()
+
+	previousLocation := time.Date(2026, time.August, 22, 19, 11, 12, 0, time.UTC)
+	model := Model{Entries: []Entry{{
+		ID:                "bellagio-route",
+		Title:             "Bellagio Route",
+		Path:              []string{"Root", "Plans"},
+		LocationChangedAt: previousLocation,
+	}}}
+
+	if err := model.MoveEntry("bellagio-route", []string{"Root", "Escape Routes"}); err != nil {
+		t.Fatalf("MoveEntry(bellagio-route) error = %v", err)
+	}
+	entry, err := model.EntryByID("bellagio-route")
+	if err != nil {
+		t.Fatalf("EntryByID(bellagio-route) error = %v", err)
+	}
+	if got := entry.LocationChangedAt; !got.After(previousLocation) {
+		t.Errorf("EntryByID(bellagio-route).LocationChangedAt = %v, want after %v", got, previousLocation)
 	}
 }
 
