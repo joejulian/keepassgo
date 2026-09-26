@@ -18,8 +18,45 @@ func TestNewSecurityConfigCreatesRequestedCipherAndKDF(t *testing.T) {
 	if !slices.Equal(config.Header.FileHeaders.CipherID, gokeepasslib.CipherAES) {
 		t.Fatalf("CipherID = %x, want %x", config.Header.FileHeaders.CipherID, gokeepasslib.CipherAES)
 	}
-	if !slices.Equal(config.Header.FileHeaders.KdfParameters.UUID, gokeepasslib.KdfAES4) {
-		t.Fatalf("KDF UUID = %x, want %x", config.Header.FileHeaders.KdfParameters.UUID, gokeepasslib.KdfAES4)
+	if !slices.Equal(config.Header.FileHeaders.KdfParameters.UUID, gokeepasslib.KdfAES3) {
+		t.Fatalf("KDF UUID = %x, want interoperable AES-KDF %x", config.Header.FileHeaders.KdfParameters.UUID, gokeepasslib.KdfAES3)
+	}
+}
+
+func TestDetectSecuritySettingsRecognizesLegacyChallengeResponseUUID(t *testing.T) {
+	t.Parallel()
+
+	config, err := NewSecurityConfig(SecuritySettings{Cipher: CipherAES256, KDF: KDFAES})
+	if err != nil {
+		t.Fatalf("NewSecurityConfig() error = %v", err)
+	}
+	config.Header.FileHeaders.KdfParameters.UUID = slices.Clone(gokeepasslib.KdfAES4)
+	got := DetectSecuritySettings(config)
+	if got.KDF != KDFAES {
+		t.Fatalf("DetectSecuritySettings(legacy AES UUID).KDF = %q, want %q", got.KDF, KDFAES)
+	}
+}
+
+func TestLoadNormalizesLegacyChallengeResponseUUID(t *testing.T) {
+	t.Parallel()
+
+	key := MasterKey{Password: "eleven-person-crew"}
+	config, err := NewSecurityConfig(SecuritySettings{Cipher: CipherAES256, KDF: KDFAES})
+	if err != nil {
+		t.Fatalf("NewSecurityConfig() error = %v", err)
+	}
+	config.Header.FileHeaders.KdfParameters.UUID = slices.Clone(gokeepasslib.KdfAES4)
+	var encoded bytes.Buffer
+	if err := SaveKDBXWithConfigAndKey(&encoded, Model{}, key, config); err != nil {
+		t.Fatalf("SaveKDBXWithConfigAndKey(legacy AES UUID) error = %v", err)
+	}
+
+	_, loaded, err := LoadKDBXWithConfig(bytes.NewReader(encoded.Bytes()), key)
+	if err != nil {
+		t.Fatalf("LoadKDBXWithConfig(legacy AES UUID) error = %v", err)
+	}
+	if !slices.Equal(loaded.Header.FileHeaders.KdfParameters.UUID, gokeepasslib.KdfAES3) {
+		t.Fatalf("loaded KDF UUID = %x, want interoperable AES-KDF %x", loaded.Header.FileHeaders.KdfParameters.UUID, gokeepasslib.KdfAES3)
 	}
 }
 

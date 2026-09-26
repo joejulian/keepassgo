@@ -599,7 +599,7 @@ func LoadKDBXWithConfig(r io.Reader, key MasterKey) (Model, *KDBXConfig, error) 
 		return Model{}, nil, fmt.Errorf("repair decoded KDBX entry IDs: %w", err)
 	}
 
-	return model, &KDBXConfig{
+	config := &KDBXConfig{
 		Header:                 cloneHeader(db.Header),
 		InnerHeader:            cloneInnerHeader(db.Content.InnerHeader),
 		GroupUUIDs:             tree.groupUUIDs,
@@ -609,7 +609,9 @@ func LoadKDBXWithConfig(r io.Reader, key MasterKey) (Model, *KDBXConfig, error) 
 		InvalidRecycleRootTree: invalidRecycleRootTree,
 		EntryIDRepairs:         entryIDRepairs,
 		DuplicateEntryUUIDs:    duplicateEntryUUIDs,
-	}, nil
+	}
+	normalizeAESKDFForInterop(config)
+	return model, config, nil
 }
 
 func countDuplicateEntryUUIDs(groups []gokeepasslib.Group) int {
