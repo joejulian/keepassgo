@@ -76,6 +76,11 @@ biometric or opt-in last-three-character unlock. See
 [Android Mobile Session Security](docs/android-mobile-session-security.md) for
 the behavior and security boundaries.
 
+Android 14 and newer can also unlock a vault with an OS-managed passkey or a
+PRF-capable FIDO2 security key such as a compatible YubiKey. See
+[Android Passkey Vault Unlock](docs/android-passkey-unlock.md) for setup,
+compatibility, and relying-party deployment requirements.
+
 The repo now has automated tests for the packaging contract:
 - default APK build arguments
 - required Android SDK / NDK / JDK layout checks

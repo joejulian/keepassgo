@@ -1,0 +1,16 @@
+[
+  {
+    "relation": [
+      "delegate_permission/common.handle_all_urls",
+      "delegate_permission/common.get_login_creds"
+    ],
+    "target": {
+      "namespace": "android_app",
+      "package_name": "org.julianfamily.keepassgo",
+      "sha256_cert_fingerprints": [
+        "78:C6:08:C5:47:95:C1:1A:68:99:AA:51:A5:C4:B9:BA:9C:F4:46:74:EB:25:A9:7D:B8:FD:43:60:61:65:7B:D5",
+        "07:47:60:B9:E8:6D:EE:9C:EC:A7:8E:E6:EE:C6:CA:E4:09:60:42:F8:AC:58:7B:E0:71:D5:06:8E:72:74:07:D7"
+      ]
+    }
+  }
+]

@@ -17,6 +17,8 @@ SIGNPASS_FILE ?=
 RELEASE_SIGNKEY ?= $(HOME)/.config/keepassgo/android-release.keystore
 RELEASE_SIGNPASS_FILE ?= $(HOME)/.config/keepassgo/android-release.pass
 RELEASE_SIGNLINEAGE ?= $(HOME)/.config/keepassgo/android-release.lineage
+ORIGINAL_APK_CERT_SHA256 ?= 78c608c54795c11a6899aa51a5c4b9ba9cf44674eb25a97db8fd436061657bd5
+SUCCESSOR_APK_CERT_SHA256 ?= 074760b9e86dee9ceca78ee6eec6cae4096042f8ac587be071d5068e727407d7
 ARCH_PKG_DIR ?= packaging/archlinux/keepassgo-git
 ARCH_PKG_TMPL ?= $(ARCH_PKG_DIR)/PKGBUILD.tmpl
 ARCH_PKGBUILD ?= $(ARCH_PKG_DIR)/PKGBUILD
@@ -49,7 +51,7 @@ CONTAINER_SIGNPASSFILE_MOUNT += -v "$(dir $(abspath $(SIGNPASS_FILE))):$(dir $(a
 CONTAINER_SIGN_ARGS += SIGNPASS_FILE="$(abspath $(SIGNPASS_FILE))"
 endif
 
-.PHONY: apk apk-local apk-release android-java-test android-signing-lineage-test apk-container apk-container-image archlinux-pkgbuild browser-bridge browser-extension-validate browser-extension-firefox-dir browser-extension-firefox-lint browser-extension-firefox-build browser-extension-firefox-run browser-extension-firefox-sign
+.PHONY: apk apk-local apk-release android-java-test android-passkey-association-test android-signing-lineage-test apk-container apk-container-image archlinux-pkgbuild browser-bridge browser-extension-validate browser-extension-firefox-dir browser-extension-firefox-lint browser-extension-firefox-build browser-extension-firefox-run browser-extension-firefox-sign
 apk:
 	@if [ -x "$(JAVA_HOME)/bin/java" ] && "$(JAVA_HOME)/bin/java" -version 2>&1 | grep -q 'version "25'; then \
 		$(MAKE) apk-local JAVA_HOME="$(JAVA_HOME)"; \
@@ -102,6 +104,13 @@ apk-release:
 
 android-signing-lineage-test:
 	@ANDROID_SDK_ROOT="$(ANDROID_SDK_ROOT)" JAVA_HOME="$(JAVA_HOME)" scripts/android_signing_lineage_test.sh
+
+android-passkey-association-test:
+	@python3 scripts/verify_android_assetlinks.py \
+		--package org.julianfamily.keepassgo \
+		--fingerprint "$(ORIGINAL_APK_CERT_SHA256)" \
+		--fingerprint "$(SUCCESSOR_APK_CERT_SHA256)" \
+		android/assetlinks.json
 
 android-java-test:
 	@test -x "$(JAVA_HOME)/bin/javac" || { echo "JAVA_HOME must point to a working JDK install"; exit 1; }

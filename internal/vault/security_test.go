@@ -5,6 +5,7 @@ import (
 	"slices"
 	"testing"
 
+	"git.julianfamily.org/keepassgo/internal/passkey"
 	"github.com/tobischo/gokeepasslib/v3"
 )
 
@@ -116,5 +117,50 @@ func TestApplySecuritySettingsPreservesTreeCompatibilityMetadata(t *testing.T) {
 	}
 	if !updated.LegacyMultiRootTree {
 		t.Errorf("ApplySecuritySettings().LegacyMultiRootTree = false, want true")
+	}
+}
+
+func TestApplySecuritySettingsPreservesPasskeyUnlock(t *testing.T) {
+	t.Parallel()
+
+	config, err := NewSecurityConfig(SecuritySettings{})
+	if err != nil {
+		t.Fatalf("NewSecurityConfig() error = %v", err)
+	}
+	prfOutput := bytes.Repeat([]byte{0x31}, passkey.PRFOutputSize)
+	enrollment := passkey.Enrollment{
+		Label:        "Frank's security key",
+		Kind:         passkey.KindSecurityKey,
+		RPID:         "keepassgo.com",
+		CredentialID: []byte("frank-security-key"),
+		PRFSalt:      bytes.Repeat([]byte{0x41}, passkey.PRFSaltSize),
+	}
+	config, err = EnablePasskeyUnlock(
+		config,
+		MasterKey{Password: "eleven-person-crew"},
+		enrollment,
+		prfOutput,
+		bytes.NewReader(testPasskeyRandom(512)),
+	)
+	if err != nil {
+		t.Fatalf("EnablePasskeyUnlock() error = %v", err)
+	}
+
+	updated, err := ApplySecuritySettings(config, SecuritySettings{Cipher: CipherAES256, KDF: KDFAES})
+	if err != nil {
+		t.Fatalf("ApplySecuritySettings(passkey config) error = %v", err)
+	}
+	got := PasskeyUnlockAuthenticators(updated)
+	if len(got) != 1 || got[0].Label != enrollment.Label {
+		t.Errorf("PasskeyUnlockAuthenticators(updated) = %#v, want enrolled security key", got)
+	}
+	if !bytes.Equal(updated.PasskeyVaultKey, config.PasskeyVaultKey) {
+		t.Errorf("ApplySecuritySettings() changed encrypted passkey recovery key")
+	}
+	if len(updated.PasskeyVaultKey) > 0 {
+		updated.PasskeyVaultKey[0] ^= 0xff
+		if bytes.Equal(updated.PasskeyVaultKey, config.PasskeyVaultKey) {
+			t.Errorf("ApplySecuritySettings() aliased passkey vault key")
+		}
 	}
 }

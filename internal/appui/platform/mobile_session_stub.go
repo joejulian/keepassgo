@@ -25,3 +25,9 @@ func (*MobileSession) RequestBiometricUnlock() error            { return nil }
 func (*MobileSession) ConsumeBiometricToken() (string, error)   { return "", nil }
 func (*MobileSession) ConsumeBiometricError() (string, error)   { return "", nil }
 func (*MobileSession) BiometricPending() (bool, error)          { return false, nil }
+func (*MobileSession) PasskeyAvailable() (bool, error)          { return false, nil }
+func (*MobileSession) RequestPasskeyCreate(string) error        { return nil }
+func (*MobileSession) RequestPasskeyGet(string) error           { return nil }
+func (*MobileSession) ConsumePasskeyResult() (string, error)    { return "", nil }
+func (*MobileSession) ConsumePasskeyError() (string, error)     { return "", nil }
+func (*MobileSession) PasskeyPending() (bool, error)            { return false, nil }

@@ -22,6 +22,7 @@ import (
 	"git.julianfamily.org/keepassgo/internal/appstate"
 	detaillayout "git.julianfamily.org/keepassgo/internal/appui/detail/layout"
 	"git.julianfamily.org/keepassgo/internal/clipboard"
+	"git.julianfamily.org/keepassgo/internal/passkey"
 	"git.julianfamily.org/keepassgo/internal/session"
 	"git.julianfamily.org/keepassgo/internal/vault"
 	"git.julianfamily.org/keepassgo/internal/vaultview"
@@ -698,6 +699,7 @@ func (u *ui) noteCurrentVaultPath() {
 
 func (u *ui) layout(gtx layout.Context) layout.Dimensions {
 	paint.FillShape(gtx.Ops, bgColor, clip.Rect{Max: gtx.Constraints.Max}.Op())
+	u.processPasskeyResult(gtx)
 	u.processMobileSession(gtx)
 	u.processMobilePointerActivity(gtx)
 	if u.mobileSession.enabled {
@@ -764,6 +766,9 @@ func (u *ui) handleLifecycleClicks(gtx layout.Context) {
 	}
 	for u.biometricUnlockVault.Clicked(gtx) {
 		u.runAction("biometric unlock", u.requestBiometricUnlockAction)
+	}
+	for u.passkeyUnlockVault.Clicked(gtx) {
+		u.startPasskeyUnlockAction()
 	}
 	for u.cancelLifecycleProgress.Clicked(gtx) {
 		u.cancelLifecycleBusyState()
@@ -864,6 +869,23 @@ func (u *ui) handleBannerClicks(gtx layout.Context) {
 func (u *ui) handleSettingsClicks(gtx layout.Context) {
 	for u.openAndroidFillingSettings.Clicked(gtx) {
 		u.runAction("open Android filling setup", u.openAndroidFillingSettingsAction)
+	}
+	for u.enrollPlatformPasskey.Clicked(gtx) {
+		if err := u.startPasskeyEnrollment(passkey.KindPlatform); err != nil {
+			u.state.ErrorMessage = u.describeActionError("enroll phone passkey", err)
+		}
+	}
+	for u.enrollSecurityKey.Clicked(gtx) {
+		if err := u.startPasskeyEnrollment(passkey.KindSecurityKey); err != nil {
+			u.state.ErrorMessage = u.describeActionError("enroll security key", err)
+		}
+	}
+	authenticators := u.state.PasskeyAuthenticators()
+	removeClicks := u.ensurePasskeyRemoveClickables(len(authenticators))
+	for i := range authenticators {
+		for removeClicks[i].Clicked(gtx) {
+			u.removePasskeyAction(authenticators[i])
+		}
 	}
 	u.handleStatusPreferenceClicks(gtx)
 	u.handleAutofillPreferenceClicks(gtx)

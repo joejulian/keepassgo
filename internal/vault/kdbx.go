@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"git.julianfamily.org/keepassgo/internal/passkey"
 	"github.com/tobischo/gokeepasslib/v3"
 	w "github.com/tobischo/gokeepasslib/v3/wrappers"
 )
@@ -28,6 +29,8 @@ type KDBXConfig struct {
 	InvalidRecycleRootTree bool
 	EntryIDRepairs         int
 	DuplicateEntryUUIDs    int
+	PasskeyUnlock          *passkey.Record
+	PasskeyVaultKey        []byte
 }
 
 var ErrInvalidMasterKey = errors.New("invalid master key")
@@ -66,11 +69,14 @@ func SaveKDBXWithConfigAndKey(wr io.Writer, model Model, key MasterKey, config *
 	db := gokeepasslib.NewDatabase(gokeepasslib.WithDatabaseKDBXVersion4())
 	db.Credentials = credentials
 	db.Content.Meta = gokeepasslib.NewMetaData()
-	db.Content.Meta.CustomData = customDataForModel(model)
+	db.Content.Meta.CustomData = customDataForModel(model, config)
 	db.Content.Root = &gokeepasslib.RootData{}
 	if config != nil && config.Header != nil {
 		db.Header = cloneHeader(config.Header)
 		db.Hashes = gokeepasslib.NewHashes(db.Header)
+	}
+	if err := preparePasskeyHeader(db.Header, config, key); err != nil {
+		return err
 	}
 	if db.Header.IsKdbx4() {
 		if config != nil && config.InnerHeader != nil {
@@ -599,6 +605,7 @@ func LoadKDBXWithConfig(r io.Reader, key MasterKey) (Model, *KDBXConfig, error) 
 		return Model{}, nil, fmt.Errorf("repair decoded KDBX entry IDs: %w", err)
 	}
 
+	passkeyRecord, _ := passkeyRecordFromHeader(db.Header)
 	config := &KDBXConfig{
 		Header:                 cloneHeader(db.Header),
 		InnerHeader:            cloneInnerHeader(db.Content.InnerHeader),
@@ -609,6 +616,8 @@ func LoadKDBXWithConfig(r io.Reader, key MasterKey) (Model, *KDBXConfig, error) 
 		InvalidRecycleRootTree: invalidRecycleRootTree,
 		EntryIDRepairs:         entryIDRepairs,
 		DuplicateEntryUUIDs:    duplicateEntryUUIDs,
+		PasskeyUnlock:          passkeyRecord,
+		PasskeyVaultKey:        passkeyVaultKeyFromMeta(db.Content.Meta),
 	}
 	normalizeAESKDFForInterop(config)
 	return model, config, nil
@@ -749,20 +758,24 @@ func parseUUID(value string) (gokeepasslib.UUID, bool) {
 	return uuid, true
 }
 
-func customDataForModel(model Model) []gokeepasslib.CustomData {
-	if len(model.RemoteProfiles) == 0 {
-		return nil
+func customDataForModel(model Model, config *KDBXConfig) []gokeepasslib.CustomData {
+	var customData []gokeepasslib.CustomData
+	if len(model.RemoteProfiles) > 0 {
+		content, err := json.Marshal(model.RemoteProfiles)
+		if err == nil {
+			customData = append(customData, gokeepasslib.CustomData{
+				Key:   remoteProfilesKey,
+				Value: string(content),
+			})
+		}
 	}
-
-	content, err := json.Marshal(model.RemoteProfiles)
-	if err != nil {
-		return nil
+	if config != nil && len(config.PasskeyVaultKey) == passkey.VaultKeySize {
+		customData = append(customData, gokeepasslib.CustomData{
+			Key:   _passkeyVaultKeyMetaKey,
+			Value: base64.StdEncoding.EncodeToString(config.PasskeyVaultKey),
+		})
 	}
-
-	return []gokeepasslib.CustomData{{
-		Key:   remoteProfilesKey,
-		Value: string(content),
-	}}
+	return customData
 }
 
 func remoteProfilesFromMeta(meta *gokeepasslib.MetaData) []RemoteProfile {

@@ -11,6 +11,7 @@ import (
 	"git.julianfamily.org/keepassgo/internal/apiapproval"
 	"git.julianfamily.org/keepassgo/internal/apiaudit"
 	"git.julianfamily.org/keepassgo/internal/apitokens"
+	"git.julianfamily.org/keepassgo/internal/passkey"
 	"git.julianfamily.org/keepassgo/internal/vault"
 	"git.julianfamily.org/keepassgo/internal/vaultview"
 	"git.julianfamily.org/keepassgo/internal/webdav"
@@ -115,6 +116,15 @@ type WarningSession interface {
 type SecurityConfigurableSession interface {
 	ConfigureSecurity(vault.SecuritySettings) error
 	SecuritySettings() vault.SecuritySettings
+}
+
+type PasskeySession interface {
+	CurrentSession
+	EnrollPasskey(passkey.Enrollment, []byte) error
+	RemovePasskey([]byte) error
+	PasskeyAuthenticators() []passkey.Enrollment
+	PasskeyUnlockOptions() ([]passkey.Enrollment, error)
+	UnlockWithPasskey([]byte, []byte) error
 }
 
 type ApprovalManager interface {
@@ -348,6 +358,58 @@ func (s *State) ConfigureSecurity(settings vault.SecuritySettings) error {
 		return err
 	}
 	return s.markDirtyAndAutoSave()
+}
+
+func (s *State) EnrollPasskey(enrollment passkey.Enrollment, prfOutput []byte) error {
+	session, ok := s.Session.(PasskeySession)
+	if !ok {
+		return fmt.Errorf("session does not support passkeys")
+	}
+	if err := session.EnrollPasskey(enrollment, prfOutput); err != nil {
+		return err
+	}
+	return s.markDirtyAndAutoSave()
+}
+
+func (s *State) PasskeyAuthenticators() []passkey.Enrollment {
+	session, ok := s.Session.(PasskeySession)
+	if !ok {
+		return nil
+	}
+	return session.PasskeyAuthenticators()
+}
+
+func (s *State) RemovePasskey(credentialID []byte) error {
+	session, ok := s.Session.(PasskeySession)
+	if !ok {
+		return fmt.Errorf("session does not support passkeys")
+	}
+	if err := session.RemovePasskey(credentialID); err != nil {
+		return err
+	}
+	return s.markDirtyAndAutoSave()
+}
+
+func (s *State) PasskeyUnlockOptions() ([]passkey.Enrollment, error) {
+	session, ok := s.Session.(PasskeySession)
+	if !ok {
+		return nil, fmt.Errorf("session does not support passkeys")
+	}
+	return session.PasskeyUnlockOptions()
+}
+
+func (s *State) UnlockWithPasskey(credentialID, prfOutput []byte) error {
+	session, ok := s.Session.(PasskeySession)
+	if !ok {
+		return fmt.Errorf("session does not support passkeys")
+	}
+	if err := session.UnlockWithPasskey(credentialID, prfOutput); err != nil {
+		return err
+	}
+	if warningSession, ok := s.Session.(WarningSession); ok {
+		s.StatusMessage = warningSession.ConsumeWarning()
+	}
+	return nil
 }
 
 func (s *State) ShowSection(section Section) {

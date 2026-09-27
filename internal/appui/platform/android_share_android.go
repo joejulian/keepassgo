@@ -193,6 +193,65 @@ func (*MobileSession) BiometricPending() (bool, error) {
 	return androidMobileStaticBoolCall("biometricPending", "()Z", nil)
 }
 
+func (*MobileSession) PasskeyAvailable() (bool, error) {
+	ctx, err := androidAppContext()
+	if err != nil {
+		return false, err
+	}
+	args := [1]C.jvalue{C.jni_ValueObject(ctx)}
+	return androidStaticBoolCall(
+		"org.julianfamily.keepassgo.PasskeyBridge",
+		"available",
+		"(Landroid/content/Context;)Z",
+		&args[0],
+		"check Android passkey availability",
+	)
+}
+
+func (*MobileSession) RequestPasskeyCreate(requestJSON string) error {
+	return androidContextStringCall(
+		"org.julianfamily.keepassgo.PasskeyBridge",
+		"requestCreate",
+		requestJSON,
+		"create Android passkey",
+	)
+}
+
+func (*MobileSession) RequestPasskeyGet(requestJSON string) error {
+	return androidContextStringCall(
+		"org.julianfamily.keepassgo.PasskeyBridge",
+		"requestGet",
+		requestJSON,
+		"get Android passkey",
+	)
+}
+
+func (*MobileSession) ConsumePasskeyResult() (string, error) {
+	return androidStaticStringCall(
+		"org.julianfamily.keepassgo.PasskeyBridge",
+		"consumeResult",
+		"consume Android passkey result",
+	)
+}
+
+func (*MobileSession) ConsumePasskeyError() (string, error) {
+	return androidStaticStringCall(
+		"org.julianfamily.keepassgo.PasskeyBridge",
+		"consumeError",
+		"consume Android passkey error",
+	)
+}
+
+func (*MobileSession) PasskeyPending() (bool, error) {
+	return androidStaticBoolCall(
+		"org.julianfamily.keepassgo.PasskeyBridge",
+		"pending",
+		"()Z",
+		nil,
+		"check Android passkey request",
+	)
+}
+
 func (androidVaultSharer) ShareVault(path, title string) error {
 	if strings.TrimSpace(path) == "" {
 		return fmt.Errorf("vault path is required")
@@ -338,13 +397,22 @@ func androidContextVoidCall(className, name, action string) error {
 }
 
 func androidMobileContextStringCall(name, value string) error {
+	return androidContextStringCall(
+		"org.julianfamily.keepassgo.MobileSessionBridge",
+		name,
+		value,
+		name+" mobile session",
+	)
+}
+
+func androidContextStringCall(className, name, value, action string) error {
 	ctx, err := androidAppContext()
 	if err != nil {
 		return err
 	}
 	var callErr error
 	gioRunInJVM(gioJavaVM(), func(env *C.JNIEnv) {
-		cls, err := androidLoadClass(env, ctx, "org.julianfamily.keepassgo.MobileSessionBridge")
+		cls, err := androidLoadClass(env, ctx, className)
 		if err != nil {
 			callErr = err
 			return
@@ -357,12 +425,22 @@ func androidMobileContextStringCall(name, value string) error {
 		jValue := androidJavaString(env, value)
 		args := [2]C.jvalue{C.jni_ValueObject(ctx), C.jni_ValueObject(C.jobject(jValue))}
 		C.jni_CallStaticVoidMethodA(env, cls, method, &args[0])
-		callErr = androidJNIError(env, name+" mobile session")
+		callErr = androidJNIError(env, action)
 	})
 	return callErr
 }
 
 func androidMobileStaticBoolCall(name, signature string, args *C.jvalue) (bool, error) {
+	return androidStaticBoolCall(
+		"org.julianfamily.keepassgo.MobileSessionBridge",
+		name,
+		signature,
+		args,
+		name+" mobile session",
+	)
+}
+
+func androidStaticBoolCall(className, name, signature string, args *C.jvalue, action string) (bool, error) {
 	ctx, err := androidAppContext()
 	if err != nil {
 		return false, err
@@ -372,7 +450,7 @@ func androidMobileStaticBoolCall(name, signature string, args *C.jvalue) (bool, 
 		callErr error
 	)
 	gioRunInJVM(gioJavaVM(), func(env *C.JNIEnv) {
-		cls, err := androidLoadClass(env, ctx, "org.julianfamily.keepassgo.MobileSessionBridge")
+		cls, err := androidLoadClass(env, ctx, className)
 		if err != nil {
 			callErr = err
 			return
@@ -383,12 +461,20 @@ func androidMobileStaticBoolCall(name, signature string, args *C.jvalue) (bool, 
 			return
 		}
 		result = C.jni_CallStaticBooleanMethodA(env, cls, method, args) != 0
-		callErr = androidJNIError(env, name+" mobile session")
+		callErr = androidJNIError(env, action)
 	})
 	return result, callErr
 }
 
 func androidMobileStaticStringCall(name string) (string, error) {
+	return androidStaticStringCall(
+		"org.julianfamily.keepassgo.MobileSessionBridge",
+		name,
+		name+" mobile session",
+	)
+}
+
+func androidStaticStringCall(className, name, action string) (string, error) {
 	ctx, err := androidAppContext()
 	if err != nil {
 		return "", err
@@ -398,7 +484,7 @@ func androidMobileStaticStringCall(name string) (string, error) {
 		callErr error
 	)
 	gioRunInJVM(gioJavaVM(), func(env *C.JNIEnv) {
-		cls, err := androidLoadClass(env, ctx, "org.julianfamily.keepassgo.MobileSessionBridge")
+		cls, err := androidLoadClass(env, ctx, className)
 		if err != nil {
 			callErr = err
 			return
@@ -409,7 +495,7 @@ func androidMobileStaticStringCall(name string) (string, error) {
 			return
 		}
 		obj := C.jni_CallStaticObjectMethodA(env, cls, method, nil)
-		if err := androidJNIError(env, name+" mobile session"); err != nil {
+		if err := androidJNIError(env, action); err != nil {
 			callErr = err
 			return
 		}

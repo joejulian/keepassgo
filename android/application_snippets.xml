@@ -18,6 +18,14 @@
 			android:excludeFromRecents="true"
 			android:exported="false"
 			android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+		<activity
+			android:name="org.julianfamily.keepassgo.KeePassGOPasskeyActivity"
+			android:excludeFromRecents="true"
+			android:exported="false"
+			android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+		<meta-data
+			android:name="asset_statements"
+			android:resource="@string/keepassgo_asset_statements" />
 		<service
 			android:name="org.julianfamily.keepassgo.KeePassGOAutofillService"
 			android:exported="true"

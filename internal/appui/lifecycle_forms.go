@@ -224,6 +224,18 @@ func (u *ui) lifecyclePrimaryActionsSection(gtx layout.Context, busy bool) layou
 			return tonedButton(gtx, u.theme, &u.openVault, label)
 		}),
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+			if busy || !u.passkeySupported || u.lifecycleMode != "local" || strings.TrimSpace(u.vaultPath.Text()) == "" {
+				return layout.Dimensions{}
+			}
+			return layout.Spacer{Height: unit.Dp(6)}.Layout(gtx)
+		}),
+		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+			if busy || u.lifecycleMode != "local" || strings.TrimSpace(u.vaultPath.Text()) == "" {
+				return layout.Dimensions{}
+			}
+			return u.passkeyUnlockButton(gtx)
+		}),
+		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 			if busy || !u.shouldShowLifecycleRemoteSyncAction() {
 				return layout.Dimensions{}
 			}
@@ -1281,6 +1293,13 @@ func (u *ui) unlockPanel(gtx layout.Context) layout.Dimensions {
 			return tonedButton(gtx, u.theme, &u.unlockVault, "Unlock")
 		}),
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+			if !u.passkeySupported {
+				return layout.Dimensions{}
+			}
+			return layout.Spacer{Height: unit.Dp(6)}.Layout(gtx)
+		}),
+		layout.Rigid(u.passkeyUnlockButton),
+		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 			if u.mode != "desktop" {
 				return layout.Dimensions{}
 			}
@@ -1309,6 +1328,12 @@ func (u *ui) quickUnlockPanel(gtx layout.Context) layout.Dimensions {
 			}
 			return tonedButton(gtx, u.theme, &u.biometricUnlockVault, label)
 		}),
+	}
+	if u.passkeySupported {
+		rows = append(rows,
+			layout.Rigid(layout.Spacer{Height: unit.Dp(8)}.Layout),
+			layout.Rigid(u.passkeyUnlockButton),
+		)
 	}
 	if u.quickUnlockSuffixAvailable() {
 		rows = append(rows,

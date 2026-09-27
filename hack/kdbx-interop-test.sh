@@ -76,5 +76,5 @@ KEEPASSGO_STATE_DIR="${state_dir}" \
 KEEPASSGO_KP2A_CHECK="${kp2a_build}/kp2a-check.exe" \
 KEEPASSGO_KEEPASS2_CHECK="${keepass_build}/keepass2-check.exe" \
   go test -tags nox11,nowayland,novulkan ./internal/session \
-    -run '^(TestRemoteBindingSynchronizationPropagatesDeletedEntryAfterRestart|TestSynchronizeRemotePreservesEntriesWhileRepairingDuplicateUUIDs|TestOpenRemoteRewritesDuplicateSerializedUUIDAcrossLiveAndRecycleEntries|TestSynchronizeFromRemoteRewritesDuplicateSerializedUUIDAtSource)$' \
+    -run '^(TestPasskeyMetadataSurvivesExternalReaderRoundTrip|TestRemoteBindingSynchronizationPropagatesDeletedEntryAfterRestart|TestSynchronizeRemotePreservesEntriesWhileRepairingDuplicateUUIDs|TestOpenRemoteRewritesDuplicateSerializedUUIDAcrossLiveAndRecycleEntries|TestSynchronizeFromRemoteRewritesDuplicateSerializedUUIDAtSource)$' \
     -count=1 -v
