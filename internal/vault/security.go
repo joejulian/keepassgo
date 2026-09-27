@@ -35,7 +35,9 @@ func DetectSecuritySettings(config *KDBXConfig) SecuritySettings {
 	if slices.Equal(config.Header.FileHeaders.CipherID, gokeepasslib.CipherAES) {
 		settings.Cipher = CipherAES256
 	}
-	if config.Header.FileHeaders.KdfParameters != nil && slices.Equal(config.Header.FileHeaders.KdfParameters.UUID, gokeepasslib.KdfAES4) {
+	if config.Header.FileHeaders.KdfParameters != nil &&
+		(slices.Equal(config.Header.FileHeaders.KdfParameters.UUID, gokeepasslib.KdfAES3) ||
+			slices.Equal(config.Header.FileHeaders.KdfParameters.UUID, gokeepasslib.KdfAES4)) {
 		settings.KDF = KDFAES
 	}
 	return settings
@@ -93,8 +95,11 @@ func ApplySecuritySettings(config *KDBXConfig, settings SecuritySettings) (*KDBX
 			Version:     kdf.Version,
 		}
 	case KDFAES:
+		// KeePass uses this AES-KDF UUID in both KDBX3 and KDBX4. The
+		// library's KdfAES4 constant is a challenge-response variant that
+		// KeePass and KeePass2Android do not support as ordinary AES-KDF.
 		out.Header.FileHeaders.KdfParameters = &gokeepasslib.KdfParameters{
-			UUID:   slices.Clone(gokeepasslib.KdfAES4),
+			UUID:   slices.Clone(gokeepasslib.KdfAES3),
 			Rounds: 6000,
 			Salt:   salt,
 		}
@@ -102,4 +107,16 @@ func ApplySecuritySettings(config *KDBXConfig, settings SecuritySettings) (*KDBX
 		return nil, fmt.Errorf("unsupported KDF %q", settings.KDF)
 	}
 	return out, nil
+}
+
+func normalizeAESKDFForInterop(config *KDBXConfig) {
+	if config == nil || config.Header == nil || config.Header.FileHeaders == nil || config.Header.FileHeaders.KdfParameters == nil {
+		return
+	}
+	if slices.Equal(config.Header.FileHeaders.KdfParameters.UUID, gokeepasslib.KdfAES4) {
+		// Older KeePassGO releases wrote the library's challenge-response
+		// UUID while performing ordinary AES-KDF. Repair it after decrypting
+		// so the next save is readable by other KeePass implementations.
+		config.Header.FileHeaders.KdfParameters.UUID = slices.Clone(gokeepasslib.KdfAES3)
+	}
 }

@@ -1949,9 +1949,6 @@ func TestRemoteBindingSynchronizationPropagatesDeletedEntryAfterRestart(t *testi
 	if err != nil {
 		t.Fatalf("NewSecurityConfig(AES-KDF) error = %v", err)
 	}
-	// KeePass uses the AES-KDF UUID represented by gokeepasslib.KdfAES3 in
-	// both KDBX 3 and KDBX 4; KDBX 4 stores its settings in a variant map.
-	config.Header.FileHeaders.KdfParameters.UUID = slices.Clone(gokeepasslib.KdfAES3)
 	localPath := filepath.Join(t.TempDir(), "bellagio-local.kdbx")
 	var localBytes bytes.Buffer
 	if err := vault.SaveKDBXWithConfigAndKey(&localBytes, initialModel, key, config); err != nil {
