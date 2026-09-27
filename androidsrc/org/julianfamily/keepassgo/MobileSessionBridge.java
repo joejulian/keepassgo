@@ -55,6 +55,10 @@ public final class MobileSessionBridge {
     private MobileSessionBridge() {
     }
 
+    static void requestFrame() {
+        nativeRequestFrame();
+    }
+
     public static synchronized void startSession(Context context, String token) {
         clearBiometricResult();
         LOCK_REQUESTED.set(false);

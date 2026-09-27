@@ -16,8 +16,17 @@ public static class KdbxUuidCheck
             return 2;
         }
 
+        string mode = args[0];
+        bool roundTrip = mode.EndsWith("-roundtrip", StringComparison.Ordinal);
+        if (roundTrip) mode = mode.Substring(0, mode.Length - "-roundtrip".Length);
+        if (mode != "keepass2" && mode != "kp2a")
+        {
+            Console.Error.WriteLine("unknown reader mode: {0}", args[0]);
+            return 2;
+        }
+
         PwDatabase database = Open(args[1], args[2]);
-        bool includeGroups = (args[0] == "keepass2");
+        bool includeGroups = (mode == "keepass2");
         HashSet<PwUuid> seen = new HashSet<PwUuid>();
         int groups = 0;
         int entries = 0;
@@ -46,8 +55,21 @@ public static class KdbxUuidCheck
             return 1;
         }
 
+        if (roundTrip) Save(database, args[1]);
+
         Console.WriteLine("valid groups={0} entries={1}", groups, entries);
         return 0;
+    }
+
+    private static void Save(PwDatabase database, string path)
+    {
+        string temporaryPath = path + ".roundtrip";
+        using (FileStream stream = File.Create(temporaryPath))
+        {
+            new KdbxFile(database).Save(stream, null, KdbxFormat.Default, null);
+        }
+        File.Delete(path);
+        File.Move(temporaryPath, path);
     }
 
 #if KP2A

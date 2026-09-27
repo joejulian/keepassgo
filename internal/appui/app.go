@@ -230,6 +230,7 @@ type ui struct {
 	remotePassword                       widget.Editor
 	masterPassword                       widget.Editor
 	quickUnlockSuffix                    widget.Editor
+	passkeyLabel                         widget.Editor
 	keyFilePath                          widget.Editor
 	apiTokenName                         widget.Editor
 	apiTokenClientName                   widget.Editor
@@ -287,6 +288,10 @@ type ui struct {
 	unlockVault                          widget.Clickable
 	quickUnlockVault                     widget.Clickable
 	biometricUnlockVault                 widget.Clickable
+	passkeyUnlockVault                   widget.Clickable
+	enrollPlatformPasskey                widget.Clickable
+	enrollSecurityKey                    widget.Clickable
+	passkeyRemoveAuthenticators          []widget.Clickable
 	createVault                          widget.Clickable
 	openVault                            widget.Clickable
 	lifecycleRemoteSyncAction            widget.Clickable
@@ -515,6 +520,9 @@ type ui struct {
 	debugLogHeaderBounds                 bool
 	mobileSuffixQuickUnlock              bool
 	mobileSession                        mobileSessionState
+	passkeyBridge                        passkeyPlatform
+	passkeySupported                     bool
+	passkeyFlow                          pendingPasskeyFlow
 	settingsDraft                        settingsDraft
 	recentVaults                         []string
 	recentRemotes                        []recentRemoteRecord
@@ -595,6 +603,7 @@ func newUIWithState(mode string, sess appstate.CurrentSession, paths statePaths)
 		fillingSettings = settings
 	}
 
+	mobileBridge := platform.NewMobileSession(runtime.GOOS)
 	u := &ui{
 		mode:           mode,
 		theme:          th,
@@ -617,6 +626,7 @@ func newUIWithState(mode string, sess appstate.CurrentSession, paths statePaths)
 		syncRemotePassword:       widget.Editor{SingleLine: true, Submit: false, Mask: '•', InputHint: key.HintPassword},
 		masterPassword:           widget.Editor{SingleLine: true, Submit: false, InputHint: key.HintPassword},
 		quickUnlockSuffix:        widget.Editor{SingleLine: true, Submit: false, Mask: '•', InputHint: key.HintPassword, MaxLen: 3},
+		passkeyLabel:             widget.Editor{SingleLine: true, Submit: false},
 		keyFilePath:              widget.Editor{SingleLine: true, Submit: false},
 		apiTokenName:             widget.Editor{SingleLine: true, Submit: false},
 		apiTokenClientName:       widget.Editor{SingleLine: true, Submit: false},
@@ -717,11 +727,14 @@ func newUIWithState(mode string, sess appstate.CurrentSession, paths statePaths)
 		fillingSettings:               fillingSettings,
 		mobileSession: mobileSessionState{
 			enabled: runtime.GOOS == "android",
-			bridge:  platform.NewMobileSession(runtime.GOOS),
+			bridge:  mobileBridge,
 		},
 		backgroundResults:         make(chan backgroundActionResult, 8),
 		phoneGroupBrowserExpanded: true,
 		selectedAPIPolicyIndex:    -1,
+	}
+	if bridge, ok := any(mobileBridge).(passkeyPlatform); ok {
+		u.passkeyBridge = bridge
 	}
 	if mode == "phone" {
 		u.groupControlsHidden = true
@@ -764,6 +777,7 @@ func newUIWithState(mode string, sess appstate.CurrentSession, paths statePaths)
 	u.requestMasterPassFocus = u.hasSelectedLifecycleTarget()
 	u.filter()
 	u.syncAutofillCache()
+	u.refreshPasskeyAvailability()
 	return u
 }
 
@@ -1259,6 +1273,8 @@ func (u *ui) securityDialogContent(gtx layout.Context) layout.Dimensions {
 		labeledEditorHelp(u.theme, "Cipher", "Supported values: "+strings.Join([]string{vault.CipherAES256, vault.CipherChaCha20}, ", "), &u.securityCipher, false),
 		layout.Spacer{Height: unit.Dp(8)}.Layout,
 		labeledEditorHelp(u.theme, "KDF", "Supported values: "+strings.Join([]string{vault.KDFAES, vault.KDFArgon2}, ", "), &u.securityKDF, false),
+		layout.Spacer{Height: unit.Dp(10)}.Layout,
+		u.passkeySettingsCard,
 		layout.Spacer{Height: unit.Dp(12)}.Layout,
 		syncDialogSectionLabel(u.theme, "Sync Defaults"),
 		layout.Spacer{Height: unit.Dp(6)}.Layout,

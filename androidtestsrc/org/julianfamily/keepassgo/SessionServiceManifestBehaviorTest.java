@@ -26,5 +26,30 @@ public final class SessionServiceManifestBehaviorTest {
                     "The Bellagio vault session service must survive removal of the KeePassGO task"
             );
         }
+
+        String passkeyActivity =
+                "android:name=\"org.julianfamily.keepassgo.KeePassGOPasskeyActivity\"";
+        int passkeyIndex = manifest.indexOf(passkeyActivity);
+        if (passkeyIndex < 0) {
+            throw new AssertionError("The Ocean crew could not find the passkey activity");
+        }
+        int passkeyStart = manifest.lastIndexOf("<activity", passkeyIndex);
+        int passkeyEnd = manifest.indexOf('>', passkeyIndex);
+        String passkeyDeclaration = manifest.substring(passkeyStart, passkeyEnd + 1);
+        if (!passkeyDeclaration.contains("android:exported=\"false\"")
+                || !passkeyDeclaration.contains("android:excludeFromRecents=\"true\"")) {
+            throw new AssertionError(
+                    "The Bellagio passkey activity must be private and excluded from recents"
+            );
+        }
+
+        if (!manifest.contains("android:name=\"asset_statements\"")
+                || !manifest.contains("android:resource=\"@string/keepassgo_asset_statements\"")) {
+            throw new AssertionError("The passkey relying party must be declared in app metadata");
+        }
+        String strings = Files.readString(Path.of("android/res/values/strings.xml"));
+        if (!strings.contains("https://keepassgo.com/.well-known/assetlinks.json")) {
+            throw new AssertionError("The passkey asset statement must use the KeePassGO RP ID");
+        }
     }
 }

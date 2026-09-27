@@ -117,6 +117,10 @@ jobs:
         shell: bash
         run: make android-signing-lineage-test
 
+      - name: Test Android passkey association
+        shell: bash
+        run: make android-passkey-association-test
+
       - name: Test Android Java behavior
         shell: bash
         run: make android-java-test

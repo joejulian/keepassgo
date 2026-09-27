@@ -2,6 +2,7 @@ package session
 
 import (
 	"bytes"
+	"crypto/rand"
 	"crypto/subtle"
 	"errors"
 	"fmt"
@@ -13,6 +14,7 @@ import (
 	"slices"
 	"strings"
 
+	"git.julianfamily.org/keepassgo/internal/passkey"
 	"git.julianfamily.org/keepassgo/internal/vault"
 	"git.julianfamily.org/keepassgo/internal/vaultview"
 	"git.julianfamily.org/keepassgo/internal/webdav"
@@ -86,6 +88,71 @@ func (m *Manager) ConfigureSecurity(settings vault.SecuritySettings) error {
 		return fmt.Errorf("configure security settings: %w", err)
 	}
 	m.config = config
+	return nil
+}
+
+// EnrollPasskey adds an OS-managed passkey or FIDO2 security key to the
+// current vault configuration. The normal save or lock path persists it.
+func (m *Manager) EnrollPasskey(enrollment passkey.Enrollment, prfOutput []byte) error {
+	if m.locked {
+		return ErrLocked
+	}
+	if !m.HasVault() {
+		return fmt.Errorf("no vault is open")
+	}
+
+	var (
+		config *vault.KDBXConfig
+		err    error
+	)
+	if len(vault.PasskeyUnlockAuthenticators(m.config)) == 0 {
+		config, err = vault.EnablePasskeyUnlock(m.config, m.key, enrollment, prfOutput, rand.Reader)
+	} else {
+		config, err = vault.EnrollPasskeyUnlock(m.config, enrollment, prfOutput, rand.Reader)
+	}
+	if err != nil {
+		return fmt.Errorf("enroll passkey: %w", err)
+	}
+	m.config = config
+	return nil
+}
+
+// PasskeyAuthenticators returns the authenticators enrolled for the current
+// vault while it is unlocked.
+func (m *Manager) PasskeyAuthenticators() []passkey.Enrollment {
+	return vault.PasskeyUnlockAuthenticators(m.config)
+}
+
+// RemovePasskey revokes an authenticator from the current vault.
+func (m *Manager) RemovePasskey(credentialID []byte) error {
+	if m.locked {
+		return ErrLocked
+	}
+	config, err := vault.RemovePasskeyUnlock(m.config, credentialID)
+	if err != nil {
+		return fmt.Errorf("remove passkey: %w", err)
+	}
+	m.config = config
+	return nil
+}
+
+// PasskeyUnlockOptions reads the options that can unlock the current KDBX
+// image without exposing encrypted vault contents.
+func (m *Manager) PasskeyUnlockOptions() ([]passkey.Enrollment, error) {
+	return vault.PasskeyUnlockOptions(bytes.NewReader(m.encoded))
+}
+
+// UnlockWithPasskey performs a full unlock without retaining a process-local
+// master key from an earlier session.
+func (m *Manager) UnlockWithPasskey(credentialID, prfOutput []byte) error {
+	if !m.locked {
+		return nil
+	}
+	prepared, err := PreparePasskeyUnlock(m.encoded, credentialID, prfOutput)
+	if err != nil {
+		return err
+	}
+	m.ApplyPreparedUnlock(prepared)
 	return nil
 }
 
@@ -424,12 +491,14 @@ func (m *Manager) Lock() error {
 		if m.quickLocked {
 			m.clearQuickUnlockKey()
 		}
+		m.clearPasskeyVaultKey()
 		return nil
 	}
 	if err := m.encodeForLock(); err != nil {
 		return err
 	}
 	m.clearQuickUnlockKey()
+	m.clearPasskeyVaultKey()
 	return nil
 }
 
@@ -464,6 +533,14 @@ func (m *Manager) clearQuickUnlockKey() {
 	clear(m.key.KeyFileData)
 	m.key.KeyFileData = nil
 	m.quickLocked = false
+}
+
+func (m *Manager) clearPasskeyVaultKey() {
+	if m.config == nil {
+		return
+	}
+	clear(m.config.PasskeyVaultKey)
+	m.config.PasskeyVaultKey = nil
 }
 
 func (m *Manager) Unlock(key vault.MasterKey) error {
@@ -511,6 +588,41 @@ func PrepareLocalOpen(path string, key vault.MasterKey) (PreparedLocalOpen, erro
 	if err != nil {
 		return PreparedLocalOpen{}, fmt.Errorf("read %s: %w", path, err)
 	}
+	return prepareLocalOpenContent(path, content, key)
+}
+
+// LocalPasskeyUnlockOptions reads the public passkey metadata from a local
+// KDBX file without decrypting its protected contents.
+func LocalPasskeyUnlockOptions(path string) ([]passkey.Enrollment, error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, fmt.Errorf("read %s: %w", path, err)
+	}
+	defer file.Close()
+
+	options, err := vault.PasskeyUnlockOptions(file)
+	if err != nil {
+		return nil, fmt.Errorf("read passkey unlock options from %s: %w", path, err)
+	}
+	return options, nil
+}
+
+// PrepareLocalPasskeyOpen unwraps a local KDBX master key with authenticator
+// output and decodes the same file snapshot into a result for the UI thread.
+func PrepareLocalPasskeyOpen(path string, credentialID, prfOutput []byte) (PreparedLocalOpen, error) {
+	content, err := os.ReadFile(path)
+	if err != nil {
+		return PreparedLocalOpen{}, fmt.Errorf("read %s: %w", path, err)
+	}
+	key, err := vault.UnlockMasterKeyWithPasskey(bytes.NewReader(content), credentialID, prfOutput)
+	if err != nil {
+		return PreparedLocalOpen{}, fmt.Errorf("unlock %s with passkey: %w", path, err)
+	}
+	defer clear(key.KeyFileData)
+	return prepareLocalOpenContent(path, content, key)
+}
+
+func prepareLocalOpenContent(path string, content []byte, key vault.MasterKey) (PreparedLocalOpen, error) {
 	model, config, err := vault.LoadKDBXWithConfig(bytes.NewReader(content), key)
 	if err != nil {
 		return PreparedLocalOpen{}, fmt.Errorf("open %s: %w", path, err)
@@ -615,6 +727,17 @@ func PrepareUnlock(encoded []byte, key vault.MasterKey) (PreparedUnlock, error) 
 	}, nil
 }
 
+// PreparePasskeyUnlock unwraps the KDBX master key and decodes the vault in an
+// isolated result suitable for a background worker.
+func PreparePasskeyUnlock(encoded, credentialID, prfOutput []byte) (PreparedUnlock, error) {
+	key, err := vault.UnlockMasterKeyWithPasskey(bytes.NewReader(encoded), credentialID, prfOutput)
+	if err != nil {
+		return PreparedUnlock{}, fmt.Errorf("unlock vault with passkey: %w", err)
+	}
+	defer clear(key.KeyFileData)
+	return PrepareUnlock(encoded, key)
+}
+
 func (m *Manager) ApplyPreparedLocalOpen(prepared PreparedLocalOpen) {
 	m.model = prepared.Model
 	m.config = prepared.Config
@@ -685,6 +808,7 @@ func (m *Manager) ChangeMasterKey(key vault.MasterKey) error {
 	m.encoded = encoded.Bytes()
 	if m.locked {
 		m.clearQuickUnlockKey()
+		m.clearPasskeyVaultKey()
 		return nil
 	}
 	m.model = model

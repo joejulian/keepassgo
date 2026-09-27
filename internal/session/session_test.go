@@ -15,11 +15,260 @@ import (
 	"testing"
 	"time"
 
+	"git.julianfamily.org/keepassgo/internal/passkey"
 	"git.julianfamily.org/keepassgo/internal/vault"
 	"git.julianfamily.org/keepassgo/internal/webdav"
 	"github.com/tobischo/gokeepasslib/v3"
 	w "github.com/tobischo/gokeepasslib/v3/wrappers"
 )
+
+func TestManagerPasskeyEnrollmentAndFullUnlock(t *testing.T) {
+	t.Parallel()
+
+	manager := &Manager{}
+	key := vault.MasterKey{
+		Password:    "eleven-person-crew",
+		KeyFileData: []byte("bellagio-blueprint-key-file"),
+	}
+	if err := manager.Create(vault.Model{Entries: []vault.Entry{{
+		ID:       "vault-route",
+		Title:    "Bellagio Vault Route",
+		Password: "left-left-right",
+		Path:     []string{"Ocean's Eleven"},
+	}}}, key); err != nil {
+		t.Fatalf("Create() error = %v", err)
+	}
+	prfOutput := bytes.Repeat([]byte{0x11}, passkey.PRFOutputSize)
+	enrollment := passkey.Enrollment{
+		Label:        "Danny's phone",
+		Kind:         passkey.KindPlatform,
+		RPID:         "keepassgo.com",
+		CredentialID: []byte("danny-phone-passkey"),
+		PRFSalt:      bytes.Repeat([]byte{0x21}, passkey.PRFSaltSize),
+	}
+	if err := manager.EnrollPasskey(enrollment, prfOutput); err != nil {
+		t.Fatalf("EnrollPasskey() error = %v", err)
+	}
+	if err := manager.Lock(); err != nil {
+		t.Fatalf("Lock() error = %v", err)
+	}
+	if !manager.IsLocked() {
+		t.Fatal("IsLocked() = false after Lock()")
+	}
+	if len(manager.config.PasskeyVaultKey) != 0 {
+		t.Fatal("Lock() retained the passkey vault key in memory")
+	}
+
+	options, err := manager.PasskeyUnlockOptions()
+	if err != nil {
+		t.Fatalf("PasskeyUnlockOptions() error = %v", err)
+	}
+	if len(options) != 1 || options[0].Label != enrollment.Label {
+		t.Errorf("PasskeyUnlockOptions() = %#v, want enrolled phone", options)
+	}
+	if err := manager.UnlockWithPasskey(enrollment.CredentialID, prfOutput); err != nil {
+		t.Fatalf("UnlockWithPasskey() error = %v", err)
+	}
+	model, err := manager.Current()
+	if err != nil {
+		t.Fatalf("Current() after passkey unlock error = %v", err)
+	}
+	if len(model.Entries) != 1 || model.Entries[0].Title != "Bellagio Vault Route" {
+		t.Errorf("Current() after passkey unlock = %#v, want Bellagio entry", model)
+	}
+	if len(manager.config.PasskeyVaultKey) != passkey.VaultKeySize {
+		t.Fatal("passkey unlock did not restore the vault key from encrypted KDBX metadata")
+	}
+}
+
+func TestManagerWrongPasskeyOutputLeavesVaultLocked(t *testing.T) {
+	t.Parallel()
+
+	manager := &Manager{}
+	if err := manager.Create(vault.Model{}, vault.MasterKey{Password: "eleven-person-crew"}); err != nil {
+		t.Fatalf("Create() error = %v", err)
+	}
+	enrollment := passkey.Enrollment{
+		Label:        "Rusty's YubiKey",
+		Kind:         passkey.KindSecurityKey,
+		RPID:         "keepassgo.com",
+		CredentialID: []byte("rusty-yubikey"),
+		PRFSalt:      bytes.Repeat([]byte{0x31}, passkey.PRFSaltSize),
+	}
+	if err := manager.EnrollPasskey(enrollment, bytes.Repeat([]byte{0x41}, passkey.PRFOutputSize)); err != nil {
+		t.Fatalf("EnrollPasskey() error = %v", err)
+	}
+	if err := manager.Lock(); err != nil {
+		t.Fatalf("Lock() error = %v", err)
+	}
+
+	err := manager.UnlockWithPasskey(enrollment.CredentialID, bytes.Repeat([]byte{0x51}, passkey.PRFOutputSize))
+	if !errors.Is(err, passkey.ErrUnlockFailed) {
+		t.Errorf("UnlockWithPasskey(wrong PRF) error = %v, want ErrUnlockFailed", err)
+	}
+	if !manager.IsLocked() {
+		t.Error("IsLocked() = false after rejected passkey output")
+	}
+}
+
+func TestManagerRemovePasskeyDisablesLastAuthenticator(t *testing.T) {
+	t.Parallel()
+
+	manager := &Manager{}
+	if err := manager.Create(vault.Model{}, vault.MasterKey{Password: "eleven-person-crew"}); err != nil {
+		t.Fatalf("Create() error = %v", err)
+	}
+	enrollment := passkey.Enrollment{
+		Label:        "Danny's phone",
+		Kind:         passkey.KindPlatform,
+		RPID:         "keepassgo.com",
+		CredentialID: []byte("danny-phone"),
+		PRFSalt:      bytes.Repeat([]byte{0x61}, passkey.PRFSaltSize),
+	}
+	if err := manager.EnrollPasskey(enrollment, bytes.Repeat([]byte{0x71}, passkey.PRFOutputSize)); err != nil {
+		t.Fatalf("EnrollPasskey() error = %v", err)
+	}
+	if err := manager.RemovePasskey(enrollment.CredentialID); err != nil {
+		t.Fatalf("RemovePasskey() error = %v", err)
+	}
+	if got := manager.PasskeyAuthenticators(); len(got) != 0 {
+		t.Fatalf("PasskeyAuthenticators() after removal = %#v, want none", got)
+	}
+	if len(manager.config.PasskeyVaultKey) != 0 {
+		t.Fatal("RemovePasskey() retained the passkey vault key")
+	}
+}
+
+func TestPrepareLocalPasskeyOpenReadsOptionsAndUnlocksSavedVault(t *testing.T) {
+	t.Parallel()
+
+	manager := &Manager{}
+	key := vault.MasterKey{Password: "eleven-person-crew", KeyFileData: []byte("casino-blueprint")}
+	model := vault.Model{Entries: []vault.Entry{{
+		ID:       "gaming-license",
+		Title:    "Nevada Gaming License",
+		Password: "approved",
+	}}}
+	if err := manager.Create(model, key); err != nil {
+		t.Fatalf("Create() error = %v", err)
+	}
+	enrollment := passkey.Enrollment{
+		Label:        "Linus's phone",
+		Kind:         passkey.KindPlatform,
+		RPID:         "keepassgo.com",
+		CredentialID: []byte("linus-phone-credential"),
+		PRFSalt:      bytes.Repeat([]byte{0x61}, passkey.PRFSaltSize),
+	}
+	prfOutput := bytes.Repeat([]byte{0x71}, passkey.PRFOutputSize)
+	if err := manager.EnrollPasskey(enrollment, prfOutput); err != nil {
+		t.Fatalf("EnrollPasskey() error = %v", err)
+	}
+	path := filepath.Join(t.TempDir(), "casino.kdbx")
+	if err := manager.SaveAs(path); err != nil {
+		t.Fatalf("SaveAs() error = %v", err)
+	}
+
+	options, err := LocalPasskeyUnlockOptions(path)
+	if err != nil {
+		t.Fatalf("LocalPasskeyUnlockOptions() error = %v", err)
+	}
+	if len(options) != 1 || options[0].Label != enrollment.Label {
+		t.Fatalf("LocalPasskeyUnlockOptions() = %#v, want Linus's phone", options)
+	}
+	prepared, err := PrepareLocalPasskeyOpen(path, enrollment.CredentialID, prfOutput)
+	if err != nil {
+		t.Fatalf("PrepareLocalPasskeyOpen() error = %v", err)
+	}
+	var reopened Manager
+	reopened.ApplyPreparedLocalOpen(prepared)
+	got, err := reopened.Current()
+	if err != nil {
+		t.Fatalf("Current() error = %v", err)
+	}
+	if len(got.Entries) != 1 || got.Entries[0].Title != model.Entries[0].Title {
+		t.Fatalf("Current().Entries = %#v, want saved gaming license", got.Entries)
+	}
+}
+
+func TestPasskeyMetadataSurvivesExternalReaderRoundTrip(t *testing.T) {
+	t.Parallel()
+
+	checks := []struct {
+		name    string
+		mode    string
+		command string
+	}{
+		{name: "KeePass2Android", mode: "kp2a-roundtrip", command: os.Getenv("KEEPASSGO_KP2A_CHECK")},
+		{name: "KeePass 2", mode: "keepass2-roundtrip", command: os.Getenv("KEEPASSGO_KEEPASS2_CHECK")},
+	}
+	if checks[0].command == "" && checks[1].command == "" {
+		t.Skip("KeePass source interoperability readers are not configured")
+	}
+
+	manager := &Manager{}
+	if err := manager.ConfigureSecurity(vault.SecuritySettings{Cipher: vault.CipherAES256, KDF: vault.KDFAES}); err != nil {
+		t.Fatalf("ConfigureSecurity(AES-KDF) error = %v", err)
+	}
+	password := "eleven-person-crew"
+	if err := manager.Create(vault.Model{Entries: []vault.Entry{{
+		ID:       "casino-blueprint",
+		Title:    "Bellagio Blueprint",
+		Password: "vault-route",
+	}}}, vault.MasterKey{Password: password}); err != nil {
+		t.Fatalf("Create() error = %v", err)
+	}
+	prfOutput := bytes.Repeat([]byte{0x91}, passkey.PRFOutputSize)
+	enrollment := passkey.Enrollment{
+		Label:        "Danny's phone",
+		Kind:         passkey.KindPlatform,
+		RPID:         "keepassgo.com",
+		CredentialID: []byte("danny-phone-roundtrip"),
+		PRFSalt:      bytes.Repeat([]byte{0xa1}, passkey.PRFSaltSize),
+	}
+	if err := manager.EnrollPasskey(enrollment, prfOutput); err != nil {
+		t.Fatalf("EnrollPasskey() error = %v", err)
+	}
+	basePath := filepath.Join(t.TempDir(), "passkey-source.kdbx")
+	if err := manager.SaveAs(basePath); err != nil {
+		t.Fatalf("SaveAs() error = %v", err)
+	}
+	base, err := os.ReadFile(basePath)
+	if err != nil {
+		t.Fatalf("ReadFile(base passkey KDBX) error = %v", err)
+	}
+
+	mono := os.Getenv("KEEPASSGO_MONO")
+	if mono == "" {
+		mono = "mono"
+	}
+	for _, check := range checks {
+		check := check
+		if check.command == "" {
+			continue
+		}
+		t.Run(check.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "passkey-roundtrip.kdbx")
+			if err := os.WriteFile(path, base, 0o600); err != nil {
+				t.Fatalf("WriteFile(round-trip fixture) error = %v", err)
+			}
+			output, err := exec.Command(mono, check.command, check.mode, path, password).CombinedOutput()
+			if err != nil {
+				t.Fatalf("%s source round-trip failed: %v\n%s", check.name, err, output)
+			}
+			roundTripped, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatalf("ReadFile(round-tripped KDBX) error = %v", err)
+			}
+			gotKey, err := vault.UnlockMasterKeyWithPasskey(bytes.NewReader(roundTripped), enrollment.CredentialID, prfOutput)
+			if err != nil {
+				t.Fatalf("UnlockMasterKeyWithPasskey(after %s round-trip) error = %v", check.name, err)
+			}
+			if gotKey.Password != password {
+				t.Fatalf("passkey-unwrapped password after %s round-trip = %q, want original", check.name, gotKey.Password)
+			}
+		})
+	}
+}
 
 func TestCreateSaveAsLockAndUnlockRoundTripsVault(t *testing.T) {
 	t.Parallel()

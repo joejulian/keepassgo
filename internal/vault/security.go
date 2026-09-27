@@ -2,7 +2,6 @@ package vault
 
 import (
 	"fmt"
-	"maps"
 	"slices"
 
 	"github.com/tobischo/gokeepasslib/v3"
@@ -56,14 +55,7 @@ func ApplySecuritySettings(config *KDBXConfig, settings SecuritySettings) (*KDBX
 	if config == nil || config.Header == nil || config.Header.FileHeaders == nil {
 		return NewSecurityConfig(settings)
 	}
-	out := &KDBXConfig{
-		Header:              cloneHeader(config.Header),
-		InnerHeader:         cloneInnerHeader(config.InnerHeader),
-		GroupUUIDs:          maps.Clone(config.GroupUUIDs),
-		TemplatesGroupUUID:  config.TemplatesGroupUUID,
-		RecycleBinGroupUUID: config.RecycleBinGroupUUID,
-		LegacyMultiRootTree: config.LegacyMultiRootTree,
-	}
+	out := cloneKDBXConfig(config)
 	if out.Header.FileHeaders.KdfParameters == nil {
 		defaults := gokeepasslib.NewDatabase(gokeepasslib.WithDatabaseKDBXVersion4())
 		out.Header.FileHeaders.KdfParameters = cloneHeader(defaults.Header).FileHeaders.KdfParameters
