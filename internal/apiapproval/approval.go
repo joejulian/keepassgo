@@ -22,13 +22,32 @@ var (
 
 type Outcome string
 
+// Action identifies the user-visible purpose of an authorization request.
+// It is presentation metadata and never becomes part of a permanent policy.
+type Action string
+
 const (
 	OutcomeAllowOnce      Outcome = "allow-once"
 	OutcomeDenyOnce       Outcome = "deny-once"
 	OutcomeAllowPermanent Outcome = "allow-permanent"
 	OutcomeDenyPermanent  Outcome = "deny-permanent"
 	OutcomeCancel         Outcome = "cancel"
+
+	// ActionRetrieveCredential identifies a request to return saved login data.
+	ActionRetrieveCredential Action = "retrieve-credential"
+	// ActionCreateEntry identifies a request to create a vault entry.
+	ActionCreateEntry Action = "create-entry"
+	// ActionUpdateEntry identifies a request to update a vault entry.
+	ActionUpdateEntry Action = "update-entry"
 )
+
+// Details describes an authorization request without including secret values.
+type Details struct {
+	Action        Action
+	TargetName    string
+	TargetPath    []string
+	ChangedFields []string
+}
 
 type Request struct {
 	ID          string
@@ -37,6 +56,7 @@ type Request struct {
 	ClientName  string
 	Operation   apitokens.Operation
 	Resource    apitokens.Resource
+	Details     Details
 	RequestedAt time.Time
 }
 
@@ -91,7 +111,7 @@ func (b *Broker) Pending() []Request {
 
 	requests := make([]Request, 0, len(b.pending))
 	for _, pending := range b.pending {
-		requests = append(requests, pending.request)
+		requests = append(requests, cloneRequest(pending.request))
 	}
 	slices.SortFunc(requests, func(a, c Request) int {
 		switch {
@@ -120,6 +140,18 @@ func (b *Broker) SetChangeNotifier(notify func()) {
 }
 
 func (b *Broker) Request(ctx context.Context, token apitokens.Token, op apitokens.Operation, resource apitokens.Resource) (Result, error) {
+	return b.RequestWithDetails(ctx, token, op, resource, Details{})
+}
+
+// RequestWithDetails waits for a decision on a request with secret-safe
+// presentation metadata.
+func (b *Broker) RequestWithDetails(
+	ctx context.Context,
+	token apitokens.Token,
+	op apitokens.Operation,
+	resource apitokens.Resource,
+	details Details,
+) (Result, error) {
 	if b == nil {
 		return Result{}, ErrBrokerNotConfigured
 	}
@@ -131,7 +163,8 @@ func (b *Broker) Request(ctx context.Context, token apitokens.Token, op apitoken
 			TokenName:   token.Name,
 			ClientName:  token.ClientName,
 			Operation:   op,
-			Resource:    resource,
+			Resource:    cloneResource(resource),
+			Details:     cloneDetails(details),
 			RequestedAt: b.now(),
 		},
 		done: make(chan Outcome, 1),
@@ -189,7 +222,7 @@ func (b *Broker) Resolve(id string, outcome Outcome) (Request, *apitokens.Policy
 	case pending.done <- outcome:
 	default:
 	}
-	return pending.request, rule, nil
+	return cloneRequest(pending.request), rule, nil
 }
 
 func resultForOutcome(request Request, outcome Outcome) (Result, error) {
@@ -216,14 +249,14 @@ func RuleFromDecision(request Request, outcome Outcome) (*apitokens.PolicyRule, 
 		rule := apitokens.PolicyRule{
 			Effect:    apitokens.EffectAllow,
 			Operation: request.Operation,
-			Resource:  request.Resource,
+			Resource:  cloneResource(request.Resource),
 		}
 		return &rule, nil
 	case OutcomeDenyPermanent:
 		rule := apitokens.PolicyRule{
 			Effect:    apitokens.EffectDeny,
 			Operation: request.Operation,
-			Resource:  request.Resource,
+			Resource:  cloneResource(request.Resource),
 		}
 		return &rule, nil
 	case OutcomeAllowOnce, OutcomeDenyOnce, OutcomeCancel:
@@ -231,4 +264,21 @@ func RuleFromDecision(request Request, outcome Outcome) (*apitokens.PolicyRule, 
 	default:
 		return nil, fmt.Errorf("unsupported approval outcome %q", outcome)
 	}
+}
+
+func cloneRequest(request Request) Request {
+	request.Resource = cloneResource(request.Resource)
+	request.Details = cloneDetails(request.Details)
+	return request
+}
+
+func cloneResource(resource apitokens.Resource) apitokens.Resource {
+	resource.Path = slices.Clone(resource.Path)
+	return resource
+}
+
+func cloneDetails(details Details) Details {
+	details.TargetPath = slices.Clone(details.TargetPath)
+	details.ChangedFields = slices.Clone(details.ChangedFields)
+	return details
 }

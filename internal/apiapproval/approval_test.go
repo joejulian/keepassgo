@@ -52,6 +52,47 @@ func TestBrokerCreatesPendingRequestAndAllowsOnce(t *testing.T) {
 	}
 }
 
+func TestBrokerCopiesDescriptiveRequestDetails(t *testing.T) {
+	t.Parallel()
+
+	broker := NewBroker(time.Minute)
+	details := Details{
+		Action:        ActionUpdateEntry,
+		TargetName:    "Bellagio Access",
+		TargetPath:    []string{"Root", "Las Vegas"},
+		ChangedFields: []string{"Password", "Title"},
+	}
+	errCh := make(chan error, 1)
+	go func() {
+		_, err := broker.RequestWithDetails(
+			context.Background(),
+			apitokens.Token{ID: "token-1", Name: "Heist Planner"},
+			apitokens.OperationMutateEntry,
+			apitokens.Resource{Kind: apitokens.ResourceEntry, EntryID: "bellagio-access"},
+			details,
+		)
+		errCh <- err
+	}()
+
+	waitForPending(t, broker, 1)
+	details.TargetPath[0] = "mutated"
+	details.ChangedFields[0] = "mutated"
+	pending := broker.Pending()[0]
+	if !slices.Equal(pending.Details.TargetPath, []string{"Root", "Las Vegas"}) {
+		t.Fatalf("Pending().Details.TargetPath = %v, want defensive copy", pending.Details.TargetPath)
+	}
+	if !slices.Equal(pending.Details.ChangedFields, []string{"Password", "Title"}) {
+		t.Fatalf("Pending().Details.ChangedFields = %v, want defensive copy", pending.Details.ChangedFields)
+	}
+
+	if _, _, err := broker.Resolve(pending.ID, OutcomeCancel); err != nil {
+		t.Fatalf("Resolve(cancel) error = %v", err)
+	}
+	if err := <-errCh; !errors.Is(err, ErrRequestCanceled) {
+		t.Fatalf("RequestWithDetails() error = %v, want ErrRequestCanceled", err)
+	}
+}
+
 func TestBrokerReturnsPermanentRuleForDeny(t *testing.T) {
 	t.Parallel()
 

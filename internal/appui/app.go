@@ -278,6 +278,7 @@ type ui struct {
 	phonePanelList                       widget.List
 	securityDialogList                   widget.List
 	remotePrefsDialogList                widget.List
+	approvalDialogList                   widget.List
 	recentVaultListState                 widget.List
 	recentRemoteListState                widget.List
 	copyUser                             widget.Clickable
@@ -686,6 +687,9 @@ func newUIWithState(mode string, sess appstate.CurrentSession, paths statePaths)
 			List: layout.List{Axis: layout.Vertical},
 		},
 		remotePrefsDialogList: widget.List{
+			List: layout.List{Axis: layout.Vertical},
+		},
+		approvalDialogList: widget.List{
 			List: layout.List{Axis: layout.Vertical},
 		},
 		recentVaultListState: widget.List{
@@ -1542,29 +1546,59 @@ func (u *ui) approvalDialogContent(gtx layout.Context) layout.Dimensions {
 		return layout.Dimensions{}
 	}
 
-	resourceText := approvalResourceText(request)
-	return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
-		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-			lbl := material.Label(u.theme, unit.Sp(20), "Approve API Request")
+	prompt := approvalPrompt(request)
+	rows := []layout.Widget{
+		func(gtx layout.Context) layout.Dimensions {
+			lbl := material.Label(u.theme, unit.Sp(20), prompt.Title)
 			lbl.Color = accentColor
 			return lbl.Layout(gtx)
-		}),
-		layout.Rigid(layout.Spacer{Height: unit.Dp(8)}.Layout),
-		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-			lbl := material.Label(u.theme, unit.Sp(14), "An external tool requested vault access that is not explicitly allowed or denied.")
+		},
+		layout.Spacer{Height: unit.Dp(8)}.Layout,
+		func(gtx layout.Context) layout.Dimensions {
+			lbl := material.Label(u.theme, unit.Sp(14), prompt.Summary)
 			lbl.Color = mutedColor
 			return lbl.Layout(gtx)
-		}),
-		layout.Rigid(layout.Spacer{Height: unit.Dp(12)}.Layout),
-		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-			return approvalFact(u.theme, "Client", strings.TrimSpace(request.ClientName), strings.TrimSpace(request.TokenName))(gtx)
-		}),
-		layout.Rigid(layout.Spacer{Height: unit.Dp(6)}.Layout),
-		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-			return approvalFact(u.theme, "Operation", apiui.AuditOperationLabel(request.Operation), resourceText)(gtx)
-		}),
-		layout.Rigid(layout.Spacer{Height: unit.Dp(14)}.Layout),
-		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+		},
+		layout.Spacer{Height: unit.Dp(12)}.Layout,
+		func(gtx layout.Context) layout.Dimensions {
+			clientName := strings.TrimSpace(request.ClientName)
+			if clientName == "" {
+				clientName = "Trusted client"
+			}
+			tokenName := strings.TrimSpace(request.TokenName)
+			if tokenName != "" {
+				tokenName = "API token: " + tokenName
+			}
+			return approvalFact(u.theme, "Requesting client", clientName, tokenName)(gtx)
+		},
+		layout.Spacer{Height: unit.Dp(6)}.Layout,
+		func(gtx layout.Context) layout.Dimensions {
+			return approvalFact(u.theme, "Action", prompt.Action, "")(gtx)
+		},
+		layout.Spacer{Height: unit.Dp(6)}.Layout,
+		func(gtx layout.Context) layout.Dimensions {
+			path := ""
+			if strings.TrimSpace(prompt.TargetPath) != "" {
+				path = "Location: " + prompt.TargetPath
+			}
+			return approvalFact(u.theme, prompt.TargetLabel, prompt.TargetName, path)(gtx)
+		},
+	}
+	if len(prompt.ChangedFields) > 0 {
+		rows = append(rows,
+			layout.Spacer{Height: unit.Dp(6)}.Layout,
+			func(gtx layout.Context) layout.Dimensions {
+				return approvalFact(u.theme, "Fields", strings.Join(prompt.ChangedFields, ", "), "No field values are shown.")(gtx)
+			},
+		)
+	}
+	rows = append(rows,
+		layout.Spacer{Height: unit.Dp(6)}.Layout,
+		func(gtx layout.Context) layout.Dimensions {
+			return approvalFact(u.theme, "What happens", prompt.Impact, "")(gtx)
+		},
+		layout.Spacer{Height: unit.Dp(14)}.Layout,
+		func(gtx layout.Context) layout.Dimensions {
 			return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 					return layout.Flex{Spacing: layout.SpaceStart}.Layout(gtx,
@@ -1594,8 +1628,11 @@ func (u *ui) approvalDialogContent(gtx layout.Context) layout.Dimensions {
 					return tonedButton(gtx, u.theme, &u.cancelApproval, "Cancel")
 				}),
 			)
-		}),
+		},
 	)
+	return material.List(u.theme, &u.approvalDialogList).Layout(gtx, len(rows), func(gtx layout.Context, i int) layout.Dimensions {
+		return rows[i](gtx)
+	})
 }
 
 func (u *ui) pendingApproval() (apiapproval.Request, bool) {

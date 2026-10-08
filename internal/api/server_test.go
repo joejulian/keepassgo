@@ -6,9 +6,11 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"net"
 	"os"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -785,11 +787,81 @@ func TestVaultServiceApprovalNamesBrowserCredentialEntry(t *testing.T) {
 	if pending.Resource.DisplayName != "Vault Console" {
 		t.Fatalf("pending approval resource display name = %q, want %q", pending.Resource.DisplayName, "Vault Console")
 	}
+	if pending.Details.Action != apiapproval.ActionRetrieveCredential {
+		t.Fatalf("pending approval action = %q, want %q", pending.Details.Action, apiapproval.ActionRetrieveCredential)
+	}
+	if pending.Details.TargetName != "Vault Console" {
+		t.Fatalf("pending approval target name = %q, want %q", pending.Details.TargetName, "Vault Console")
+	}
+	if got := pending.Details.TargetPath; !slices.Equal(got, []string{"Root", "Internet"}) {
+		t.Fatalf("pending approval target path = %v, want [Root Internet]", got)
+	}
 	if _, _, err := service.ResolveApproval(pending.ID, apiapproval.OutcomeDenyOnce); err != nil {
 		t.Fatalf("ResolveApproval() error = %v", err)
 	}
 	if err := <-errCh; status.Code(err) != codes.PermissionDenied {
 		t.Fatalf("GetBrowserCredential() error = %v, want PermissionDenied", err)
+	}
+}
+
+func TestVaultServiceApprovalDescribesEntryUpdateWithoutValues(t *testing.T) {
+	t.Parallel()
+
+	client, _, service, cleanup := newTestHarnessForModel(t, vault.Model{
+		Entries: []vault.Entry{
+			{
+				ID:       "casino-access",
+				Title:    "Bellagio Access",
+				Username: "rusty",
+				Password: "old-vault-code",
+				URL:      "https://bellagio.example.invalid",
+				Path:     []string{"Root", "Las Vegas"},
+			},
+			testAPITokenEntry(t),
+		},
+	})
+	defer cleanup()
+	service.approvals = apiapproval.NewBroker(time.Minute)
+
+	errCh := make(chan error, 1)
+	go func() {
+		_, err := client.UpsertEntry(tokenContext(defaultTestTokenSecret), &keepassgov1.UpsertEntryRequest{
+			Entry: &keepassgov1.Entry{
+				Id:       "casino-access",
+				Title:    "Bellagio Night Access",
+				Username: "rusty",
+				Password: "new-vault-code",
+				Url:      "https://bellagio.example.invalid",
+				Path:     []string{"Root", "Las Vegas"},
+			},
+		})
+		errCh <- err
+	}()
+
+	pending := waitForServerPendingApproval(t, service, 1)[0]
+	if pending.Details.Action != apiapproval.ActionUpdateEntry {
+		t.Fatalf("pending approval action = %q, want %q", pending.Details.Action, apiapproval.ActionUpdateEntry)
+	}
+	if pending.Details.TargetName != "Bellagio Access" {
+		t.Fatalf("pending approval target name = %q, want %q", pending.Details.TargetName, "Bellagio Access")
+	}
+	if got := pending.Details.TargetPath; !slices.Equal(got, []string{"Root", "Las Vegas"}) {
+		t.Fatalf("pending approval target path = %v, want [Root Las Vegas]", got)
+	}
+	wantFields := []string{"Password", "Title"}
+	if !slices.Equal(pending.Details.ChangedFields, wantFields) {
+		t.Fatalf("pending approval changed fields = %v, want %v", pending.Details.ChangedFields, wantFields)
+	}
+	for _, secret := range []string{"old-vault-code", "new-vault-code"} {
+		if strings.Contains(fmt.Sprintf("%#v", pending), secret) {
+			t.Fatalf("pending approval contains secret value %q", secret)
+		}
+	}
+	if _, _, err := service.ResolveApproval(pending.ID, apiapproval.OutcomeDenyOnce); err != nil {
+		t.Fatalf("ResolveApproval() error = %v", err)
+	}
+	if err := <-errCh; status.Code(err) != codes.PermissionDenied {
+		t.Fatalf("UpsertEntry() error = %v, want PermissionDenied", err)
 	}
 }
 
