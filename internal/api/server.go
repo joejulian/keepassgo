@@ -404,16 +404,21 @@ func (s *Server) browserCredential(ctx context.Context, token apitokens.Token, e
 		Path:        entry.Path,
 		DisplayName: entry.Title,
 	}
+	details := apiapproval.Details{
+		Action:     apiapproval.ActionRetrieveCredential,
+		TargetName: entry.Title,
+		TargetPath: entry.Path,
+	}
 	if strings.TrimSpace(entry.Username) != "" {
-		if _, err := s.authorizeResourceRequest(ctx, token, apitokens.OperationCopyUsername, resource); err != nil {
+		if _, err := s.authorizeResourceRequestWithDetails(ctx, token, apitokens.OperationCopyUsername, resource, details); err != nil {
 			return nil, err
 		}
 	}
-	if _, err := s.authorizeResourceRequest(ctx, token, apitokens.OperationCopyPassword, resource); err != nil {
+	if _, err := s.authorizeResourceRequestWithDetails(ctx, token, apitokens.OperationCopyPassword, resource, details); err != nil {
 		return nil, err
 	}
 	if strings.TrimSpace(entry.URL) != "" {
-		if _, err := s.authorizeResourceRequest(ctx, token, apitokens.OperationCopyURL, resource); err != nil {
+		if _, err := s.authorizeResourceRequestWithDetails(ctx, token, apitokens.OperationCopyURL, resource, details); err != nil {
 			return nil, err
 		}
 	}
@@ -1311,26 +1316,37 @@ func (s *Server) authorizeUpsertEntryRequest(ctx context.Context, entry vault.En
 	existing, err := findEntryByID(model, entry.ID)
 	switch {
 	case err == nil:
-		if _, err := s.authorizeResourceRequest(ctx, token, apitokens.OperationMutateEntry, apitokens.Resource{
+		details := apiapproval.Details{
+			Action:        apiapproval.ActionUpdateEntry,
+			TargetName:    existing.Title,
+			TargetPath:    existing.Path,
+			ChangedFields: changedEntryFields(existing, entry),
+		}
+		if _, err := s.authorizeResourceRequestWithDetails(ctx, token, apitokens.OperationMutateEntry, apitokens.Resource{
 			Kind:    apitokens.ResourceEntry,
 			EntryID: existing.ID,
 			Path:    existing.Path,
-		}); err != nil {
+		}, details); err != nil {
 			return apitokens.Token{}, err
 		}
 		if !slices.Equal(existing.Path, entry.Path) {
-			if _, err := s.authorizeResourceRequest(ctx, token, apitokens.OperationMutateEntry, apitokens.Resource{
+			if _, err := s.authorizeResourceRequestWithDetails(ctx, token, apitokens.OperationMutateEntry, apitokens.Resource{
 				Kind: apitokens.ResourceGroup,
 				Path: entry.Path,
-			}); err != nil {
+			}, details); err != nil {
 				return apitokens.Token{}, err
 			}
 		}
 		return token, nil
 	case errors.Is(err, vault.ErrEntryNotFound):
-		return s.authorizeResourceRequest(ctx, token, apitokens.OperationMutateEntry, apitokens.Resource{
+		return s.authorizeResourceRequestWithDetails(ctx, token, apitokens.OperationMutateEntry, apitokens.Resource{
 			Kind: apitokens.ResourceGroup,
 			Path: entry.Path,
+		}, apiapproval.Details{
+			Action:        apiapproval.ActionCreateEntry,
+			TargetName:    entry.Title,
+			TargetPath:    entry.Path,
+			ChangedFields: populatedEntryFields(entry),
 		})
 	default:
 		return apitokens.Token{}, status.Errorf(codes.Internal, "lookup existing entry: %v", err)
@@ -1350,8 +1366,19 @@ func (s *Server) authorizeTemplateRequest(ctx context.Context, op apitokens.Oper
 }
 
 func (s *Server) authorizeResourceRequest(ctx context.Context, token apitokens.Token, op apitokens.Operation, resource apitokens.Resource) (apitokens.Token, error) {
+	return s.authorizeResourceRequestWithDetails(ctx, token, op, resource, apiapproval.Details{})
+}
+
+func (s *Server) authorizeResourceRequestWithDetails(
+	ctx context.Context,
+	token apitokens.Token,
+	op apitokens.Operation,
+	resource apitokens.Resource,
+	details apiapproval.Details,
+) (apitokens.Token, error) {
 	model, _ := s.snapshotModel()
 	displayResource := displayAuthorizationResource(model, resource)
+	displayDetails := displayAuthorizationDetails(displayResource, details)
 	switch evaluateAuthorization(model, token, op, resource) {
 	case apitokens.DecisionAllow:
 		return token, nil
@@ -1366,7 +1393,7 @@ func (s *Server) authorizeResourceRequest(ctx context.Context, token apitokens.T
 			Operation:  op,
 			Resource:   displayResource,
 		})
-		result, err := s.approvals.Request(ctx, token, op, displayResource)
+		result, err := s.approvals.RequestWithDetails(ctx, token, op, displayResource, displayDetails)
 		if result.Rule != nil {
 			if persistErr := s.persistApprovalRule(token.ID, *result.Rule); persistErr != nil {
 				return apitokens.Token{}, status.Errorf(codes.Internal, "persist approval decision: %v", persistErr)
@@ -1423,6 +1450,76 @@ func (s *Server) authorizeResourceRequest(ctx context.Context, token apitokens.T
 	default:
 		return apitokens.Token{}, status.Error(codes.PermissionDenied, "access is not allowed for this token")
 	}
+}
+
+func changedEntryFields(existing, updated vault.Entry) []string {
+	var fields []string
+	if existing.Title != updated.Title {
+		fields = append(fields, "Title")
+	}
+	if existing.Username != updated.Username {
+		fields = append(fields, "Username")
+	}
+	if existing.Password != updated.Password {
+		fields = append(fields, "Password")
+	}
+	if existing.URL != updated.URL {
+		fields = append(fields, "Website URL")
+	}
+	if existing.Notes != updated.Notes {
+		fields = append(fields, "Notes")
+	}
+	if !slices.Equal(existing.Tags, updated.Tags) {
+		fields = append(fields, "Tags")
+	}
+	if !maps.Equal(existing.Fields, updated.Fields) {
+		fields = append(fields, "Custom fields")
+	}
+	if !slices.Equal(existing.Path, updated.Path) {
+		fields = append(fields, "Location")
+	}
+	slices.Sort(fields)
+	return fields
+}
+
+func populatedEntryFields(entry vault.Entry) []string {
+	var fields []string
+	if strings.TrimSpace(entry.Title) != "" {
+		fields = append(fields, "Title")
+	}
+	if strings.TrimSpace(entry.Username) != "" {
+		fields = append(fields, "Username")
+	}
+	if entry.Password != "" {
+		fields = append(fields, "Password")
+	}
+	if strings.TrimSpace(entry.URL) != "" {
+		fields = append(fields, "Website URL")
+	}
+	if strings.TrimSpace(entry.Notes) != "" {
+		fields = append(fields, "Notes")
+	}
+	if len(entry.Tags) > 0 {
+		fields = append(fields, "Tags")
+	}
+	if len(entry.Fields) > 0 {
+		fields = append(fields, "Custom fields")
+	}
+	slices.Sort(fields)
+	return fields
+}
+
+func displayAuthorizationDetails(resource apitokens.Resource, details apiapproval.Details) apiapproval.Details {
+	if strings.TrimSpace(details.TargetName) == "" {
+		details.TargetName = resource.DisplayName
+	}
+	if len(details.TargetPath) == 0 {
+		details.TargetPath = resource.Path
+	} else {
+		details.TargetPath = displayAuthorizationPath(details.TargetPath)
+	}
+	details.ChangedFields = slices.Clone(details.ChangedFields)
+	return details
 }
 
 func (s *Server) persistApprovalRule(tokenID string, rule apitokens.PolicyRule) error {
