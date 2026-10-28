@@ -24,7 +24,9 @@ jobs:
     permissions:
       contents: read
       releases: none
-    runs-on: keepassgo-android-versioned
+    runs-on: keepassgo-android
+    container:
+      image: ghcr.io/joejulian/container-images/android-actions-runner:1.29.0-node24.22.1.buildtools.37.0.0@sha256:6986593595af3685bf855e31a87fb88b35ae310071b0d0b19b143ceb01c7d46a
     outputs:
       manifest_sha256: ${{ steps.package.outputs.manifest_sha256 }}
     steps:
