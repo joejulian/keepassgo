@@ -24,7 +24,7 @@ jobs:
     permissions:
       contents: read
       releases: none
-    runs-on: keepassgo-android
+    runs-on: keepassgo-android-versioned
     outputs:
       manifest_sha256: ${{ steps.package.outputs.manifest_sha256 }}
     steps:

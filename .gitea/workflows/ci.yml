@@ -26,7 +26,7 @@ env:
 
 jobs:
   release-plan:
-    runs-on: keepassgo-android
+    runs-on: keepassgo-android-versioned
     outputs:
       mode: ${{ steps.plan.outputs.mode }}
     steps:
@@ -59,7 +59,7 @@ jobs:
   lint-test:
     needs: release-plan
     if: needs.release-plan.outputs.mode != 'skip-generated-tag'
-    runs-on: keepassgo-android
+    runs-on: keepassgo-android-versioned
     steps:
       - name: Checkout
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
@@ -207,7 +207,7 @@ jobs:
 
   build:
     needs: lint-test
-    runs-on: keepassgo-android
+    runs-on: keepassgo-android-versioned
     outputs:
       inputs_manifest_sha256: ${{ steps.package.outputs.inputs_manifest_sha256 }}
     steps:
