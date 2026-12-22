@@ -1515,7 +1515,10 @@ func (u *ui) handleEntryInputUpdates(gtx layout.Context) entrySelectionCopy {
 			}
 			if _, ok := event.(widget.CopySelectionEvent); ok {
 				start, end := editor.Selection()
-				selectionCopy = entrySelectionCopy{editor: editor, start: start, end: end, entryID: u.state.SelectedEntryID, editing: u.editingEntry}
+				selectionCopy = entrySelectionCopy{
+					editor: editor, start: start, end: end, entryID: u.state.SelectedEntryID,
+					editing: u.editingEntry, section: u.state.Section,
+				}
 			}
 			updated = true
 		}
