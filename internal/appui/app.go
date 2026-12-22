@@ -271,6 +271,7 @@ type ui struct {
 	list                                 widget.List
 	groupList                            widget.List
 	detailList                           widget.List
+	compactEntryEditorList               widget.List
 	apiPolicyList                        widget.List
 	lifecycleList                        widget.List
 	syncDialogList                       widget.List
@@ -668,6 +669,9 @@ func newUIWithState(mode string, sess appstate.CurrentSession, paths statePaths)
 			List: layout.List{Axis: layout.Vertical},
 		},
 		detailList: widget.List{
+			List: layout.List{Axis: layout.Vertical},
+		},
+		compactEntryEditorList: widget.List{
 			List: layout.List{Axis: layout.Vertical},
 		},
 		apiPolicyList: widget.List{
@@ -2287,6 +2291,10 @@ func (u *ui) staticDetailPanel() []layout.FlexChild {
 }
 
 func (u *ui) detailEditorContent(gtx layout.Context, hasSelected bool) layout.Dimensions {
+	list := &u.detailList
+	if u.usesCompactViewport() {
+		list = &u.compactEntryEditorList
+	}
 	rows := []layout.Widget{
 		func(gtx layout.Context) layout.Dimensions {
 			title := "New Entry"
@@ -2310,7 +2318,7 @@ func (u *ui) detailEditorContent(gtx layout.Context, hasSelected bool) layout.Di
 			return layout.Spacer{Height: unit.Dp(8)}.Layout(gtx)
 		}),
 		layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
-			return material.List(u.theme, &u.detailList).Layout(gtx, len(rows), func(gtx layout.Context, i int) layout.Dimensions {
+			return material.List(u.theme, list).Layout(gtx, len(rows), func(gtx layout.Context, i int) layout.Dimensions {
 				return rows[i](gtx)
 			})
 		}),
@@ -2348,6 +2356,11 @@ func (u *ui) detailViewRows(item entry) []layout.Widget {
 		u.detailTitleRow(item, metrics),
 		layout.Spacer{Height: metrics.titlePad}.Layout,
 		u.detailCompactCopyRow(item),
+	}
+	if u.usesCompactViewport() && u.state.Section == appstate.SectionEntries {
+		rows = append(rows, layout.Spacer{Height: metrics.sectionGap}.Layout, u.detailEditButton)
+	}
+	return append(rows,
 		layout.Spacer{Height: u.recycleDetailGap()}.Layout,
 		u.recycleDetailNotice,
 		layout.Spacer{Height: u.recycleDetailCardGap()}.Layout,
@@ -2364,8 +2377,7 @@ func (u *ui) detailViewRows(item entry) []layout.Widget {
 		u.historyPanel,
 		layout.Spacer{Height: metrics.cardGap}.Layout,
 		u.detailActionRow,
-	}
-	return rows
+	)
 }
 
 func (u *ui) detailViewMetrics() detailViewMetrics {
@@ -2670,6 +2682,10 @@ func (u *ui) ensureExtraStringClickables(count int) {
 	}
 }
 
+func (u *ui) detailEditButton(gtx layout.Context) layout.Dimensions {
+	return tonedButton(gtx, u.theme, &u.editEntry, "Edit")
+}
+
 func (u *ui) detailActionRow(gtx layout.Context) layout.Dimensions {
 	switch u.state.Section {
 	case appstate.SectionTemplates:
@@ -2689,11 +2705,11 @@ func (u *ui) detailActionRow(gtx layout.Context) layout.Dimensions {
 	case appstate.SectionRecycleBin:
 		return tonedButton(gtx, u.theme, &u.restoreEntry, "Restore Entry To Vault")
 	default:
-		return layout.Flex{Spacing: layout.SpaceStart}.Layout(gtx,
-			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-				return tonedButton(gtx, u.theme, &u.editEntry, "Edit")
-			}),
-			layout.Rigid(layout.Spacer{Width: unit.Dp(8)}.Layout),
+		var actions []layout.FlexChild
+		if !u.usesCompactViewport() || u.state.Section != appstate.SectionEntries {
+			actions = append(actions, layout.Rigid(u.detailEditButton), layout.Rigid(layout.Spacer{Width: unit.Dp(8)}.Layout))
+		}
+		actions = append(actions,
 			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 				return tonedButton(gtx, u.theme, &u.duplicateEntry, "Duplicate")
 			}),
@@ -2702,6 +2718,7 @@ func (u *ui) detailActionRow(gtx layout.Context) layout.Dimensions {
 				return tonedButton(gtx, u.theme, &u.deleteEntry, "Delete")
 			}),
 		)
+		return layout.Flex{Spacing: layout.SpaceStart}.Layout(gtx, actions...)
 	}
 }
 
@@ -3410,6 +3427,10 @@ func (u *ui) outlinedFieldState(gtx layout.Context, focused bool, w layout.Widge
 }
 
 func tonedButton(gtx layout.Context, th *material.Theme, click *widget.Clickable, label string) layout.Dimensions {
+	return tonedButtonStyle(gtx, th, click, label).Layout(gtx)
+}
+
+func tonedButtonStyle(gtx layout.Context, th *material.Theme, click *widget.Clickable, label string) material.ButtonStyle {
 	btn := material.Button(th, click, label)
 	btn.Background, btn.Color = buttonFocusColors(defaultAccessibilityPreferences(), false)
 	btn.CornerRadius = unit.Dp(10)
@@ -3418,7 +3439,7 @@ func tonedButton(gtx layout.Context, th *material.Theme, click *widget.Clickable
 		btn.TextSize = unit.Sp(14)
 		btn.Inset = layout.Inset{Top: 7, Bottom: 7, Left: 10, Right: 10}
 	}
-	return btn.Layout(gtx)
+	return btn
 }
 
 func compactTonedButton(gtx layout.Context, th *material.Theme, click *widget.Clickable, label string) layout.Dimensions {

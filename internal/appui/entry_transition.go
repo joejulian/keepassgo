@@ -5,6 +5,8 @@ import (
 	"slices"
 	"strings"
 
+	"gioui.org/layout"
+	"gioui.org/widget"
 	"git.julianfamily.org/keepassgo/internal/appstate"
 )
 
@@ -90,7 +92,7 @@ func (u *ui) applyEntryTransition(transition entryTransition) bool {
 		u.state.BeginNewEntry()
 		u.loadSelectedEntryIntoEditor()
 		u.entryPath.SetText(strings.Join(u.displayPath(), " / "))
-		u.editingEntry = true
+		u.beginEntryEdit()
 		u.setKeyboardFocus(detailFocusID(detailFieldTitle))
 		return true
 	case entryTransitionPath:
@@ -110,6 +112,13 @@ func (u *ui) applyEntryTransition(transition entryTransition) bool {
 	default:
 		return false
 	}
+}
+
+func (u *ui) beginEntryEdit() {
+	u.editingEntry = true
+	// A fresh compact editor starts at Basics, without inheriting either
+	// the detail view's position or the previous draft's scroll gesture.
+	u.compactEntryEditorList = widget.List{List: layout.List{Axis: layout.Vertical}}
 }
 
 // saveEntryAndContinue keeps the editor and pending action open if saving fails.
