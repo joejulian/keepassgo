@@ -917,7 +917,13 @@ func (u *ui) entryEditorPanel(gtx layout.Context) layout.Dimensions {
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 			return sectionCard(gtx, u.theme, "PASSWORD", "Generate, review, and keep track of password changes before you save.", func(gtx layout.Context) layout.Dimensions {
 				return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
-					layout.Rigid(labeledEditorWithRealFocus(u, u.theme, u.accessibilityPrefs, "Password", &u.entryPassword, true, u.isFocused(detailFocusID(detailFieldPassword)))),
+					layout.Rigid(labeledEditorWithRealFocus(u, u.theme, u.accessibilityPrefs, "Password", &u.entryPassword, !u.showEntryEditPassword, u.isFocused(detailFocusID(detailFieldPassword)))),
+					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+						if !u.entryPassword.ContextSelection {
+							return layout.Dimensions{}
+						}
+						return u.inlinePasswordToggle(gtx, &u.toggleEntryEditPassword, u.showEntryEditPassword)
+					}),
 					layout.Rigid(layout.Spacer{Height: unit.Dp(6)}.Layout),
 					layout.Rigid(labeledEditorWithRealFocus(u, u.theme, u.accessibilityPrefs, "Password Profile", &u.passwordProfile, false, u.isFocused(detailFocusID(detailFieldPasswordProfile)))),
 					layout.Rigid(layout.Spacer{Height: unit.Dp(4)}.Layout),

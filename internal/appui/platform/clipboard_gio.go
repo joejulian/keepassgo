@@ -49,7 +49,7 @@ func (w *clipboardCommandWriter) WriteText(text string) error {
 func (w *clipboardCommandWriter) Process(gtx layout.Context) {
 	for _, text := range w.drain() {
 		gtx.Execute(gioclipboard.WriteCmd{
-			Type: "application/text",
+			Type: gioclipboard.SensitiveText,
 			Data: io.NopCloser(strings.NewReader(text)),
 		})
 	}

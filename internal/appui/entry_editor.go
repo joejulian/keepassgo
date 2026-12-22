@@ -41,6 +41,7 @@ func (u *ui) attachmentInput() (string, []byte, error) {
 }
 
 func (u *ui) loadSelectedEntryIntoEditor() {
+	u.resetViewSelectionEditors()
 	u.resetPasswordPeek()
 	u.clearGeneratedPasswordDraft()
 	u.selectedHistoryIndex = -1

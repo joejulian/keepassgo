@@ -254,6 +254,7 @@ type ui struct {
 	detailURL                            widget.Editor
 	detailTags                           widget.Editor
 	detailNotes                          widget.Editor
+	detailPasswordSelection              widget.Editor
 	detailCustomFields                   []widget.Editor
 	customFieldKeys                      []widget.Editor
 	customFieldValues                    []widget.Editor
@@ -362,6 +363,7 @@ type ui struct {
 	toggleLifecycleAdvanced              widget.Clickable
 	toggleHistory                        widget.Clickable
 	togglePasswordInline                 widget.Clickable
+	toggleEntryEditPassword              widget.Clickable
 	toggleSyncPassword                   widget.Clickable
 	setStatusBannerShort                 widget.Clickable
 	setStatusBannerStandard              widget.Clickable
@@ -429,6 +431,7 @@ type ui struct {
 	syncedPath                           []string
 	selectedHistoryIndex                 int
 	showPassword                         bool
+	showEntryEditPassword                bool
 	generatedPasswordDraft               bool
 	togglePassword                       widget.Clickable
 	copyAPITokenSecret                   widget.Clickable
@@ -1004,7 +1007,9 @@ func (u *ui) handlePhoneBack() bool {
 
 func (u *ui) resetPasswordPeek() {
 	u.showPassword = false
+	u.showEntryEditPassword = false
 	u.revealedCustomFields = map[string]bool{}
+	u.detailPasswordSelection = widget.Editor{ReadOnly: true}
 }
 
 func (u *ui) childGroups() []string {
@@ -2473,6 +2478,10 @@ func (u *ui) syncDetailEditor(editor *widget.Editor, text string, singleLine boo
 	editor.ReadOnly = true
 	editor.SingleLine = singleLine
 	editor.Submit = false
+	if runtime.GOOS == "android" {
+		editor.ContextSelection = true
+		editor.SelectAllOnTripleClick = true
+	}
 	if editor.Text() != text {
 		editor.SetText(text)
 	}
@@ -2539,7 +2548,7 @@ func (u *ui) detailNotesCard(item entry) layout.Widget {
 			return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 				layout.Rigid(u.detailSelectableLine("Notes", item.Notes, &u.detailNotes, false)),
 				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-					if u.detailNotes.SelectionLen() == 0 {
+					if runtime.GOOS == "android" || u.detailNotes.SelectionLen() == 0 {
 						return layout.Dimensions{}
 					}
 					return layout.Inset{Top: unit.Dp(8)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
@@ -2598,7 +2607,13 @@ func (u *ui) detailExtraStringRow(gtx layout.Context, index int, field extraStri
 					lbl.Color = mutedColor
 					return lbl.Layout(gtx)
 				}),
-				layout.Rigid(u.detailSelectableLine("", field.Value, &u.detailCustomFields[index], true)),
+				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+					if runtime.GOOS == "android" && !field.Revealed {
+						u.detailCustomFields[index] = widget.Editor{ReadOnly: true}
+						return material.Label(u.theme, unit.Sp(15), field.Value).Layout(gtx)
+					}
+					return u.detailSelectableLine("", field.Value, &u.detailCustomFields[index], false)(gtx)
+				}),
 			)
 		}),
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
@@ -3286,6 +3301,9 @@ func (u *ui) passwordLine(label, value string) layout.Widget {
 			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 				return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
 					layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
+						if runtime.GOOS == "android" && u.showPassword {
+							return u.detailSelectableLine("", value, &u.detailPasswordSelection, true)(gtx)
+						}
 						lbl := material.Label(u.theme, valueSize, value)
 						return lbl.Layout(gtx)
 					}),

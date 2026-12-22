@@ -719,7 +719,7 @@ func (u *ui) layout(gtx layout.Context) layout.Dimensions {
 	if u.loadingActionLabel == "synchronize vault" {
 		gtx = gtx.Disabled()
 	}
-	u.handleEntryInputUpdates(gtx)
+	selectionCopy := u.handleEntryInputUpdates(gtx)
 	u.handleCustomFieldClicks(gtx)
 	u.processShortcuts(gtx)
 	u.clearPendingFocusIfRequested(gtx)
@@ -732,6 +732,7 @@ func (u *ui) layout(gtx layout.Context) layout.Dimensions {
 	u.handleVaultAndEntryClicks(gtx)
 	u.handleGroupClicks(gtx)
 	u.handleInputUpdates(gtx)
+	u.consumeEntrySelectionCopy(gtx, selectionCopy)
 	u.updateViewportLayoutMode(gtx)
 	u.frameInsetPx = gtx.Dp(unit.Dp(16))
 	inset := layout.UniformInset(unit.Dp(16))
@@ -1448,6 +1449,13 @@ func (u *ui) handleInputUpdates(gtx layout.Context) {
 	}
 	for u.togglePasswordInline.Clicked(gtx) {
 		u.showPassword = !u.showPassword
+		if !u.showPassword {
+			u.detailPasswordSelection = widget.Editor{ReadOnly: true}
+		}
+	}
+	for u.toggleEntryEditPassword.Clicked(gtx) {
+		u.showEntryEditPassword = !u.showEntryEditPassword
+		u.updateEntrySelectionOptions()
 	}
 	for u.toggleSyncPassword.Clicked(gtx) {
 		u.showSyncPassword = !u.showSyncPassword
@@ -1467,7 +1475,9 @@ func (u *ui) handleInputUpdates(gtx layout.Context) {
 // handlers inspect draft state. On Android, tapping a navigation target can
 // commit an active composition in the same frame as the click; processing the
 // editors first prevents the navigation guard from seeing stale text.
-func (u *ui) handleEntryInputUpdates(gtx layout.Context) {
+func (u *ui) handleEntryInputUpdates(gtx layout.Context) entrySelectionCopy {
+	u.updateEntrySelectionOptions()
+	var selectionCopy entrySelectionCopy
 	editors := []*widget.Editor{
 		&u.entryID,
 		&u.entryTitle,
@@ -1483,6 +1493,7 @@ func (u *ui) handleEntryInputUpdates(gtx layout.Context) {
 		&u.detailURL,
 		&u.detailTags,
 		&u.detailNotes,
+		&u.detailPasswordSelection,
 		&u.passwordProfile,
 		&u.historyIndex,
 	}
@@ -1498,8 +1509,13 @@ func (u *ui) handleEntryInputUpdates(gtx layout.Context) {
 	updated := false
 	for _, editor := range editors {
 		for {
-			if _, ok := editor.Update(gtx); !ok {
+			event, ok := editor.Update(gtx)
+			if !ok {
 				break
+			}
+			if _, ok := event.(widget.CopySelectionEvent); ok {
+				start, end := editor.Selection()
+				selectionCopy = entrySelectionCopy{editor: editor, start: start, end: end, entryID: u.state.SelectedEntryID, editing: u.editingEntry}
 			}
 			updated = true
 		}
@@ -1507,6 +1523,7 @@ func (u *ui) handleEntryInputUpdates(gtx layout.Context) {
 	if updated {
 		u.noteMobileActivity()
 	}
+	return selectionCopy
 }
 
 func (u *ui) mainFrame(gtx layout.Context) layout.Dimensions {
