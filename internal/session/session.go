@@ -1177,9 +1177,9 @@ func (m *Manager) reloadCurrentRemote(merged vault.Model) error {
 
 func mergeModels(base, local, latest vault.Model) vault.Model {
 	merged := latest
-	merged.Entries = mergeEntrySet(base.Entries, local.Entries, latest.Entries)
-	merged.Templates = mergeEntrySet(base.Templates, local.Templates, latest.Templates)
-	merged.RecycleBin = mergeEntrySet(base.RecycleBin, local.RecycleBin, latest.RecycleBin)
+	merged.Entries = mergeEntrySet(base.Entries, local.Entries, latest.Entries, local.RecycleBin)
+	merged.Templates = mergeEntrySet(base.Templates, local.Templates, latest.Templates, nil)
+	merged.RecycleBin = mergeEntrySet(base.RecycleBin, local.RecycleBin, latest.RecycleBin, local.Entries)
 	merged.Groups = mergeGroups(base.Groups, local.Groups, latest.Groups)
 	resolveEntryLocations(&merged)
 	return merged
@@ -1211,7 +1211,9 @@ func resolveEntryLocations(model *vault.Model) {
 		if entry.LocationChangedAt.After(recycled.LocationChangedAt) {
 			entries = append(entries, entry)
 			liveLocations[entry.ID] = true
+			continue
 		}
+		recycledByID[entry.ID] = mergeConflictedEntry(recycled, entry)
 	}
 
 	recycleBin := make([]vault.Entry, 0, len(model.RecycleBin))
@@ -1219,16 +1221,17 @@ func resolveEntryLocations(model *vault.Model) {
 		if liveLocations[entry.ID] {
 			continue
 		}
-		recycleBin = append(recycleBin, entry)
+		recycleBin = append(recycleBin, recycledByID[entry.ID])
 	}
 	model.Entries = entries
 	model.RecycleBin = recycleBin
 }
 
-func mergeEntrySet(base, local, latest []vault.Entry) []vault.Entry {
+func mergeEntrySet(base, local, latest, movedToOtherLocation []vault.Entry) []vault.Entry {
 	baseByID := mapEntries(base)
 	localByID := mapEntries(local)
 	latestByID := mapEntries(latest)
+	movedByID := mapEntries(movedToOtherLocation)
 
 	for id, current := range localByID {
 		original, hadBase := baseByID[id]
@@ -1248,7 +1251,11 @@ func mergeEntrySet(base, local, latest []vault.Entry) []vault.Entry {
 			}
 			continue
 		}
-		delete(latestByID, id)
+		// A recycle or restore still needs location resolution. In
+		// particular, the other location may hold an edit worth archiving.
+		if _, moved := movedByID[id]; !moved {
+			delete(latestByID, id)
+		}
 	}
 
 	out := make([]vault.Entry, 0, len(latestByID))
