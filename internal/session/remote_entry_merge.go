@@ -1,60 +1,140 @@
 package session
 
 import (
+	"errors"
 	"slices"
 
 	"git.julianfamily.org/keepassgo/internal/vault"
 )
 
-// mergeWebDAVPush keeps remote edits that are known successors of a stale
-// local copy. Divergent edits still use the ordinary push conflict policy.
-func mergeWebDAVPush(local, remote vault.Model) vault.Model {
-	local = preferWebDAVDescendants(local, remote)
-	remote = preferWebDAVDescendants(remote, local)
-	return mergePeerModels(local, remote)
-}
+// ErrRemoteEntryLocationConflict means WebDAV and the cache disagree on a
+// group path without trustworthy ordering for the two locations.
+var ErrRemoteEntryLocationConflict = errors.New("local and WebDAV entry locations differ without a newer location stamp; align the entry locations before syncing")
 
-// preferWebDAVDescendants replaces existing entries only when the other
-// image proves their ancestry. Additions and recycle/restore conflicts are
-// still handled by the normal merge of each collection.
-func preferWebDAVDescendants(model, peer vault.Model) vault.Model {
-	model.Entries = preferEntryDescendants(model.Entries, peer.Entries)
-	model.Templates = preferEntryDescendants(model.Templates, peer.Templates)
-	model.RecycleBin = preferEntryDescendants(model.RecycleBin, peer.RecycleBin)
-	return model
-}
-
-func preferEntryDescendants(entries, peer []vault.Entry) []vault.Entry {
-	if len(entries) == 0 || len(peer) == 0 {
-		return entries
+func mergeWebDAVPush(local, remote vault.Model) (vault.Model, error) {
+	resolved, err := reconcileWebDAVEntries(local, remote)
+	if err != nil {
+		return vault.Model{}, err
 	}
-	peerByID := mapEntries(peer)
-	merged := slices.Clone(entries)
-	for i, entry := range entries {
-		if candidate, ok := peerByID[entry.ID]; ok && descendsFromEntry(candidate, entry) {
-			merged[i] = candidate
+	// Reconciliation has already resolved shared entries and preserved both
+	// histories. The ordinary merge handles groups and recycle transitions.
+	return mergePeerModels(resolved, remoteWithReconciledData(remote, resolved)), nil
+}
+
+func mergeWebDAVPull(base, local, remote vault.Model) (vault.Model, error) {
+	resolved, err := reconcileWebDAVEntries(local, remote)
+	if err != nil {
+		return vault.Model{}, err
+	}
+	return mergeModels(base, resolved, remoteWithReconciledData(remote, resolved)), nil
+}
+
+func reconcileWebDAVEntries(local, remote vault.Model) (vault.Model, error) {
+	var err error
+	if local.Entries, err = reconcileWebDAVEntrySet(local.Entries, remote.Entries); err != nil {
+		return vault.Model{}, err
+	}
+	if local.Templates, err = reconcileWebDAVEntrySet(local.Templates, remote.Templates); err != nil {
+		return vault.Model{}, err
+	}
+	local.RecycleBin, err = reconcileWebDAVEntrySet(local.RecycleBin, remote.RecycleBin)
+	return local, err
+}
+
+func reconcileWebDAVEntrySet(local, remote []vault.Entry) ([]vault.Entry, error) {
+	remoteByID := mapEntries(remote)
+	resolved := slices.Clone(local)
+	for i, localEntry := range local {
+		remoteEntry, shared := remoteByID[localEntry.ID]
+		if !shared {
+			continue
+		}
+		merged, err := reconcileWebDAVEntry(localEntry, remoteEntry)
+		if err != nil {
+			return nil, err
+		}
+		resolved[i] = merged
+	}
+	return resolved, nil
+}
+
+func remoteWithReconciledData(remote, resolved vault.Model) vault.Model {
+	remote.Entries = copyResolvedEntries(remote.Entries, resolved.Entries)
+	remote.Templates = copyResolvedEntries(remote.Templates, resolved.Templates)
+	remote.RecycleBin = copyResolvedEntries(remote.RecycleBin, resolved.RecycleBin)
+	remote.RemoteProfiles = slices.Clone(remote.RemoteProfiles)
+	for _, profile := range resolved.RemoteProfiles {
+		if _, err := remote.RemoteProfileByID(profile.ID); errors.Is(err, vault.ErrRemoteProfileNotFound) {
+			remote.RemoteProfiles = append(remote.RemoteProfiles, profile)
 		}
 	}
-	return merged
+	return remote
 }
 
-// descendsFromEntry requires the full older version chain as a strict suffix
-// of the newer one. A matching value somewhere in history is not enough:
-// conflict history can include versions from a divergent branch.
-func descendsFromEntry(newer, older vault.Entry) bool {
-	offset := len(newer.History) - len(older.History) - 1
-	if offset < 0 || !sameHistoricalSnapshot(newer.History[offset], older) {
-		return false
+func copyResolvedEntries(entries, resolved []vault.Entry) []vault.Entry {
+	byID := mapEntries(resolved)
+	out := slices.Clone(entries)
+	for i, entry := range entries {
+		if merged, ok := byID[entry.ID]; ok {
+			out[i] = merged
+		}
 	}
-	return slices.EqualFunc(newer.History[offset+1:], older.History, sameHistoricalSnapshot)
+	return out
 }
 
-func sameHistoricalSnapshot(a, b vault.Entry) bool {
-	// The parent entry is already matched by ID. Stored history versions have
-	// their own repaired IDs and inherit the current entry's group path on load.
-	// Compare their contents and persisted location change time instead.
-	a.ID, b.ID = "", ""
-	a.History, b.History = nil, nil
-	a.Path, b.Path = nil, nil
-	return a.LocationChangedAt.Equal(b.LocationChangedAt) && entriesEqual(a, b)
+func reconcileWebDAVEntry(local, remote vault.Entry) (vault.Entry, error) {
+	if !slices.Equal(local.Path, remote.Path) &&
+		(local.LocationChangedAt.IsZero() || remote.LocationChangedAt.IsZero() || local.LocationChangedAt.Equal(remote.LocationChangedAt)) {
+		return vault.Entry{}, ErrRemoteEntryLocationConflict
+	}
+	location := local
+	if remote.LocationChangedAt.After(local.LocationChangedAt) {
+		location = remote
+	}
+
+	// The saved cache is not a shared baseline after restart. When neither
+	// side is a better-proven successor, keep the local head and archive
+	// the other branch rather than replacing a possibly unpublished edit.
+	head, peer := local, remote
+	if entryAncestry(remote, local) > entryAncestry(local, remote) {
+		head, peer = remote, local
+	}
+	head = mergeConflictedEntry(head, peer)
+	head.Path, head.LocationChangedAt = location.Path, location.LocationChangedAt
+	return head, nil
+}
+
+type ancestry int
+
+const (
+	noAncestry ancestry = iota
+	truncatedAncestry
+	completeAncestry
+)
+
+// entryAncestry requires a matching previous head and matching overlapping
+// snapshots. A full preceding chain is stronger than a match against a
+// pruned history. An equal-strength match both ways has no known ordering.
+func entryAncestry(newer, older vault.Entry) ancestry {
+	result := noAncestry
+	for i, snapshot := range newer.History {
+		if !sameHistoricalContents(snapshot, older) {
+			continue
+		}
+		tail := newer.History[i+1:]
+		n := min(len(tail), len(older.History))
+		if slices.EqualFunc(tail[:n], older.History[:n], sameHistoricalContents) {
+			if len(tail) >= len(older.History) {
+				return completeAncestry
+			}
+			result = truncatedAncestry
+		}
+	}
+	return result
+}
+
+func sameHistoricalContents(a, b vault.Entry) bool {
+	// Location is reconciled separately from content and is not an edit clock.
+	a.LocationChangedAt = b.LocationChangedAt
+	return a.SameHistoricalSnapshot(b)
 }

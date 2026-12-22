@@ -9,6 +9,8 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
+	"slices"
 	"sync"
 	"testing"
 
@@ -81,6 +83,140 @@ func TestSavedRemoteEntryAutomaticSaveKeepsOtherInstanceEdit(t *testing.T) {
 	checkEntrySyncNotes(t, "Rusty's separate vault after sync", local, bellagioShift, "Midnight relief")
 }
 
+func TestSavedRemoteEntryETagAdvancePreservesBothBranches(t *testing.T) {
+	fixture := newEntrySyncFixture(t)
+	writer := fixture.openInstance(t, "Danny", appstate.SyncModeManual)
+	peer := fixture.openInstance(t, "Rusty", appstate.SyncModeManual)
+	editEntrySyncNotes(t, writer, bellagioRoute, "Use the service elevator")
+	editEntrySyncNotes(t, peer, bellagioRoute, "Use the loading dock")
+	editEntrySyncNotes(t, peer, bellagioShift, "Midnight relief")
+	writerPath := writer.vaultPath.Text()
+	before := readEntrySyncBytes(t, writerPath)
+	writer = fixture.reopenInstance(t, "Danny")
+	peerBytes := readEntrySyncBytes(t, peer.vaultPath.Text())
+	fixture.mu.Lock()
+	fixture.peerAtNextPut = peerBytes
+	fixture.mu.Unlock()
+
+	if err := runEntrySync(t, writer); !errors.Is(err, webdav.ErrConflict) {
+		t.Fatalf("Sync(Danny, peer advanced ETag) = %v, want WebDAV conflict", err)
+	}
+	if !bytes.Equal(before, readEntrySyncBytes(t, writerPath)) {
+		t.Error("Sync(Danny, rejected stale PUT) changed local KDBX, want original saved bytes")
+	}
+	checkEntrySyncNotes(t, bellagioObject+" after rejected stale PUT", fixture.readRemote(t), bellagioRoute, "Use the loading dock")
+
+	writer = fixture.reopenInstance(t, "Danny")
+	if err := runEntrySync(t, writer); err != nil {
+		t.Fatalf("Sync(Danny, retry against newer ETag) = %v, want success", err)
+	}
+	for _, model := range []vault.Model{fixture.readLocal(t, writerPath), fixture.readRemote(t)} {
+		checkEntrySyncNotes(t, "merged vault", model, bellagioRoute, "Use the service elevator")
+		checkEntrySyncNotes(t, "merged vault", model, bellagioShift, "Midnight relief")
+		entry, err := model.EntryByID(bellagioRoute)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var notes []string
+		for _, version := range entry.History {
+			if len(version.History) != 0 {
+				t.Error("merged route history is nested, want flat")
+			}
+			notes = append(notes, version.Notes)
+		}
+		if want := []string{"Use the loading dock", "Use the casino floor"}; !slices.Equal(notes, want) {
+			t.Errorf("merged route history notes = %q, want %q", notes, want)
+		}
+	}
+	peer = fixture.reopenInstance(t, "Rusty")
+	if err := runEntrySync(t, peer); err != nil {
+		t.Fatalf("Sync(Rusty, after Danny's retry) = %v, want success", err)
+	}
+	checkEntrySyncNotes(t, "Rusty's reopened cache", fixture.readLocal(t, peer.vaultPath.Text()), bellagioRoute, "Use the service elevator")
+	checkEntrySyncNotes(t, bellagioObject+" after Rusty's sync", fixture.readRemote(t), bellagioRoute, "Use the service elevator")
+}
+
+func TestSavedRemoteEntryCarriedProfileSurvivesSecondSync(t *testing.T) {
+	fixture := newEntrySyncFixture(t)
+	writer := fixture.openInstance(t, "Danny", appstate.SyncModeManual)
+	localModel, err := writer.state.Session.Current()
+	if err != nil {
+		t.Fatalf("Current(Danny) = %v, want success", err)
+	}
+	// The second profile is not the active binding and has no credential
+	// entry. Reapplying the selected binding cannot restore this profile.
+	profile := vault.RemoteProfile{
+		ID: "ocean-backup", Name: "Ocean rehearsal", Backend: vault.RemoteBackendWebDAV,
+		BaseURL: "https://example.invalid", Path: "ocean-rehearsal.kdbx",
+	}
+	localModel.UpsertRemoteProfile(profile)
+	writer.state.Session.(*session.Manager).Replace(localModel)
+	if err := writer.state.Save(); err != nil {
+		t.Fatalf("Save(Danny, carried profile) = %v, want success", err)
+	}
+	for attempt := 1; attempt <= 2; attempt++ {
+		writer = fixture.reopenInstance(t, "Danny")
+		if got, err := fixture.readLocal(t, writer.vaultPath.Text()).RemoteProfileByID(profile.ID); err != nil || got != profile {
+			t.Fatalf("RemoteProfileByID(%q) before sync %d = (%+v, %v), want carried profile", profile.ID, attempt, got, err)
+		}
+		if err := runEntrySync(t, writer); err != nil {
+			t.Fatalf("Sync(Danny, attempt %d) = %v, want success", attempt, err)
+		}
+		for _, model := range []vault.Model{fixture.readLocal(t, writer.vaultPath.Text()), fixture.readRemote(t)} {
+			got, err := model.RemoteProfileByID(profile.ID)
+			if err != nil || got != profile {
+				t.Errorf("RemoteProfileByID(%q) after sync %d = (%+v, %v), want carried profile", profile.ID, attempt, got, err)
+			}
+		}
+	}
+}
+
+func TestSavedRemoteEntryWithoutETagDoesNotWriteEitherCopy(t *testing.T) {
+	fixture := newEntrySyncFixture(t)
+	writer := fixture.openInstance(t, "Danny", appstate.SyncModeManual)
+	editEntrySyncNotes(t, writer, bellagioRoute, "Use the service elevator")
+	path := writer.vaultPath.Text()
+	before := readEntrySyncBytes(t, path)
+	fixture.mu.Lock()
+	fixture.omitETag = true
+	fixture.mu.Unlock()
+	if err := runEntrySync(t, writer); err == nil {
+		t.Error("Sync(Danny, missing ETag) error = nil, want refusal to overwrite")
+	}
+	if !bytes.Equal(before, readEntrySyncBytes(t, path)) {
+		t.Error("Sync(Danny, missing ETag) changed local KDBX, want original bytes")
+	}
+	checkEntrySyncNotes(t, bellagioObject+" without ETag", fixture.readRemote(t), bellagioRoute, "Use the casino floor")
+}
+
+func TestSavedRemoteEntryKeepsLocalVaultSymlink(t *testing.T) {
+	fixture := newEntrySyncFixture(t)
+	writer := fixture.openInstance(t, "Danny", appstate.SyncModeManual)
+	peer := fixture.openInstance(t, "Rusty", appstate.SyncModeManual)
+	editEntrySyncNotes(t, peer, bellagioRoute, "Use the loading dock")
+	if err := runEntrySync(t, peer); err != nil {
+		t.Fatalf("Sync(Rusty, route edit) = %v, want success", err)
+	}
+	link := writer.vaultPath.Text()
+	target := filepath.Join(filepath.Dir(link), "ocean-safe.kdbx")
+	if err := os.Rename(link, target); err != nil {
+		t.Fatalf("Rename(Danny's vault to symlink target) = %v, want success", err)
+	}
+	if err := os.Symlink(filepath.Base(target), link); err != nil {
+		if runtime.GOOS == "windows" {
+			t.Skipf("vault symlink unavailable: %v", err)
+		}
+		t.Fatalf("Symlink(Danny's vault) = %v, want success", err)
+	}
+	if err := runEntrySync(t, writer); err != nil {
+		t.Fatalf("Sync(Danny, symlinked vault) = %v, want success", err)
+	}
+	if got, err := os.Readlink(link); err != nil || got != filepath.Base(target) {
+		t.Errorf("Readlink(Danny's vault) = (%q, %v), want original target", got, err)
+	}
+	checkEntrySyncNotes(t, "Danny's symlink target", fixture.readLocal(t, target), bellagioRoute, "Use the loading dock")
+}
+
 type entrySyncFixture struct {
 	dir      string
 	key      vault.MasterKey
@@ -91,6 +227,8 @@ type entrySyncFixture struct {
 	remote        []byte
 	version       int
 	rejectNextPut bool
+	peerAtNextPut []byte
+	omitETag      bool
 }
 
 func newEntrySyncFixture(t *testing.T) *entrySyncFixture {
@@ -113,13 +251,21 @@ func newEntrySyncFixture(t *testing.T) *entrySyncFixture {
 		etag := fmt.Sprintf(`"bellagio-%d"`, f.version)
 		switch r.Method {
 		case http.MethodGet:
-			w.Header().Set("ETag", etag)
+			if !f.omitETag {
+				w.Header().Set("ETag", etag)
+			}
 			if _, err := w.Write(f.remote); err != nil {
 				t.Errorf("GET %s response write = %v, want success", r.URL.Path, err)
 			}
 		case http.MethodPut:
 			if got := r.Header.Get("If-Match"); got != etag {
 				t.Errorf("PUT %s If-Match = %q, want %q", r.URL.Path, got, etag)
+				w.WriteHeader(http.StatusPreconditionFailed)
+				return
+			}
+			if f.peerAtNextPut != nil {
+				f.remote, f.peerAtNextPut = f.peerAtNextPut, nil
+				f.version++
 				w.WriteHeader(http.StatusPreconditionFailed)
 				return
 			}
@@ -237,11 +383,16 @@ func (f *entrySyncFixture) readRemote(t *testing.T) vault.Model {
 
 func (f *entrySyncFixture) readLocal(t *testing.T, path string) vault.Model {
 	t.Helper()
+	return f.decode(t, path, readEntrySyncBytes(t, path))
+}
+
+func readEntrySyncBytes(t *testing.T, path string) []byte {
+	t.Helper()
 	content, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatalf("ReadFile(%s) = %v, want success", path, err)
 	}
-	return f.decode(t, path, content)
+	return content
 }
 
 func (f *entrySyncFixture) decode(t *testing.T, source string, content []byte) vault.Model {
