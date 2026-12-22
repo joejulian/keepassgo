@@ -487,12 +487,19 @@ func (u *ui) selectedHistoryVersionIndex() (int, error) {
 }
 
 func (u *ui) copySelectedFieldAction(target clipboard.Target) error {
+	service := clipboard.Service{Writer: u.clipboardWriter}
+	if u.editingEntry {
+		return service.CopyEntryField(vault.Entry{
+			Username: u.entryUsername.Text(),
+			Password: u.entryPassword.Text(),
+			URL:      u.entryURL.Text(),
+		}, target)
+	}
 	model, err := u.state.Session.Current()
 	if err != nil {
 		return err
 	}
 
-	service := clipboard.Service{Writer: u.clipboardWriter}
 	return service.Copy(model, u.state.SelectedEntryID, target)
 }
 

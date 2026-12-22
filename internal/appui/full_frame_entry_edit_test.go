@@ -11,6 +11,7 @@ import (
 	"gioui.org/layout"
 	"gioui.org/op"
 	"gioui.org/unit"
+	"git.julianfamily.org/keepassgo/internal/clipboard"
 	"git.julianfamily.org/keepassgo/internal/session"
 	"git.julianfamily.org/keepassgo/internal/vault"
 )
@@ -84,6 +85,11 @@ func TestEntryEditorPersistsFieldsAndKeepsAttachmentsAfterReopen(t *testing.T) {
 		t.Fatalf("generatePasswordAction() = %v", err)
 	}
 	password := u.entryPassword.Text()
+	writer := new(memoryClipboardWriter)
+	u.clipboardWriter = writer
+	if err := u.copySelectedFieldAction(clipboard.TargetPassword); err != nil || writer.content != password {
+		t.Errorf("copy generated draft password: err=%v, matches draft=%t", err, writer.content == password)
+	}
 	if !u.handleKeyPress("S", key.ModShortcut) || u.state.ErrorMessage != "" || u.editingEntry {
 		t.Fatalf("Save shortcut while editing: editing=%t, error=%q, want successful save", u.editingEntry, u.state.ErrorMessage)
 	}

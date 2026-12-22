@@ -33,6 +33,11 @@ func (s Service) Copy(model vault.Model, entryID string, target Target) error {
 		return err
 	}
 
+	return s.CopyEntryField(entry, target)
+}
+
+// CopyEntryField copies a standard field from an entry or an editor draft.
+func (s Service) CopyEntryField(entry vault.Entry, target Target) error {
 	content, err := contentForTarget(entry, target)
 	if err != nil {
 		return err
