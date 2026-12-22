@@ -1298,7 +1298,7 @@ func (u *ui) handleVaultAndEntryClicks(gtx layout.Context) {
 
 func (u *ui) handleEntryEditorClicks(gtx layout.Context) {
 	for u.editEntry.Clicked(gtx) {
-		u.editingEntry = true
+		u.beginEntryEdit()
 		u.clearPendingEntryTransition()
 		u.loadSelectedEntryIntoEditor()
 	}
@@ -1573,25 +1573,46 @@ func (u *ui) shouldShowDetailPane() bool {
 	return mode != detaillayout.ModeEmpty
 }
 
+const (
+	phoneDividerHeight unit.Dp = 24
+	phoneDividerGap    unit.Dp = 6
+)
+
 func (u *ui) compactPrimaryContent(gtx layout.Context) layout.Dimensions {
-	u.phoneSpan = gtx.Constraints.Max.Y
-	listHeight := int(float32(gtx.Constraints.Max.Y) * u.phoneSplit.Value)
-	if min := gtx.Dp(unit.Dp(180)); listHeight < min {
-		listHeight = min
+	height := gtx.Constraints.Max.Y
+	paneSpace := max(0, height-gtx.Dp(phoneDividerHeight)-2*gtx.Dp(phoneDividerGap))
+	detail := u.compactDetailFlexChild()
+	maxListHeight := max(0, paneSpace-gtx.Dp(220))
+	if !u.editingEntry {
+		// Outside editing, keep at least the search row and its card insets.
+		searchHeight := fieldFocusAppearance(gtx.Metric, u.accessibilityPrefs, false).MinHeight
+		minBrowserHeight := searchHeight + 2*gtx.Dp(compactCardInset)
+		if paneSpace <= minBrowserHeight {
+			u.phoneSpan = 0
+			return u.listPanel(gtx)
+		}
+		maxListHeight = max(maxListHeight, minBrowserHeight)
 	}
-	if max := gtx.Constraints.Max.Y - gtx.Dp(unit.Dp(220)); listHeight > max {
-		listHeight = max
+	// Clamp the rendered split, not the user's preference.
+	preferred := int(float32(paneSpace) * u.phoneSplit.Value)
+	listHeight := min(max(preferred, gtx.Dp(180)), maxListHeight)
+	if listHeight == 0 {
+		// Reclaim the divider for the editor when its minimum takes all the space.
+		u.phoneSpan = 0
+		return layout.Flex{Axis: layout.Vertical}.Layout(gtx, detail)
 	}
+	u.phoneSpan = paneSpace
+	gap := layout.Spacer{Height: phoneDividerGap}
 	return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 			gtx.Constraints.Min.Y = listHeight
 			gtx.Constraints.Max.Y = listHeight
 			return u.listPanel(gtx)
 		}),
-		layout.Rigid(layout.Spacer{Height: unit.Dp(6)}.Layout),
+		layout.Rigid(gap.Layout),
 		layout.Rigid(u.phoneSlider),
-		layout.Rigid(layout.Spacer{Height: unit.Dp(6)}.Layout),
-		u.compactDetailFlexChild(),
+		layout.Rigid(gap.Layout),
+		detail,
 	)
 }
 
