@@ -290,8 +290,8 @@ func PrepareSynchronization(current *Manager) (PreparedSynchronization, error) {
 	return PreparedSynchronization{manager: prepared}, nil
 }
 
-// PrepareRemoteBindingSynchronization pulls and then pushes a saved WebDAV
-// binding against an isolated session snapshot.
+// PrepareRemoteBindingSynchronization merges a single WebDAV revision and
+// commits it to the local cache only after the conditional PUT succeeds.
 func PrepareRemoteBindingSynchronization(
 	current *Manager,
 	client webdav.Client,
@@ -301,13 +301,58 @@ func PrepareRemoteBindingSynchronization(
 		return PreparedSynchronization{}, fmt.Errorf("session manager is required")
 	}
 	prepared := current.cloneForBackground()
-	if err := prepared.SynchronizeFromRemote(client, path); err != nil {
-		return PreparedSynchronization{}, err
-	}
-	if err := prepared.SynchronizeToRemote(client, path); err != nil {
+	if err := prepared.synchronizeRemoteBinding(client, path); err != nil {
 		return PreparedSynchronization{}, err
 	}
 	return PreparedSynchronization{manager: prepared}, nil
+}
+
+func (m *Manager) synchronizeRemoteBinding(client webdav.Client, path string) error {
+	if m.path == "" {
+		return ErrNoPath
+	}
+	// The local save path may be a symlink. Replace its target, not the link.
+	localPath, err := filepath.EvalSymlinks(m.path)
+	if err != nil {
+		return fmt.Errorf("resolve local vault before WebDAV sync: %w", err)
+	}
+	remote, config, version, err := loadRemoteSource(client, path, m.key)
+	if err != nil {
+		return err
+	}
+	if !isStrongWebDAVETag(version.ETag) {
+		return fmt.Errorf("saved WebDAV sync requires a strong ETag to avoid overwriting a newer remote vault")
+	}
+	merged, current, err := m.mergedForWebDAVPush(remote)
+	if err != nil {
+		return err
+	}
+	local := merged
+	copyTreeLayout(&local, current)
+	encodedLocal, err := encodeModelWithConfig(local, m.key, m.config)
+	if err != nil {
+		return err
+	}
+	if err := saveModelToRemote(client, path, merged, m.key, configOrCurrent(config, m.config), version); err != nil {
+		return err
+	}
+	if err := replaceFileAtomically(localPath, encodedLocal); err != nil {
+		return fmt.Errorf("remote sync succeeded but updating the local cache failed: %w", err)
+	}
+	m.model, m.encoded, m.locked = local, encodedLocal, false
+	return nil
+}
+
+func isStrongWebDAVETag(tag string) bool {
+	if len(tag) < 2 || tag[0] != '"' || tag[len(tag)-1] != '"' {
+		return false
+	}
+	for _, octet := range []byte(tag[1 : len(tag)-1]) {
+		if octet <= ' ' || octet == '"' || octet == 0x7f {
+			return false
+		}
+	}
+	return true
 }
 
 // ApplyPreparedSynchronization transfers a completed synchronization result
@@ -377,6 +422,10 @@ func (m *Manager) SynchronizeFromRemote(client webdav.Client, path string) error
 	if err != nil {
 		return err
 	}
+	merged, err := m.mergedForWebDAVPull(other)
+	if err != nil {
+		return err
+	}
 	if needsCompatibilityRepair(config) {
 		logVaultModel("vault compatibility repair started", "pull", "webdav", other)
 		migrated, err := encodeModelWithConfig(other, m.key, config)
@@ -388,17 +437,6 @@ func (m *Manager) SynchronizeFromRemote(client webdav.Client, path string) error
 		}
 		logVaultModel("vault compatibility repair saved", "pull", "webdav", other)
 	}
-	other = normalizeUnderRoot(other, m.vaultRoot)
-	current, err := m.currentModelForPersistence()
-	if err != nil {
-		return err
-	}
-	base, err := m.baseModel()
-	if err != nil {
-		return err
-	}
-	merged := mergeModels(base, current, other)
-	copyTreeLayout(&merged, current)
 	if err := m.persistMergedToCurrentSource(merged); err != nil {
 		return err
 	}
@@ -412,7 +450,7 @@ func (m *Manager) SynchronizeToRemote(client webdav.Client, path string) error {
 	if err != nil {
 		return err
 	}
-	merged, current, err := m.mergedToPeer(other)
+	merged, current, err := m.mergedForWebDAVPush(other)
 	if err != nil {
 		return err
 	}
@@ -973,6 +1011,40 @@ func (m *Manager) mergedToPeer(other vault.Model) (vault.Model, vault.Model, err
 	return merged, current, nil
 }
 
+func (m *Manager) mergedForWebDAVPush(other vault.Model) (vault.Model, vault.Model, error) {
+	other = normalizeUnderRoot(other, m.vaultRoot)
+	current, err := m.currentModelForPersistence()
+	if err != nil {
+		return vault.Model{}, vault.Model{}, err
+	}
+	merged, err := mergeWebDAVPush(current, other)
+	if err != nil {
+		return vault.Model{}, vault.Model{}, err
+	}
+	if other.RootGroupName == "" {
+		copyTreeLayout(&merged, current)
+	}
+	return merged, current, nil
+}
+
+func (m *Manager) mergedForWebDAVPull(other vault.Model) (vault.Model, error) {
+	other = normalizeUnderRoot(other, m.vaultRoot)
+	current, err := m.currentModelForPersistence()
+	if err != nil {
+		return vault.Model{}, err
+	}
+	base, err := m.baseModel()
+	if err != nil {
+		return vault.Model{}, err
+	}
+	merged, err := mergeWebDAVPull(base, current, other)
+	if err != nil {
+		return vault.Model{}, err
+	}
+	copyTreeLayout(&merged, current)
+	return merged, nil
+}
+
 func (m *Manager) mergedFromPeer(other vault.Model) (vault.Model, error) {
 	other = normalizeUnderRoot(other, m.vaultRoot)
 	current, err := m.currentModelForPersistence()
@@ -1044,9 +1116,9 @@ func (m *Manager) reloadCurrentRemote(merged vault.Model) error {
 
 func mergeModels(base, local, latest vault.Model) vault.Model {
 	merged := latest
-	merged.Entries = mergeEntrySet(base.Entries, local.Entries, latest.Entries)
-	merged.Templates = mergeEntrySet(base.Templates, local.Templates, latest.Templates)
-	merged.RecycleBin = mergeEntrySet(base.RecycleBin, local.RecycleBin, latest.RecycleBin)
+	merged.Entries = mergeEntrySet(base.Entries, local.Entries, latest.Entries, local.RecycleBin)
+	merged.Templates = mergeEntrySet(base.Templates, local.Templates, latest.Templates, nil)
+	merged.RecycleBin = mergeEntrySet(base.RecycleBin, local.RecycleBin, latest.RecycleBin, local.Entries)
 	merged.Groups = mergeGroups(base.Groups, local.Groups, latest.Groups)
 	resolveEntryLocations(&merged)
 	return merged
@@ -1076,9 +1148,11 @@ func resolveEntryLocations(model *vault.Model) {
 			continue
 		}
 		if entry.LocationChangedAt.After(recycled.LocationChangedAt) {
-			entries = append(entries, entry)
+			entries = append(entries, mergeConflictedEntry(entry, recycled))
 			liveLocations[entry.ID] = true
+			continue
 		}
+		recycledByID[entry.ID] = mergeConflictedEntry(recycled, entry)
 	}
 
 	recycleBin := make([]vault.Entry, 0, len(model.RecycleBin))
@@ -1086,16 +1160,17 @@ func resolveEntryLocations(model *vault.Model) {
 		if liveLocations[entry.ID] {
 			continue
 		}
-		recycleBin = append(recycleBin, entry)
+		recycleBin = append(recycleBin, recycledByID[entry.ID])
 	}
 	model.Entries = entries
 	model.RecycleBin = recycleBin
 }
 
-func mergeEntrySet(base, local, latest []vault.Entry) []vault.Entry {
+func mergeEntrySet(base, local, latest, movedToOtherLocation []vault.Entry) []vault.Entry {
 	baseByID := mapEntries(base)
 	localByID := mapEntries(local)
 	latestByID := mapEntries(latest)
+	movedByID := mapEntries(movedToOtherLocation)
 
 	for id, current := range localByID {
 		original, hadBase := baseByID[id]
@@ -1115,7 +1190,11 @@ func mergeEntrySet(base, local, latest []vault.Entry) []vault.Entry {
 			}
 			continue
 		}
-		delete(latestByID, id)
+		// A recycle or restore still needs location resolution. In
+		// particular, the other location may hold an edit worth archiving.
+		if _, moved := movedByID[id]; !moved {
+			delete(latestByID, id)
+		}
 	}
 
 	out := make([]vault.Entry, 0, len(latestByID))
@@ -1136,20 +1215,22 @@ func mergeEntrySet(base, local, latest []vault.Entry) []vault.Entry {
 }
 
 func mergeConflictedEntry(current, latest vault.Entry) vault.Entry {
-	displaced := cloneEntry(latest)
-	if sameEntryVersion(current, displaced) {
-		return current
+	mergedHistory := vault.FlatEntryHistory(current.History)
+	latestHistory := vault.FlatEntryHistory(latest.History)
+	if !sameHistoricalContents(current, latest) && !slices.ContainsFunc(mergedHistory, latest.SameHistoricalSnapshot) {
+		displaced := latest
+		displaced.History = nil
+		// Keep the displaced branch together so a peer with that head can
+		// recognize the resolved entry as its successor on the next sync.
+		mergedHistory, latestHistory = append([]vault.Entry{displaced}, latestHistory...), mergedHistory
 	}
-
-	mergedHistory := make([]vault.Entry, 0, len(current.History)+1)
-	mergedHistory = append(mergedHistory, displaced)
-	for _, item := range current.History {
-		if sameEntryVersion(item, displaced) {
+	for _, version := range latestHistory {
+		if slices.ContainsFunc(mergedHistory, version.SameHistoricalSnapshot) {
 			continue
 		}
-		mergedHistory = append(mergedHistory, cloneEntry(item))
+		mergedHistory = append(mergedHistory, version)
 	}
-	current.History = mergedHistory
+	current.History = cloneHistory(mergedHistory)
 	return current
 }
 
@@ -1428,33 +1509,33 @@ func migrationDeferredWarning(err error) string {
 
 func replaceFileAtomically(path string, content []byte) (returnErr error) {
 	dir := filepath.Dir(path)
-	temporary, err := os.CreateTemp(dir, ".keepassgo-tree-migration-*")
+	temporary, err := os.CreateTemp(dir, ".keepassgo-vault-*")
 	if err != nil {
-		return fmt.Errorf("create migration file: %w", err)
+		return fmt.Errorf("create temporary vault file: %w", err)
 	}
 	temporaryPath := temporary.Name()
 	defer func() {
 		if err := os.Remove(temporaryPath); err != nil && !errors.Is(err, os.ErrNotExist) && returnErr == nil {
-			returnErr = fmt.Errorf("remove migration file: %w", err)
+			returnErr = fmt.Errorf("remove temporary vault file: %w", err)
 		}
 	}()
 	if err := temporary.Chmod(0o600); err != nil {
 		_ = temporary.Close()
-		return fmt.Errorf("secure migration file: %w", err)
+		return fmt.Errorf("secure temporary vault file: %w", err)
 	}
 	if _, err := temporary.Write(content); err != nil {
 		_ = temporary.Close()
-		return fmt.Errorf("write migration file: %w", err)
+		return fmt.Errorf("write temporary vault file: %w", err)
 	}
 	if err := temporary.Sync(); err != nil {
 		_ = temporary.Close()
-		return fmt.Errorf("sync migration file: %w", err)
+		return fmt.Errorf("sync temporary vault file: %w", err)
 	}
 	if err := temporary.Close(); err != nil {
-		return fmt.Errorf("close migration file: %w", err)
+		return fmt.Errorf("close temporary vault file: %w", err)
 	}
 	if err := os.Rename(temporaryPath, path); err != nil {
-		return fmt.Errorf("replace vault with migrated tree: %w", err)
+		return fmt.Errorf("replace vault file: %w", err)
 	}
 	return nil
 }

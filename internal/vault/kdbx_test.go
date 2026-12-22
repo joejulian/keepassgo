@@ -526,6 +526,44 @@ func TestSaveKDBXRoundTripsEntryHistory(t *testing.T) {
 	}
 }
 
+func TestKDBXReopenRecoversNestedLegacyHistoryAsFlatVersions(t *testing.T) {
+	t.Parallel()
+	const password = "Ocean rehearsal"
+	db := gokeepasslib.NewDatabase(gokeepasslib.WithDatabaseKDBXVersion4())
+	db.Credentials = gokeepasslib.NewPasswordCredentials(password)
+	root := gokeepasslib.NewGroup()
+	root.Name = "Bellagio"
+	entry := marshalEntry(db, Entry{ID: "bellagio-route", Notes: "Service elevator"})
+	displaced := marshalEntry(db, Entry{ID: "loading-dock-route", Notes: "Loading dock"})
+	older := marshalEntry(db, Entry{ID: "roof-route", Notes: "Roof"})
+	displaced.Histories = []gokeepasslib.History{{Entries: []gokeepasslib.Entry{older}}}
+	entry.Histories = []gokeepasslib.History{{Entries: []gokeepasslib.Entry{displaced}}}
+	root.Entries = []gokeepasslib.Entry{entry}
+	db.Content.Root.Groups = []gokeepasslib.Group{root}
+
+	loaded, err := LoadKDBX(bytes.NewReader(encodeKDBXForTest(t, db)), password)
+	if err != nil {
+		t.Fatalf("LoadKDBX(nested Bellagio history) = %v, want success", err)
+	}
+	var encoded bytes.Buffer
+	if err := SaveKDBX(&encoded, loaded, password); err != nil {
+		t.Fatalf("SaveKDBX(Bellagio recovered history) = %v, want success", err)
+	}
+	saved := decodeKDBXForTest(t, encoded.Bytes(), password)
+	var notes []string
+	for _, history := range saved.Content.Root.Groups[0].Entries[0].Histories {
+		for _, version := range history.Entries {
+			notes = append(notes, version.GetContent("Notes"))
+			if len(version.Histories) != 0 {
+				t.Error("saved Bellagio history still contains a nested version")
+			}
+		}
+	}
+	if want := []string{"Loading dock", "Roof"}; !slices.Equal(notes, want) {
+		t.Errorf("saved Bellagio KDBX history = %q, want %q", notes, want)
+	}
+}
+
 func TestSaveKDBXRoundTripsRecycleBinEntries(t *testing.T) {
 	t.Parallel()
 

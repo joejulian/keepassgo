@@ -188,7 +188,7 @@ func appendGroupEntries(model *Model, db *gokeepasslib.Database, group gokeepass
 			Tags:              splitTags(entry.Tags),
 			Fields:            extractCustomFields(entry),
 			Attachments:       extractAttachments(db, entry),
-			History:           extractHistory(db, entry, modelPath),
+			History:           FlatEntryHistory(extractHistory(db, entry, modelPath)),
 			Path:              clonePath(modelPath),
 			LocationChangedAt: wrappedTime(entry.Times.LocationChanged),
 		}
@@ -311,6 +311,7 @@ func extractHistory(db *gokeepasslib.Database, entry gokeepasslib.Entry, path []
 				Tags:              splitTags(historical.Tags),
 				Fields:            extractCustomFields(historical),
 				Attachments:       extractAttachments(db, historical),
+				History:           extractHistory(db, historical, path),
 				Path:              clonePath(path),
 				LocationChangedAt: wrappedTime(historical.Times.LocationChanged),
 			})
@@ -1002,7 +1003,7 @@ func marshalEntry(db *gokeepasslib.Database, entry Entry) gokeepasslib.Entry {
 		item.Binaries = append(item.Binaries, binary.CreateReference(name))
 	}
 
-	for _, historical := range entry.History {
+	for _, historical := range FlatEntryHistory(entry.History) {
 		item.Histories = append(item.Histories, gokeepasslib.History{
 			Entries: []gokeepasslib.Entry{marshalEntry(db, historical)},
 		})
