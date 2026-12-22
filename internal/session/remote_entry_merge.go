@@ -64,9 +64,8 @@ func remoteWithReconciledData(remote, resolved vault.Model) vault.Model {
 	remote.RecycleBin = copyResolvedEntries(remote.RecycleBin, resolved.RecycleBin)
 	remote.RemoteProfiles = slices.Clone(remote.RemoteProfiles)
 	for _, profile := range resolved.RemoteProfiles {
-		if _, err := remote.RemoteProfileByID(profile.ID); errors.Is(err, vault.ErrRemoteProfileNotFound) {
-			remote.RemoteProfiles = append(remote.RemoteProfiles, profile)
-		}
+		// A saved local profile may have been edited since the last sync.
+		remote.UpsertRemoteProfile(profile)
 	}
 	return remote
 }
@@ -123,6 +122,11 @@ func entryAncestry(newer, older vault.Entry) ancestry {
 		}
 		tail := newer.History[i+1:]
 		n := min(len(tail), len(older.History))
+		if n == 0 && sharesBranchHistory(newer, older) {
+			// A matching value at the end of a shared history can precede
+			// both heads, as with a restore and an edit from the same base.
+			continue
+		}
 		if slices.EqualFunc(tail[:n], older.History[:n], sameHistoricalContents) {
 			if len(tail) >= len(older.History) {
 				return completeAncestry
@@ -131,6 +135,15 @@ func entryAncestry(newer, older vault.Entry) ancestry {
 		}
 	}
 	return result
+}
+
+func sharesBranchHistory(newer, older vault.Entry) bool {
+	return slices.ContainsFunc(older.History, func(snapshot vault.Entry) bool {
+		return sameHistoricalContents(snapshot, newer) ||
+			slices.ContainsFunc(newer.History, func(candidate vault.Entry) bool {
+				return sameHistoricalContents(snapshot, candidate)
+			})
+	})
 }
 
 func sameHistoricalContents(a, b vault.Entry) bool {
