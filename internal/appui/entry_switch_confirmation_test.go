@@ -345,7 +345,7 @@ func TestPendingEntryTransitionLabelIncludesPathContext(t *testing.T) {
 	u.pendingEntryTransition = entryTransition{kind: entryTransitionSelect, entryID: "rusty"}
 
 	got := u.pendingEntryTransitionLabel()
-	want := `Discard unsaved changes and switch to "Rusty Ryan" in "Bellagio / Crew"?`
+	want := `You have unsaved changes. Switch to "Rusty Ryan" in "Bellagio / Crew"?`
 	if got != want {
 		t.Errorf("pendingEntryTransitionLabel() = %q, want %q", got, want)
 	}

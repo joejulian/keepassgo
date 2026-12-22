@@ -22,6 +22,7 @@ const (
 	focusSearch              focusID = "search"
 	focusKeepEditingEntry    focusID = "entry-confirmation:keep-editing"
 	focusDiscardEntryChanges focusID = "entry-confirmation:discard"
+	focusSaveEntryChanges    focusID = "entry-confirmation:save"
 
 	detailFieldID              = editormodel.FieldID
 	detailFieldTitle           = editormodel.FieldTitle
@@ -101,6 +102,16 @@ func (u *ui) performShortcut(name string) error {
 		u.setKeyboardFocus(focusSearch)
 		return nil
 	case shortcutSave:
+		if u.editingEntry {
+			if u.pendingEntryTransition.pending() {
+				u.saveEntryAndContinue()
+				return nil
+			}
+			if u.state.Section == appstate.SectionTemplates {
+				return u.saveTemplateAction()
+			}
+			return u.saveEntryAction()
+		}
 		return u.saveAction()
 	case shortcutLock:
 		return u.lockAction()
@@ -125,7 +136,9 @@ func (u *ui) handleKeyPress(name key.Name, modifiers key.Modifiers) bool {
 			u.cancelPendingEntryTransition()
 			return true
 		case key.NameReturn:
-			if u.keyboardFocus == focusDiscardEntryChanges {
+			if u.keyboardFocus == focusSaveEntryChanges {
+				u.saveEntryAndContinue()
+			} else if u.keyboardFocus == focusDiscardEntryChanges {
 				u.confirmPendingEntryTransition()
 			} else {
 				u.cancelPendingEntryTransition()
@@ -195,7 +208,7 @@ func (u *ui) moveKeyboardFocus(delta int) {
 
 func (u *ui) focusOrder() []focusID {
 	if u.pendingEntryTransition.pending() {
-		return []focusID{focusKeepEditingEntry, focusDiscardEntryChanges}
+		return []focusID{focusKeepEditingEntry, focusDiscardEntryChanges, focusSaveEntryChanges}
 	}
 	if u.isVaultLocked() {
 		return []focusID{detailFocusID(detailFieldPassword)}
@@ -390,7 +403,11 @@ func (u *ui) handleShortcutKey(name key.Name, modifiers key.Modifiers) bool {
 	case "F":
 		_ = u.performShortcut(shortcutSearch)
 	case "S":
-		_ = u.performShortcut(shortcutSave)
+		if u.editingEntry {
+			u.saveEntryAndContinue()
+		} else {
+			u.runAction("save vault", u.saveAction)
+		}
 	case "L":
 		_ = u.performShortcut(shortcutLock)
 	case "N":

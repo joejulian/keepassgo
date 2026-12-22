@@ -248,7 +248,6 @@ type ui struct {
 	entryNotes                           widget.Editor
 	entryTags                            widget.Editor
 	entryPath                            widget.Editor
-	entryFields                          widget.Editor
 	detailTitle                          widget.Editor
 	detailPath                           widget.Editor
 	detailUsername                       widget.Editor
@@ -507,6 +506,7 @@ type ui struct {
 	pendingEntryTransition               entryTransition
 	confirmSwitchEntry                   widget.Clickable
 	cancelSwitchEntry                    widget.Clickable
+	saveSwitchEntry                      widget.Clickable
 	syncDefaultSourceMode                syncSourceMode
 	syncDefaultDirection                 syncDirection
 	autoSaveRemote                       bool
@@ -645,7 +645,6 @@ func newUIWithState(mode string, sess appstate.CurrentSession, paths statePaths)
 		entryNotes:               widget.Editor{SingleLine: false, Submit: false},
 		entryTags:                widget.Editor{SingleLine: true, Submit: false},
 		entryPath:                widget.Editor{SingleLine: true, Submit: false},
-		entryFields:              widget.Editor{SingleLine: false, Submit: false},
 		detailTitle:              widget.Editor{SingleLine: true, Submit: false, ReadOnly: true},
 		detailPath:               widget.Editor{SingleLine: true, Submit: false, ReadOnly: true},
 		detailUsername:           widget.Editor{SingleLine: true, Submit: false, ReadOnly: true},
@@ -2303,6 +2302,7 @@ func (u *ui) detailEditorContent(gtx layout.Context, hasSelected bool) layout.Di
 	}
 	return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 		layout.Rigid(u.pendingSwitchEntryBanner),
+		layout.Rigid(u.entryEditorSaveBar),
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 			if !u.pendingEntryTransition.pending() {
 				return layout.Dimensions{}

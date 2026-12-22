@@ -539,7 +539,7 @@ func (u *ui) detailPlaceholderMessage() string {
 	}
 	if strings.TrimSpace(u.entryTitle.Text()) != "" || strings.TrimSpace(u.entryUsername.Text()) != "" ||
 		strings.TrimSpace(u.entryPassword.Text()) != "" || strings.TrimSpace(u.entryURL.Text()) != "" ||
-		strings.TrimSpace(u.entryNotes.Text()) != "" || strings.TrimSpace(u.entryFields.Text()) != "" {
+		strings.TrimSpace(u.entryNotes.Text()) != "" {
 		return "Complete the form to create a new item or update the current selection."
 	}
 	switch u.state.Section {
@@ -717,6 +717,7 @@ func (u *ui) layout(gtx layout.Context) layout.Dimensions {
 	u.syncHostedAPI()
 	u.filter()
 	u.handleEntryInputUpdates(gtx)
+	u.handleCustomFieldClicks(gtx)
 	u.processShortcuts(gtx)
 	u.clearPendingFocusIfRequested(gtx)
 	u.handleLifecycleClicks(gtx)
@@ -1305,6 +1306,24 @@ func (u *ui) handleEntryEditorClicks(gtx layout.Context) {
 	for u.cancelSwitchEntry.Clicked(gtx) {
 		u.cancelPendingEntryTransition()
 	}
+	for u.saveSwitchEntry.Clicked(gtx) {
+		u.saveEntryAndContinue()
+	}
+}
+
+func (u *ui) handleCustomFieldClicks(gtx layout.Context) {
+	if !u.editingEntry {
+		return
+	}
+	u.ensureCustomFieldRowControls()
+	for i := len(u.removeCustomFields) - 1; i >= 0; i-- {
+		if u.removeCustomFields[i].Clicked(gtx) {
+			u.removeCustomFieldRow(i)
+		}
+	}
+	for u.addCustomField.Clicked(gtx) {
+		u.appendCustomFieldRow("", "")
+	}
 }
 
 func (u *ui) handleEntryMutationClicks(gtx layout.Context) {
@@ -1453,7 +1472,6 @@ func (u *ui) handleEntryInputUpdates(gtx layout.Context) {
 		&u.entryNotes,
 		&u.entryTags,
 		&u.entryPath,
-		&u.entryFields,
 		&u.detailTitle,
 		&u.detailPath,
 		&u.detailUsername,

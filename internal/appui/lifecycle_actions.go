@@ -187,6 +187,9 @@ func (u *ui) applyPendingLifecycleOpenIntent() {
 }
 
 func (u *ui) saveAction() error {
+	if u.hasUnsavedEntryChanges() {
+		return errors.New("save the entry draft before saving the vault")
+	}
 	if err := u.state.Save(); err != nil {
 		return err
 	}
@@ -198,6 +201,9 @@ func (u *ui) saveAction() error {
 }
 
 func (u *ui) saveAsAction() error {
+	if u.hasUnsavedEntryChanges() {
+		return errors.New("save the entry draft before saving a copy of the vault")
+	}
 	path := u.saveAsTargetPath()
 	if err := u.state.SaveAs(path); err != nil {
 		return err
@@ -454,6 +460,10 @@ func (u *ui) synchronizeAction() error {
 }
 
 func (u *ui) startSynchronizeAction() {
+	if u.hasUnsavedEntryChanges() {
+		u.requestEntryTransition(entryTransition{kind: entryTransitionSync})
+		return
+	}
 	manager, ok := u.state.Session.(*session.Manager)
 	if !ok {
 		u.runAction("synchronize vault", u.synchronizeAction)
@@ -573,6 +583,9 @@ func sanitizeSyncDirection(direction syncDirection) syncDirection {
 }
 
 func (u *ui) advancedSyncAction() error {
+	if u.hasUnsavedEntryChanges() {
+		return errors.New("save or cancel the entry edit before using advanced synchronization")
+	}
 	switch u.syncDirection {
 	case syncDirectionPush:
 		return u.advancedSyncToAction()

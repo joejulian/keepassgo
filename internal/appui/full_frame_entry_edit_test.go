@@ -2,6 +2,8 @@ package appui
 
 import (
 	"image"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"gioui.org/io/input"
@@ -9,8 +11,160 @@ import (
 	"gioui.org/layout"
 	"gioui.org/op"
 	"gioui.org/unit"
+	"git.julianfamily.org/keepassgo/internal/session"
 	"git.julianfamily.org/keepassgo/internal/vault"
 )
+
+func TestFullFrameSaveDraftAndSwitchAcrossLayouts(t *testing.T) {
+	for _, tc := range entrySwitchLayoutCases() {
+		t.Run(tc.name, func(t *testing.T) {
+			u := newTwoEntryEditorUI(tc.mode)
+			u.invalidate = func() {}
+			beginDannyEdit(t, u)
+			var router input.Router
+			gtx := entrySwitchContext(u, tc.size)
+			gtx.Source = router.Source()
+			frame := func() {
+				gtx.Reset()
+				u.layout(gtx)
+				router.Frame(gtx.Ops)
+			}
+			frame()
+			u.entryClicks[indexOfVisibleID(u, "rusty")].Click()
+			frame()
+			if !u.pendingEntryTransition.pending() {
+				t.Fatal("click Rusty Ryan with Danny's draft: expected save or discard decision")
+			}
+			u.saveSwitchEntry.Click()
+			frame()
+			if u.state.SelectedEntryID != "rusty" || u.editingEntry {
+				t.Fatalf("Save and Continue: selected=%q editing=%t, want Rusty in view mode", u.state.SelectedEntryID, u.editingEntry)
+			}
+			if i := indexOfVisibleID(u, "danny"); i < 0 || u.visible[i].Title != "Danny Ocean's Revised Bellagio Plan" {
+				t.Error("Save and Continue: Danny's updated title is missing")
+			}
+			u.editEntry.Click()
+			frame()
+			if !u.editingEntry || u.entryTitle.Text() != "Rusty Ryan" {
+				t.Error("Edit after switching: expected Rusty's editor")
+			}
+		})
+	}
+}
+
+func TestEntryEditorPersistsFieldsAndKeepsAttachmentsAfterReopen(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "bellagio.kdbx")
+	key := vault.MasterKey{Password: "bellagio-rehearsal"}
+	writeKDBXMainTestFile(t, path, vault.Model{Entries: []vault.Entry{{
+		ID: "danny", Title: "Danny Ocean", Path: []string{"Bellagio"},
+		Fields:      map[string]string{"Route": "Old plan"},
+		Attachments: map[string][]byte{"Blueprint.txt": []byte("Ocean's blueprint")},
+	}}}, key)
+	manager := new(session.Manager)
+	if err := manager.Open(path, key); err != nil {
+		t.Fatalf("Open(Bellagio) = %v", err)
+	}
+	u := newUIWithState("desktop", manager, statePaths{})
+	model, err := manager.Current()
+	if err != nil || len(model.Entries) != 1 {
+		t.Fatalf("Current(Bellagio) = %d entries, %v, want one entry", len(model.Entries), err)
+	}
+	id := model.Entries[0].ID
+	u.state.SelectedEntryID = id
+	u.loadSelectedEntryIntoEditor()
+	u.editingEntry = true
+	u.entryTitle.SetText("Danny Ocean's Plan")
+	u.entryUsername.SetText("danny")
+	u.entryURL.SetText("https://bellagio.example.invalid")
+	u.entryNotes.SetText(" Bellagio\nBlueprint\n")
+	u.entryTags.SetText("crew, vault")
+	u.removeCustomFields[0].Click()
+	u.handleCustomFieldClicks(entrySwitchContext(u, image.Pt(1200, 800)))
+	if err := u.generatePasswordAction(); err != nil {
+		t.Fatalf("generatePasswordAction() = %v", err)
+	}
+	password := u.entryPassword.Text()
+	if err := u.performShortcut(shortcutSave); err != nil {
+		t.Fatalf("Save shortcut while editing = %v", err)
+	}
+	reopened := new(session.Manager)
+	if err := reopened.Open(path, key); err != nil {
+		t.Fatalf("reopen saved Bellagio vault = %v", err)
+	}
+	model, err = reopened.Current()
+	if err != nil {
+		t.Fatalf("Current(reopened Bellagio) = %v", err)
+	}
+	got, err := model.EntryByID(id)
+	if err != nil {
+		t.Fatalf("EntryByID(reopened Danny) = %v", err)
+	}
+	if got.Title != "Danny Ocean's Plan" || got.Username != "danny" ||
+		got.URL != "https://bellagio.example.invalid" || got.Password != password ||
+		got.Notes != " Bellagio\nBlueprint\n" || len(got.Tags) != 2 {
+		t.Error("reopen after saving Danny's draft: updated fields did not round trip")
+	}
+	if len(got.Fields) != 0 || string(got.Attachments["Blueprint.txt"]) != "Ocean's blueprint" {
+		t.Error("reopen after saving Danny's draft: deleted custom field returned or attachment was lost")
+	}
+	if len(got.History) == 0 || got.History[0].Title != "Danny Ocean" {
+		t.Error("reopen after saving Danny's draft: prior version was not retained")
+	}
+}
+
+func TestSynchronizePromptsBeforeUsingVaultWithAnOpenDraft(t *testing.T) {
+	u := newTwoEntryEditorUI("desktop")
+	beginDannyEdit(t, u)
+	u.startSynchronizeAction()
+	if u.pendingEntryTransition.kind != entryTransitionSync {
+		t.Fatal("Synchronize with pending edits: expected a draft decision before sync")
+	}
+	u.cancelPendingEntryTransition()
+	if !u.hasUnsavedEntryChanges() || u.state.SelectedEntryID != "danny" {
+		t.Error("Keep Editing before sync: expected Danny's draft to remain")
+	}
+}
+
+func TestSaveAndContinueLeavesDraftOpenWhenVaultWriteFails(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "bellagio.kdbx")
+	key := vault.MasterKey{Password: "bellagio-rehearsal"}
+	writeKDBXMainTestFile(t, path, vault.Model{Entries: []vault.Entry{
+		{ID: "danny", Title: "Danny Ocean"},
+		{ID: "rusty", Title: "Rusty Ryan"},
+	}}, key)
+	manager := new(session.Manager)
+	if err := manager.Open(path, key); err != nil {
+		t.Fatalf("Open(Bellagio) = %v", err)
+	}
+	u := newUIWithState("desktop", manager, statePaths{})
+	dannyID, rustyID := u.visible[0].ID, u.visible[1].ID
+	u.state.SelectedEntryID = dannyID
+	u.loadSelectedEntryIntoEditor()
+	u.editingEntry = true
+	u.entryTitle.SetText("Revised Bellagio Plan")
+	u.requestEntryTransition(entryTransition{kind: entryTransitionSelect, entryID: rustyID})
+	if err := os.Rename(path, filepath.Join(dir, "original.kdbx")); err != nil {
+		t.Fatalf("move test vault aside: %v", err)
+	}
+	if err := os.Mkdir(path, 0o700); err != nil {
+		t.Fatalf("block writes at the test vault path: %v", err)
+	}
+	u.saveEntryAndContinue()
+	if u.state.ErrorMessage == "" || !u.editingEntry ||
+		!u.pendingEntryTransition.pending() || u.state.SelectedEntryID != dannyID ||
+		u.entryTitle.Text() != "Revised Bellagio Plan" {
+		t.Error("failed Save and Continue: expected error, original selection, and editable draft")
+	}
+	model, err := manager.Current()
+	if err != nil {
+		t.Fatalf("Current after failed save = %v", err)
+	}
+	entry, err := model.EntryByID(dannyID)
+	if err != nil || entry.Title != "Danny Ocean" {
+		t.Errorf("entry after failed save = %q, %v, want original title", entry.Title, err)
+	}
+}
 
 func TestFullFrameCommitsQueuedIMEEditBeforeAddEntryGuard(t *testing.T) {
 	var router input.Router

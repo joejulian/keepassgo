@@ -56,7 +56,6 @@ func (u *ui) loadSelectedEntryIntoEditor() {
 		u.entryNotes.SetText("")
 		u.entryTags.SetText("")
 		u.entryPath.SetText(strings.Join(u.displayPath(), " / "))
-		u.entryFields.SetText("")
 		u.setCustomFieldRows(nil)
 		u.attachmentName.SetText("")
 		u.attachmentPath.SetText("")
@@ -73,7 +72,6 @@ func (u *ui) loadSelectedEntryIntoEditor() {
 	u.entryNotes.SetText(item.Notes)
 	u.entryTags.SetText(strings.Join(item.Tags, ", "))
 	u.entryPath.SetText(strings.Join(u.displayEntryPath(item.Path), " / "))
-	u.entryFields.SetText(marshalFields(item.Fields))
 	u.setCustomFieldRows(item.Fields)
 	u.attachmentName.SetText("")
 	u.attachmentPath.SetText("")
@@ -142,7 +140,7 @@ func (u *ui) setCustomFieldRows(fields map[string]string) {
 func (u *ui) appendCustomFieldRow(key, value string) {
 	keyEditor := widget.Editor{SingleLine: true, Submit: false}
 	keyEditor.SetText(key)
-	valueEditor := widget.Editor{SingleLine: true, Submit: false}
+	valueEditor := widget.Editor{Submit: false}
 	valueEditor.SetText(value)
 	u.customFieldKeys = append(u.customFieldKeys, keyEditor)
 	u.customFieldValues = append(u.customFieldValues, valueEditor)
@@ -171,7 +169,7 @@ func (u *ui) ensureCustomFieldRowControls() {
 		values := make([]widget.Editor, len(u.customFieldKeys))
 		copy(values, u.customFieldValues)
 		for i := len(u.customFieldValues); i < len(values); i++ {
-			values[i] = widget.Editor{SingleLine: true, Submit: false}
+			values[i] = widget.Editor{Submit: false}
 		}
 		u.customFieldValues = values
 	}
@@ -197,17 +195,17 @@ func (u *ui) currentCustomFields() (map[string]string, error) {
 	fields := map[string]string{}
 	for i := range u.customFieldKeys {
 		key := strings.TrimSpace(u.customFieldKeys[i].Text())
-		value := strings.TrimSpace(u.customFieldValues[i].Text())
+		value := u.customFieldValues[i].Text()
 		if key == "" && value == "" {
 			continue
 		}
 		if key == "" {
 			return nil, fmt.Errorf("custom field name is required")
 		}
+		if _, exists := fields[key]; exists {
+			return nil, fmt.Errorf("custom field names must be unique")
+		}
 		fields[key] = value
-	}
-	if len(fields) == 0 && strings.TrimSpace(u.entryFields.Text()) != "" {
-		return parseFields(u.entryFields.Text())
 	}
 	if len(fields) == 0 {
 		return nil, nil
@@ -254,7 +252,16 @@ func (u *ui) saveEntryAction() error {
 	u.clearPendingEntryTransition()
 	u.clearGeneratedPasswordDraft()
 	u.filter()
+	u.showEntrySaveStatus()
 	return nil
+}
+
+func (u *ui) showEntrySaveStatus() {
+	if u.state.Dirty {
+		u.showStatusMessage("Entry updated in this session. Save or synchronize the vault to persist it.")
+		return
+	}
+	u.showStatusMessage("Entry saved to the vault.")
 }
 
 func (u *ui) duplicateSelectedEntryAction() error {
@@ -307,8 +314,10 @@ func (u *ui) saveTemplateAction() error {
 		return err
 	}
 	u.editingEntry = false
+	u.clearPendingEntryTransition()
 	u.clearGeneratedPasswordDraft()
 	u.filter()
+	u.showEntrySaveStatus()
 	return nil
 }
 
@@ -374,6 +383,9 @@ func (u *ui) instantiateSelectedTemplateAction() error {
 }
 
 func (u *ui) addAttachmentAction() error {
+	if u.hasUnsavedEntryChanges() {
+		return fmt.Errorf("save or cancel the entry draft before adding an attachment")
+	}
 	name, content, err := u.attachmentInput()
 	if err != nil {
 		return err
@@ -388,6 +400,9 @@ func (u *ui) addAttachmentAction() error {
 }
 
 func (u *ui) replaceAttachmentAction() error {
+	if u.hasUnsavedEntryChanges() {
+		return fmt.Errorf("save or cancel the entry draft before replacing an attachment")
+	}
 	name, content, err := u.attachmentInput()
 	if err != nil {
 		return err
@@ -424,6 +439,9 @@ func (u *ui) exportAttachmentAction() error {
 }
 
 func (u *ui) removeAttachmentAction() error {
+	if u.hasUnsavedEntryChanges() {
+		return fmt.Errorf("save or cancel the entry draft before removing an attachment")
+	}
 	name := strings.TrimSpace(u.attachmentName.Text())
 	if name == "" {
 		return fmt.Errorf("attachment name is required")
@@ -438,6 +456,9 @@ func (u *ui) removeAttachmentAction() error {
 }
 
 func (u *ui) restoreSelectedHistoryAction() error {
+	if u.hasUnsavedEntryChanges() {
+		return fmt.Errorf("save or cancel the entry draft before restoring a version")
+	}
 	index, err := u.selectedHistoryVersionIndex()
 	if err != nil {
 		return err
@@ -530,10 +551,10 @@ func (u *ui) editorEntry() (vault.Entry, error) {
 	return vault.Entry{
 		ID:       strings.TrimSpace(u.entryID.Text()),
 		Title:    strings.TrimSpace(u.entryTitle.Text()),
-		Username: strings.TrimSpace(u.entryUsername.Text()),
+		Username: u.entryUsername.Text(),
 		Password: u.entryPassword.Text(),
 		URL:      strings.TrimSpace(u.entryURL.Text()),
-		Notes:    strings.TrimSpace(u.entryNotes.Text()),
+		Notes:    u.entryNotes.Text(),
 		Tags:     parseTags(u.entryTags.Text()),
 		Path:     path,
 		Fields:   fields,
@@ -562,38 +583,6 @@ func parseTags(text string) []string {
 		out = append(out, part)
 	}
 	return out
-}
-
-func parseFields(text string) (map[string]string, error) {
-	if strings.TrimSpace(text) == "" {
-		return nil, nil
-	}
-
-	fields := map[string]string{}
-	for _, line := range strings.Split(text, "\n") {
-		line = strings.TrimSpace(line)
-		if line == "" {
-			continue
-		}
-		key, value, ok := strings.Cut(line, "=")
-		if !ok {
-			return nil, fmt.Errorf("invalid field line %q", line)
-		}
-		fields[strings.TrimSpace(key)] = strings.TrimSpace(value)
-	}
-	return fields, nil
-}
-
-func marshalFields(fields map[string]string) string {
-	if len(fields) == 0 {
-		return ""
-	}
-
-	lines := make([]string, 0, len(fields))
-	for key, value := range fields {
-		lines = append(lines, key+"="+value)
-	}
-	return strings.Join(lines, "\n")
 }
 
 func (u *ui) clearGeneratedPasswordDraft() {

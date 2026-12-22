@@ -1640,7 +1640,7 @@ func (u *ui) canRetryLifecycleOpen() bool {
 		return false
 	}
 	switch strings.TrimSpace(u.lastLifecycleAction) {
-	case "open vault", "open remote vault":
+	case "open vault", "open remote vault", "save entry", "save template":
 		return true
 	default:
 		return false

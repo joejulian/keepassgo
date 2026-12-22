@@ -901,10 +901,20 @@ func (s *State) UpsertEntry(entry vault.Entry) error {
 		}
 	}
 
+	original := model.Clone()
+	if previous, err := original.EntryByID(entry.ID); err == nil {
+		entry.Attachments = previous.Attachments
+	}
+	wasDirty := s.Dirty
 	model.UpsertEntry(vaultview.VaultRoot(model).ToPhysicalEntry(entryForModel(model, entry)))
 	session.Replace(model)
+	if err := s.markDirtyAndAutoSave(); err != nil {
+		session.Replace(original)
+		s.Dirty = wasDirty
+		return fmt.Errorf("save entry: %w", err)
+	}
 	s.SelectedEntryID = entry.ID
-	return s.markDirtyAndAutoSave()
+	return nil
 }
 
 // AssociateAndroidApp adds an Android Autofill target to an existing entry.
@@ -1021,10 +1031,24 @@ func (s *State) UpsertTemplate(entry vault.Entry) error {
 		}
 	}
 
+	original := model.Clone()
+	for _, previous := range original.Templates {
+		if previous.ID == entry.ID {
+			entry.Attachments = previous.Attachments
+			entry.History = previous.History
+			break
+		}
+	}
+	wasDirty := s.Dirty
 	model.UpsertTemplate(vaultview.VaultTemplates(model).ToPhysicalEntry(templateEntryForModel(entry)))
 	session.Replace(model)
+	if err := s.markDirtyAndAutoSave(); err != nil {
+		session.Replace(original)
+		s.Dirty = wasDirty
+		return fmt.Errorf("save template: %w", err)
+	}
 	s.SelectedEntryID = entry.ID
-	return s.markDirtyAndAutoSave()
+	return nil
 }
 
 func (s *State) InstantiateTemplate(templateID string, overrides vault.Entry) (vault.Entry, error) {

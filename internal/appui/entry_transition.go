@@ -17,6 +17,7 @@ const (
 	entryTransitionNew
 	entryTransitionPath
 	entryTransitionSection
+	entryTransitionSync
 )
 
 type entryTransition struct {
@@ -77,6 +78,7 @@ func (u *ui) applyEntryTransition(transition entryTransition) bool {
 			return false
 		}
 		u.state.SelectedEntryID = transition.entryID
+		u.editingEntry = false
 		u.loadSelectedEntryIntoEditor()
 		return true
 	case entryTransitionDeselect:
@@ -98,8 +100,31 @@ func (u *ui) applyEntryTransition(transition entryTransition) bool {
 	case entryTransitionSection:
 		u.applySectionTransition(transition.section)
 		return true
+	case entryTransitionSync:
+		u.editingEntry = false
+		u.loadSelectedEntryIntoEditor()
+		u.startSynchronizeAction()
+		return true
 	default:
 		return false
+	}
+}
+
+// saveEntryAndContinue keeps the editor and pending action open if saving fails.
+func (u *ui) saveEntryAndContinue() {
+	transition := u.pendingEntryTransition
+	save := u.saveEntryAction
+	if u.state.Section == appstate.SectionTemplates {
+		save = u.saveTemplateAction
+	}
+	saved := false
+	u.runAction("save entry", func() error {
+		err := save()
+		saved = err == nil
+		return err
+	})
+	if saved && transition.pending() {
+		u.applyEntryTransition(transition)
 	}
 }
 
@@ -135,17 +160,19 @@ func (u *ui) clearPendingEntryTransition() {
 func (u *ui) pendingEntryTransitionLabel() string {
 	switch u.pendingEntryTransition.kind {
 	case entryTransitionNew:
-		return "Discard unsaved changes and add a new entry?"
+		return "You have unsaved changes. Add a new entry?"
 	case entryTransitionDeselect:
-		return "Discard unsaved changes and close this entry?"
+		return "You have unsaved changes. Close this entry?"
 	case entryTransitionPath:
 		path := strings.Join(u.displayEntryPath(u.pendingEntryTransition.path), " / ")
 		if path == "" {
 			path = "Vault root (/)"
 		}
-		return fmt.Sprintf("Discard unsaved changes and navigate to %q?", path)
+		return fmt.Sprintf("You have unsaved changes. Navigate to %q?", path)
 	case entryTransitionSection:
-		return fmt.Sprintf("Discard unsaved changes and open %s?", entryTransitionSectionLabel(u.pendingEntryTransition.section))
+		return fmt.Sprintf("You have unsaved changes. Open %s?", entryTransitionSectionLabel(u.pendingEntryTransition.section))
+	case entryTransitionSync:
+		return "Save or discard entry changes before synchronizing."
 	case entryTransitionSelect:
 		target, ok := u.visibleEntryByID(u.pendingEntryTransition.entryID)
 		if !ok {
@@ -159,7 +186,7 @@ func (u *ui) pendingEntryTransitionLabel() string {
 		if path == "" {
 			path = "Vault root (/)"
 		}
-		return fmt.Sprintf("Discard unsaved changes and switch to %q in %q?", title, path)
+		return fmt.Sprintf("You have unsaved changes. Switch to %q in %q?", title, path)
 	default:
 		return ""
 	}
