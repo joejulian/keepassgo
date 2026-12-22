@@ -309,12 +309,20 @@ func PrepareRemoteBindingSynchronization(
 	if err := prepared.SynchronizeToRemote(client, path); err != nil {
 		return PreparedSynchronization{}, err
 	}
+	if err := prepared.Save(); err != nil {
+		return PreparedSynchronization{}, fmt.Errorf("save final synchronized vault: %w", err)
+	}
 	return PreparedSynchronization{manager: prepared}, nil
 }
 
 // ApplyPreparedSynchronization transfers a completed synchronization result
 // to the live session. Callers must invoke it on the UI thread.
 func (m *Manager) ApplyPreparedSynchronization(prepared PreparedSynchronization) {
+	if m.locked {
+		m.encoded = prepared.manager.encoded
+		m.remoteVersion = prepared.manager.remoteVersion
+		return
+	}
 	*m = prepared.manager
 	m.syncDraftID = ""
 	m.syncTemplate = false

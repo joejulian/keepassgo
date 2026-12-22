@@ -146,6 +146,9 @@ func (u *ui) visibleEntryByID(id string) (entry, bool) {
 func (u *ui) confirmPendingEntryTransition() {
 	transition := u.pendingEntryTransition
 	u.clearPendingEntryTransition()
+	if transition.kind == entryTransitionSection {
+		u.editingEntry = false
+	}
 	if !u.applyEntryTransition(transition) {
 		u.setKeyboardFocus(detailFocusID(u.focusedDetailFieldOrDefault()))
 	}

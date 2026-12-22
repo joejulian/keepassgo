@@ -956,7 +956,6 @@ func (u *ui) showAboutSection() {
 
 func (u *ui) applySectionTransition(section appstate.Section) {
 	u.resetPasswordPeek()
-	u.editingEntry = false
 	if section == appstate.SectionEntries {
 		u.state.ShowSection(section)
 		u.mainMenuOpen = false
@@ -965,6 +964,7 @@ func (u *ui) applySectionTransition(section appstate.Section) {
 		return
 	}
 	u.rememberEntriesSectionState()
+	u.editingEntry = false
 	u.state.ShowSection(section)
 	u.mainMenuOpen = false
 	if section == appstate.SectionAPITokens {

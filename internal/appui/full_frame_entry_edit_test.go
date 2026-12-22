@@ -230,7 +230,7 @@ func TestSynchronizeDraftMergesASeparateClientsLocalWrite(t *testing.T) {
 	}
 }
 
-func TestVaultLockIgnoresPendingSynchronizationResult(t *testing.T) {
+func TestVaultLockRetainsCompletedSynchronizationWithoutUnlocking(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "bellagio.kdbx")
 	key := vault.MasterKey{Password: "bellagio-rehearsal"}
 	writeKDBXMainTestFile(t, path, vault.Model{Entries: []vault.Entry{{ID: "danny", Title: "Danny Ocean"}}}, key)
@@ -240,7 +240,13 @@ func TestVaultLockIgnoresPendingSynchronizationResult(t *testing.T) {
 	}
 	u := newUIWithState("phone", manager, statePaths{})
 	u.mobileSession.bridge = &mobileSessionBridgeStub{}
+	id := u.visible[0].ID
+	u.state.SelectedEntryID = id
+	u.loadSelectedEntryIntoEditor()
+	u.editingEntry = true
+	u.entryTitle.SetText("Revised Bellagio Plan")
 	u.startSynchronizeAction()
+	u.saveEntryAndContinue()
 	result := waitForBackgroundResult(t, u)
 	if result.err != nil {
 		t.Fatalf("prepare synchronization = %v", result.err)
@@ -250,7 +256,18 @@ func TestVaultLockIgnoresPendingSynchronizationResult(t *testing.T) {
 	}
 	u.applyBackgroundResult(result)
 	if !manager.IsLocked() {
-		t.Error("apply sync result after quick lock: vault unexpectedly unlocked")
+		t.Fatal("apply sync result after quick lock: vault unexpectedly unlocked")
+	}
+	if err := manager.QuickUnlock(); err != nil {
+		t.Fatalf("QuickUnlock(Bellagio) = %v", err)
+	}
+	model, err := manager.Current()
+	if err != nil {
+		t.Fatalf("Current after QuickUnlock = %v", err)
+	}
+	got, err := model.EntryByID(id)
+	if err != nil || got.Title != "Revised Bellagio Plan" {
+		t.Errorf("entry after QuickUnlock = %q, %v, want synchronized draft", got.Title, err)
 	}
 }
 

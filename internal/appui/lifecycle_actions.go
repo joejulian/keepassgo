@@ -543,11 +543,14 @@ func (u *ui) startSynchronize(draft *vault.Entry) {
 			return nil, err
 		}
 		return func() error {
-			if u.state.Session != liveManager || liveManager.IsLocked() {
+			if u.state.Session != liveManager {
 				return errors.New("vault changed before synchronization finished")
 			}
 			liveManager.ApplyPreparedSynchronization(prepared)
 			u.state.Dirty = false
+			if liveManager.IsLocked() {
+				return nil
+			}
 			if draft != nil {
 				u.state.SelectedEntryID = selectedID
 			}
