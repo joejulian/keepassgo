@@ -136,6 +136,7 @@ func (u *ui) configureEntrySelection(editor *widget.Editor) {
 		editor.ContextSelection = true
 		editor.SelectAllOnTripleClick = true
 		editor.Sensitive = true
+		editor.OrderedIME = !editor.ReadOnly
 	}
 }
 
