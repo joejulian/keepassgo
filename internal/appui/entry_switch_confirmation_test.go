@@ -366,7 +366,7 @@ func TestGroupButtonKeepsDraftUntilConfirmed(t *testing.T) {
 				t.Fatalf("group buttons = %d, want one Bellagio button", len(u.groupClicks))
 			}
 			u.groupClicks[0].Click()
-			gtx.Ops.Reset()
+			gtx.Reset()
 			u.groupBar(gtx)
 			if u.pendingEntryTransition.kind != entryTransitionPath || u.state.SelectedEntryID != "danny" {
 				t.Fatal("click Bellagio group: expected pending navigation and Danny still selected")
