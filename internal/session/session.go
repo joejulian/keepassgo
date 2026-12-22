@@ -1148,7 +1148,7 @@ func resolveEntryLocations(model *vault.Model) {
 			continue
 		}
 		if entry.LocationChangedAt.After(recycled.LocationChangedAt) {
-			entries = append(entries, entry)
+			entries = append(entries, mergeConflictedEntry(entry, recycled))
 			liveLocations[entry.ID] = true
 			continue
 		}

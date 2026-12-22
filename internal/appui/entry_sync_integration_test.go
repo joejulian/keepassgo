@@ -189,6 +189,39 @@ func TestSavedRemoteEntryWithoutETagDoesNotWriteEitherCopy(t *testing.T) {
 	checkEntrySyncNotes(t, bellagioObject+" without ETag", fixture.readRemote(t), bellagioRoute, "Use the casino floor")
 }
 
+func TestSavedRemoteEntryDivergentProfileDoesNotWriteEitherCopy(t *testing.T) {
+	fixture := newEntrySyncFixture(t)
+	writer := fixture.openInstance(t, "Danny", appstate.SyncModeManual)
+	path := writer.vaultPath.Text()
+	model, err := writer.state.Session.Current()
+	if err != nil {
+		t.Fatalf("Current(Danny) = %v, want success", err)
+	}
+	profile, err := model.RemoteProfileByID("bellagio-webdav")
+	if err != nil {
+		t.Fatalf("RemoteProfileByID(bellagio-webdav) = %v, want success", err)
+	}
+	profile.Name = "Bellagio rehearsal"
+	model.UpsertRemoteProfile(profile)
+	writer.state.Session.(*session.Manager).Replace(model)
+	if err := writer.state.Save(); err != nil {
+		t.Fatalf("Save(Danny, local profile edit) = %v, want success", err)
+	}
+	before := readEntrySyncBytes(t, path)
+	writer = fixture.reopenInstance(t, "Danny")
+	if err := runEntrySync(t, writer); !errors.Is(err, session.ErrRemoteProfileConflict) || writer.state.ErrorMessage == "" {
+		t.Errorf("Sync(Danny, profile divergence) returned %v, want a visible conflict", err)
+	}
+	if !bytes.Equal(before, readEntrySyncBytes(t, path)) {
+		t.Error("Sync(Danny, profile divergence) changed local KDBX, want original bytes")
+	}
+	fixture.mu.Lock()
+	defer fixture.mu.Unlock()
+	if fixture.version != 1 || !bytes.Equal(fixture.baseline, fixture.remote) {
+		t.Error("Sync(Danny, profile divergence) changed the WebDAV object, want original revision and bytes")
+	}
+}
+
 func TestSavedRemoteEntryKeepsLocalVaultSymlink(t *testing.T) {
 	fixture := newEntrySyncFixture(t)
 	writer := fixture.openInstance(t, "Danny", appstate.SyncModeManual)
