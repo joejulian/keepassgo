@@ -884,6 +884,16 @@ func (s *State) RepairEmptyEntryIDs() error {
 }
 
 func (s *State) UpsertEntry(entry vault.Entry) error {
+	return s.upsertEntry(entry, true)
+}
+
+// StageEntry applies an edit in memory so synchronization can merge it before
+// writing the vault.
+func (s *State) StageEntry(entry vault.Entry) error {
+	return s.upsertEntry(entry, false)
+}
+
+func (s *State) upsertEntry(entry vault.Entry, autoSave bool) error {
 	session, ok := s.Session.(MutableSession)
 	if !ok {
 		return fmt.Errorf("session is not mutable")
@@ -901,10 +911,25 @@ func (s *State) UpsertEntry(entry vault.Entry) error {
 		}
 	}
 
+	original := model.Clone()
+	if previous, err := original.EntryByID(entry.ID); err == nil {
+		entry.Attachments = previous.Attachments
+	}
+	wasDirty := s.Dirty
 	model.UpsertEntry(vaultview.VaultRoot(model).ToPhysicalEntry(entryForModel(model, entry)))
 	session.Replace(model)
+	if !autoSave {
+		s.SelectedEntryID = entry.ID
+		s.Dirty = true
+		return nil
+	}
+	if err := s.markDirtyAndAutoSave(); err != nil {
+		session.Replace(original)
+		s.Dirty = wasDirty
+		return fmt.Errorf("save entry: %w", err)
+	}
 	s.SelectedEntryID = entry.ID
-	return s.markDirtyAndAutoSave()
+	return nil
 }
 
 // AssociateAndroidApp adds an Android Autofill target to an existing entry.
@@ -1004,6 +1029,15 @@ func isASCIILetter(character byte) bool {
 }
 
 func (s *State) UpsertTemplate(entry vault.Entry) error {
+	return s.upsertTemplate(entry, true)
+}
+
+// StageTemplate applies a template edit in memory before synchronization.
+func (s *State) StageTemplate(entry vault.Entry) error {
+	return s.upsertTemplate(entry, false)
+}
+
+func (s *State) upsertTemplate(entry vault.Entry, autoSave bool) error {
 	session, ok := s.Session.(MutableSession)
 	if !ok {
 		return fmt.Errorf("session is not mutable")
@@ -1021,10 +1055,29 @@ func (s *State) UpsertTemplate(entry vault.Entry) error {
 		}
 	}
 
+	original := model.Clone()
+	for _, previous := range original.Templates {
+		if previous.ID == entry.ID {
+			entry.Attachments = previous.Attachments
+			entry.History = previous.History
+			break
+		}
+	}
+	wasDirty := s.Dirty
 	model.UpsertTemplate(vaultview.VaultTemplates(model).ToPhysicalEntry(templateEntryForModel(entry)))
 	session.Replace(model)
+	if !autoSave {
+		s.SelectedEntryID = entry.ID
+		s.Dirty = true
+		return nil
+	}
+	if err := s.markDirtyAndAutoSave(); err != nil {
+		session.Replace(original)
+		s.Dirty = wasDirty
+		return fmt.Errorf("save template: %w", err)
+	}
 	s.SelectedEntryID = entry.ID
-	return s.markDirtyAndAutoSave()
+	return nil
 }
 
 func (s *State) InstantiateTemplate(templateID string, overrides vault.Entry) (vault.Entry, error) {
@@ -1398,6 +1451,25 @@ func (s *State) ConfigureRemoteBinding(input RemoteBindingInput) (RemoteBinding,
 		return RemoteBinding{}, err
 	}
 	return binding, nil
+}
+
+// RestoreRemoteProfile keeps a local binding usable when the peer lacks its
+// profile. An existing profile or credential entry keeps its merged contents.
+func (s *State) RestoreRemoteProfile(profile vault.RemoteProfile) error {
+	session, ok := s.Session.(MutableSession)
+	if !ok {
+		return fmt.Errorf("session is not mutable")
+	}
+	model, err := session.Current()
+	if err != nil {
+		return err
+	}
+	if _, err := model.RemoteProfileByID(profile.ID); err == nil {
+		return nil
+	}
+	model.UpsertRemoteProfile(profile)
+	session.Replace(model)
+	return s.markDirtyAndAutoSave()
 }
 
 func (s *State) RemoveRemoteBinding(binding RemoteBinding) error {

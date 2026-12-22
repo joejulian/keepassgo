@@ -187,6 +187,9 @@ func (u *ui) applyPendingLifecycleOpenIntent() {
 }
 
 func (u *ui) saveAction() error {
+	if u.hasUnsavedEntryChanges() {
+		return errors.New("save the entry draft before saving the vault")
+	}
 	if err := u.state.Save(); err != nil {
 		return err
 	}
@@ -198,6 +201,9 @@ func (u *ui) saveAction() error {
 }
 
 func (u *ui) saveAsAction() error {
+	if u.hasUnsavedEntryChanges() {
+		return errors.New("save the entry draft before saving a copy of the vault")
+	}
 	path := u.saveAsTargetPath()
 	if err := u.state.SaveAs(path); err != nil {
 		return err
@@ -454,11 +460,33 @@ func (u *ui) synchronizeAction() error {
 }
 
 func (u *ui) startSynchronizeAction() {
-	manager, ok := u.state.Session.(*session.Manager)
+	if u.hasUnsavedEntryChanges() {
+		u.requestEntryTransition(entryTransition{kind: entryTransitionSync})
+		return
+	}
+	u.startSynchronize(nil)
+}
+
+func (u *ui) startSynchronizeWithDraft() {
+	entry, err := u.editorEntry()
+	if err != nil {
+		u.state.ErrorMessage = u.describeActionError("save entry", err)
+		return
+	}
+	u.startSynchronize(&entry)
+}
+
+func (u *ui) startSynchronize(draft *vault.Entry) {
+	liveManager, ok := u.state.Session.(*session.Manager)
 	if !ok {
+		if draft != nil {
+			u.state.ErrorMessage = "This vault session cannot synchronize entry drafts."
+			return
+		}
 		u.runAction("synchronize vault", u.synchronizeAction)
 		return
 	}
+	manager := liveManager.SnapshotForSynchronization()
 
 	var (
 		binding    appstate.RemoteBinding
@@ -474,6 +502,15 @@ func (u *ui) startSynchronizeAction() {
 		}
 	}
 
+	selectedID := u.state.SelectedEntryID
+	if draft != nil {
+		var err error
+		selectedID, err = u.stageSynchronizationDraft(manager, *draft)
+		if err != nil {
+			u.state.ErrorMessage = u.describeActionError("save entry", err)
+			return
+		}
+	}
 	u.runBackgroundAction("synchronize vault", func() (func() error, error) {
 		var (
 			prepared session.PreparedSynchronization
@@ -492,8 +529,21 @@ func (u *ui) startSynchronizeAction() {
 			return nil, err
 		}
 		return func() error {
-			manager.ApplyPreparedSynchronization(prepared)
+			if u.state.Session != liveManager {
+				return errors.New("vault changed before synchronization finished")
+			}
+			liveManager.ApplyPreparedSynchronization(prepared)
 			u.state.Dirty = false
+			if liveManager.IsLocked() {
+				return nil
+			}
+			if draft != nil {
+				u.state.SelectedEntryID = selectedID
+			}
+			u.editingEntry = false
+			u.clearPendingEntryTransition()
+			u.filter()
+			u.loadSelectedEntryIntoEditor()
 			if hasBinding {
 				if err := u.reapplyResolvedRemoteBinding(binding, resolved); err != nil {
 					return err
@@ -501,10 +551,28 @@ func (u *ui) startSynchronizeAction() {
 				u.noteRecentRemote(resolved.Profile.BaseURL, resolved.Profile.Path)
 			}
 			u.syncMenuOpen = false
-			u.filter()
 			return nil
 		}, nil
 	})
+}
+
+func (u *ui) stageSynchronizationDraft(manager *session.Manager, draft vault.Entry) (string, error) {
+	staged := appstate.State{Session: manager}
+	template := u.state.Section == appstate.SectionTemplates
+	stage := staged.StageEntry
+	if template {
+		stage = staged.StageTemplate
+	}
+	if err := stage(draft); err != nil {
+		return "", err
+	}
+	id := staged.SelectedEntryID
+	if draft.ID == "" {
+		u.entryID.SetText(id)
+		u.entryEditorSnapshot.ID = id
+	}
+	manager.ProtectSynchronizationDraft(id, template)
+	return id, nil
 }
 
 func (u *ui) openAdvancedSyncDialog() {
@@ -573,12 +641,22 @@ func sanitizeSyncDirection(direction syncDirection) syncDirection {
 }
 
 func (u *ui) advancedSyncAction() error {
+	if u.hasUnsavedEntryChanges() {
+		return errors.New("save or cancel the entry edit before using advanced synchronization")
+	}
+	var err error
 	switch u.syncDirection {
 	case syncDirectionPush:
-		return u.advancedSyncToAction()
+		err = u.advancedSyncToAction()
 	default:
-		return u.advancedSyncFromAction()
+		err = u.advancedSyncFromAction()
 	}
+	if err == nil && u.editingEntry {
+		u.editingEntry = false
+		u.clearPendingEntryTransition()
+		u.loadSelectedEntryIntoEditor()
+	}
+	return err
 }
 
 func (u *ui) advancedSyncFromAction() error {

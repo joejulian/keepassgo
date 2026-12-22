@@ -22,6 +22,7 @@ const (
 	focusSearch              focusID = "search"
 	focusKeepEditingEntry    focusID = "entry-confirmation:keep-editing"
 	focusDiscardEntryChanges focusID = "entry-confirmation:discard"
+	focusSaveEntryChanges    focusID = "entry-confirmation:save"
 
 	detailFieldID              = editormodel.FieldID
 	detailFieldTitle           = editormodel.FieldTitle
@@ -101,6 +102,16 @@ func (u *ui) performShortcut(name string) error {
 		u.setKeyboardFocus(focusSearch)
 		return nil
 	case shortcutSave:
+		if u.editingEntry {
+			if u.pendingEntryTransition.pending() {
+				u.saveEntryAndContinue()
+				return nil
+			}
+			if u.state.Section == appstate.SectionTemplates {
+				return u.saveTemplateAction()
+			}
+			return u.saveEntryAction()
+		}
 		return u.saveAction()
 	case shortcutLock:
 		return u.lockAction()
@@ -119,19 +130,8 @@ func (u *ui) performShortcut(name string) error {
 }
 
 func (u *ui) handleKeyPress(name key.Name, modifiers key.Modifiers) bool {
-	if u.pendingEntryTransition.pending() {
-		switch name {
-		case key.NameBack, key.NameEscape:
-			u.cancelPendingEntryTransition()
-			return true
-		case key.NameReturn:
-			if u.keyboardFocus == focusDiscardEntryChanges {
-				u.confirmPendingEntryTransition()
-			} else {
-				u.cancelPendingEntryTransition()
-			}
-			return true
-		}
+	if u.pendingEntryTransition.pending() && u.handleEntryTransitionKey(name) {
+		return true
 	}
 	if u.handleShortcutKey(name, modifiers) {
 		return true
@@ -168,6 +168,26 @@ func (u *ui) handleKeyPress(name key.Name, modifiers key.Modifiers) bool {
 	}
 }
 
+func (u *ui) handleEntryTransitionKey(name key.Name) bool {
+	switch name {
+	case key.NameBack, key.NameEscape:
+		u.cancelPendingEntryTransition()
+		return true
+	case key.NameReturn:
+		switch u.keyboardFocus {
+		case focusSaveEntryChanges:
+			u.saveEntryAndContinue()
+		case focusDiscardEntryChanges:
+			u.confirmPendingEntryTransition()
+		default:
+			u.cancelPendingEntryTransition()
+		}
+		return true
+	default:
+		return false
+	}
+}
+
 func (u *ui) moveKeyboardFocus(delta int) {
 	order := u.focusOrder()
 	if len(order) == 0 {
@@ -195,7 +215,7 @@ func (u *ui) moveKeyboardFocus(delta int) {
 
 func (u *ui) focusOrder() []focusID {
 	if u.pendingEntryTransition.pending() {
-		return []focusID{focusKeepEditingEntry, focusDiscardEntryChanges}
+		return []focusID{focusKeepEditingEntry, focusDiscardEntryChanges, focusSaveEntryChanges}
 	}
 	if u.isVaultLocked() {
 		return []focusID{detailFocusID(detailFieldPassword)}
@@ -390,7 +410,15 @@ func (u *ui) handleShortcutKey(name key.Name, modifiers key.Modifiers) bool {
 	case "F":
 		_ = u.performShortcut(shortcutSearch)
 	case "S":
-		_ = u.performShortcut(shortcutSave)
+		if u.editingEntry {
+			u.saveEntryAndContinue()
+			if !u.editingEntry && u.loadingMessage == "" &&
+				u.selectedVaultRemoteSyncMode == appstate.SyncModeAutomaticOnOpenSave {
+				u.runAction("save vault", u.saveAction)
+			}
+		} else {
+			u.runAction("save vault", u.saveAction)
+		}
 	case "L":
 		_ = u.performShortcut(shortcutLock)
 	case "N":

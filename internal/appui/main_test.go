@@ -3105,7 +3105,7 @@ func TestUISynchronizeActionPullsAndPushesSavedRemoteBinding(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "bellagio-local.kdbx")
 	localModel := vault.Model{
 		Entries: []vault.Entry{
-			{ID: "remote-creds-1", Title: "Bellagio WebDAV Sign-In", Username: "linuscaldwell", Password: "bellagio-pass-1", Path: []string{"Root", "Crew"}},
+			{ID: "remote-creds-1", Title: "Bellagio WebDAV Sign-In", Username: "linuscaldwell", Password: "bellagio-pass-1", Notes: "Bellagio rendezvous", Path: []string{"Root", "Crew"}},
 			{ID: "local-blueprint", Title: "Bellagio Blueprint", Path: []string{"Root", "Plans"}},
 		},
 		RemoteProfiles: []vault.RemoteProfile{{
@@ -3226,6 +3226,13 @@ func TestUISynchronizeActionPullsAndPushesSavedRemoteBinding(t *testing.T) {
 	liveModel, err = u.state.Session.Current()
 	if err != nil {
 		t.Fatalf("Current() after Bellagio sync error = %v", err)
+	}
+	signIn, err := liveModel.EntryByID("remote-creds-1")
+	if err != nil || signIn.Notes != "Bellagio rendezvous" {
+		t.Errorf("Bellagio sync sign-in notes = %q, %v, want original notes", signIn.Notes, err)
+	}
+	if _, err := liveModel.RemoteProfileByID("bellagio-webdav"); err != nil {
+		t.Errorf("Bellagio sync resolved profile = %v, want retained binding profile", err)
 	}
 	for _, id := range []string{"local-blueprint", "remote-route"} {
 		if _, err := liveModel.EntryByID(id); err != nil {

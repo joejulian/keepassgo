@@ -691,9 +691,6 @@ func (u *ui) customFieldEditorPanel(gtx layout.Context) layout.Dimensions {
 					for i := range u.customFieldKeys {
 						index := i
 						children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-							for u.removeCustomFields[index].Clicked(gtx) {
-								u.removeCustomFieldRow(index)
-							}
 							return compactCard(gtx, func(gtx layout.Context) layout.Dimensions {
 								return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 									layout.Rigid(func(gtx layout.Context) layout.Dimensions {
@@ -710,7 +707,7 @@ func (u *ui) customFieldEditorPanel(gtx layout.Context) layout.Dimensions {
 										return labeledEditor(u.theme, "Value", &u.customFieldValues[index], false)(gtx)
 									}),
 									layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-										if len(u.customFieldKeys) == 1 && (strings.TrimSpace(u.customFieldKeys[index].Text()) != "" || strings.TrimSpace(u.customFieldValues[index].Text()) != "") {
+										if len(u.customFieldKeys) == 1 && u.customFieldKeys[index].Text() == "" && u.customFieldValues[index].Text() == "" {
 											return layout.Dimensions{}
 										}
 										return layout.Inset{Top: unit.Dp(6)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
@@ -729,9 +726,6 @@ func (u *ui) customFieldEditorPanel(gtx layout.Context) layout.Dimensions {
 			}),
 			layout.Rigid(layout.Spacer{Height: unit.Dp(8)}.Layout),
 			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-				for u.addCustomField.Clicked(gtx) {
-					u.appendCustomFieldRow("", "")
-				}
 				return tonedButton(gtx, u.theme, &u.addCustomField, "Add Another Field")
 			}),
 		)
@@ -1059,22 +1053,23 @@ func (u *ui) entryEditorPanel(gtx layout.Context) layout.Dimensions {
 				)
 			})
 		}),
-		layout.Rigid(layout.Spacer{Height: unit.Dp(8)}.Layout),
+	)
+}
+
+func (u *ui) entryEditorSaveBar(gtx layout.Context) layout.Dimensions {
+	if u.pendingEntryTransition.pending() {
+		return layout.Dimensions{}
+	}
+	return layout.Flex{}.Layout(gtx,
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-			return sectionCard(gtx, u.theme, "SAVE", "Entry changes only persist after you save.", func(gtx layout.Context) layout.Dimensions {
-				return layout.Flex{Spacing: layout.SpaceStart}.Layout(gtx,
-					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-						return tonedButton(gtx, u.theme, &u.cancelEdit, "Cancel")
-					}),
-					layout.Rigid(layout.Spacer{Width: unit.Dp(6)}.Layout),
-					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-						if u.state.Section == appstate.SectionTemplates {
-							return tonedButton(gtx, u.theme, &u.saveTemplate, "Save Template")
-						}
-						return tonedButton(gtx, u.theme, &u.saveEntry, "Save Entry")
-					}),
-				)
-			})
+			if u.state.Section == appstate.SectionTemplates {
+				return tonedButton(gtx, u.theme, &u.saveTemplate, "Save Template")
+			}
+			return tonedButton(gtx, u.theme, &u.saveEntry, "Save Entry")
+		}),
+		layout.Rigid(layout.Spacer{Width: unit.Dp(6)}.Layout),
+		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+			return tonedButton(gtx, u.theme, &u.cancelEdit, "Cancel")
 		}),
 	)
 }
@@ -1092,6 +1087,10 @@ func (u *ui) pendingSwitchEntryBanner(gtx layout.Context) layout.Dimensions {
 				lbl := material.Label(u.theme, unit.Sp(12), label)
 				lbl.Color = mutedColor
 				return lbl.Layout(gtx)
+			}),
+			layout.Rigid(layout.Spacer{Height: unit.Dp(6)}.Layout),
+			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+				return u.entryTransitionConfirmationButton(gtx, &u.saveSwitchEntry, "Save and Continue", focusSaveEntryChanges, false)
 			}),
 			layout.Rigid(layout.Spacer{Height: unit.Dp(6)}.Layout),
 			layout.Rigid(func(gtx layout.Context) layout.Dimensions {

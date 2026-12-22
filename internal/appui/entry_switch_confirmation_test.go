@@ -345,9 +345,37 @@ func TestPendingEntryTransitionLabelIncludesPathContext(t *testing.T) {
 	u.pendingEntryTransition = entryTransition{kind: entryTransitionSelect, entryID: "rusty"}
 
 	got := u.pendingEntryTransitionLabel()
-	want := `Discard unsaved changes and switch to "Rusty Ryan" in "Bellagio / Crew"?`
+	want := `You have unsaved changes. Switch to "Rusty Ryan" in "Bellagio / Crew"?`
 	if got != want {
 		t.Errorf("pendingEntryTransitionLabel() = %q, want %q", got, want)
+	}
+}
+
+func TestGroupButtonKeepsDraftUntilConfirmed(t *testing.T) {
+	for _, tc := range entrySwitchLayoutCases() {
+		t.Run(tc.name, func(t *testing.T) {
+			u := newUIWithModel(tc.mode, vault.Model{
+				Entries: []vault.Entry{{ID: "danny", Title: "Danny Ocean"}},
+				Groups:  [][]string{{"Bellagio"}},
+			})
+			gtx := entrySwitchContext(u, tc.size)
+			u.updateViewportLayoutMode(gtx)
+			beginDannyEdit(t, u)
+			u.groupBar(gtx)
+			if len(u.groupClicks) != 1 {
+				t.Fatalf("group buttons = %d, want one Bellagio button", len(u.groupClicks))
+			}
+			u.groupClicks[0].Click()
+			gtx.Reset()
+			u.groupBar(gtx)
+			if u.pendingEntryTransition.kind != entryTransitionPath || u.state.SelectedEntryID != "danny" {
+				t.Fatal("click Bellagio group: expected pending navigation and Danny still selected")
+			}
+			u.confirmPendingEntryTransition()
+			if u.editingEntry || u.entryID.Text() != "" || !slices.Equal(u.state.CurrentPath, []string{"Bellagio"}) {
+				t.Errorf("discard and enter Bellagio: editing=%t editor ID=%q path=%v", u.editingEntry, u.entryID.Text(), u.state.CurrentPath)
+			}
+		})
 	}
 }
 

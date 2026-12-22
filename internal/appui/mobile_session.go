@@ -252,6 +252,7 @@ func (u *ui) prepareLockedUI() {
 	u.editingEntry = false
 	u.clearPendingEntryTransition()
 	u.filter()
+	u.loadSelectedEntryIntoEditor()
 }
 
 func (u *ui) quickUnlockWithSuffixAction() error {

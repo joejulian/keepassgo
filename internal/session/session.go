@@ -40,6 +40,8 @@ type Manager struct {
 	remotePath    string
 	remoteVersion webdav.Version
 	warning       string
+	syncDraftID   string
+	syncTemplate  bool
 }
 
 type PreparedLocalOpen struct {
@@ -327,6 +329,9 @@ func (m *Manager) synchronizeRemoteBinding(client webdav.Client, path string) er
 	if err != nil {
 		return err
 	}
+	if err := m.checkSynchronizationDraft(merged); err != nil {
+		return err
+	}
 	local := merged
 	copyTreeLayout(&local, current)
 	encodedLocal, err := encodeModelWithConfig(local, m.key, m.config)
@@ -358,7 +363,57 @@ func isStrongWebDAVETag(tag string) bool {
 // ApplyPreparedSynchronization transfers a completed synchronization result
 // to the live session. Callers must invoke it on the UI thread.
 func (m *Manager) ApplyPreparedSynchronization(prepared PreparedSynchronization) {
+	if m.locked {
+		m.encoded = prepared.manager.encoded
+		m.remoteVersion = prepared.manager.remoteVersion
+		return
+	}
 	*m = prepared.manager
+	m.syncDraftID = ""
+	m.syncTemplate = false
+}
+
+// SnapshotForSynchronization creates an isolated session on which callers
+// can stage edits without changing the live model or its merge baseline.
+func (m *Manager) SnapshotForSynchronization() *Manager {
+	snapshot := m.cloneForBackground()
+	return &snapshot
+}
+
+// ProtectSynchronizationDraft requires the edited item to survive the merge.
+// Use it on a snapshot created for a single synchronization.
+func (m *Manager) ProtectSynchronizationDraft(id string, template bool) {
+	m.syncDraftID = id
+	m.syncTemplate = template
+}
+
+func (m *Manager) checkSynchronizationDraft(merged vault.Model) error {
+	if m.syncDraftID == "" {
+		return nil
+	}
+	entries := merged.Entries
+	staged := m.model.Entries
+	if m.syncTemplate {
+		entries = merged.Templates
+		staged = m.model.Templates
+	}
+	for _, draft := range staged {
+		if draft.ID != m.syncDraftID {
+			continue
+		}
+		for _, entry := range entries {
+			if entry.ID != draft.ID {
+				continue
+			}
+			entry.History, draft.History = nil, nil
+			if entriesEqual(entry, draft) {
+				return nil
+			}
+			return errors.New("another client changed this entry; the draft is still open")
+		}
+		break
+	}
+	return errors.New("another client removed the entry; the draft is still open")
 }
 
 func (m *Manager) cloneForBackground() Manager {
@@ -918,6 +973,9 @@ func (m *Manager) synchronizeLocal() error {
 	}
 
 	merged := mergeModels(base, current, latest)
+	if err := m.checkSynchronizationDraft(merged); err != nil {
+		return err
+	}
 	merged = normalizeUnderRoot(merged, m.vaultRoot)
 	var encoded bytes.Buffer
 	if err := vault.SaveKDBXWithConfigAndKey(&encoded, merged, m.key, config); err != nil {
@@ -957,6 +1015,9 @@ func (m *Manager) synchronizeRemote() error {
 	}
 
 	merged := mergeModels(base, current, latest)
+	if err := m.checkSynchronizationDraft(merged); err != nil {
+		return err
+	}
 	merged = normalizeUnderRoot(merged, m.vaultRoot)
 	var encoded bytes.Buffer
 	if err := vault.SaveKDBXWithConfigAndKey(&encoded, merged, m.key, config); err != nil {
