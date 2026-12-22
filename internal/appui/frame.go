@@ -1291,7 +1291,7 @@ func (u *ui) handleVaultAndEntryClicks(gtx layout.Context) {
 
 func (u *ui) handleEntryEditorClicks(gtx layout.Context) {
 	for u.editEntry.Clicked(gtx) {
-		u.editingEntry = true
+		u.beginEntryEdit()
 		u.clearPendingEntryTransition()
 		u.loadSelectedEntryIntoEditor()
 	}

@@ -6,16 +6,138 @@ import (
 	"path/filepath"
 	"testing"
 
+	"gioui.org/f32"
 	"gioui.org/io/input"
 	"gioui.org/io/key"
+	"gioui.org/io/pointer"
+	"gioui.org/io/semantic"
 	"gioui.org/layout"
 	"gioui.org/op"
+	"gioui.org/op/clip"
 	"gioui.org/unit"
 	"git.julianfamily.org/keepassgo/internal/appstate"
 	"git.julianfamily.org/keepassgo/internal/clipboard"
 	"git.julianfamily.org/keepassgo/internal/session"
 	"git.julianfamily.org/keepassgo/internal/vault"
 )
+
+func TestFullFramePhoneEntryEditIsReachable(t *testing.T) {
+	u := newUIWithModel("phone", vault.Model{Entries: []vault.Entry{
+		{
+			ID: "danny", Title: "Danny Ocean",
+			Attachments: map[string][]byte{"Blueprint.txt": []byte("Bellagio blueprint")},
+			History:     []vault.Entry{{Title: "Danny's Original Plan"}},
+		},
+		{ID: "rusty", Title: "Rusty Ryan"},
+	}})
+	u.invalidate = func() {}
+	u.state.SelectedEntryID = "danny"
+	u.loadSelectedEntryIntoEditor()
+
+	var router input.Router
+	gtx := entrySwitchContext(u, image.Pt(360, 720))
+	gtx.Source = router.Source()
+	frame := func() {
+		gtx.Reset()
+		// Give Gio's semantic tree a single viewport parent for the hit test.
+		viewport := clip.Rect{Max: gtx.Constraints.Max}.Push(gtx.Ops)
+		semantic.DescriptionOp("Bellagio entry workflow").Add(gtx.Ops)
+		u.layout(gtx)
+		viewport.Pop()
+		router.Frame(gtx.Ops)
+	}
+	buttonCenter := func(label string) f32.Point {
+		t.Helper()
+		for _, node := range router.AppendSemantics(nil) {
+			if node.Desc.Class != semantic.Button {
+				continue
+			}
+			for _, child := range node.Children {
+				if child.Desc.Label != label {
+					continue
+				}
+				// The label's bounds describe text layout, not its tap target.
+				center := node.Desc.Bounds.Min.Add(node.Desc.Bounds.Size().Div(2))
+				pos := f32.Pt(float32(center.X), float32(center.Y))
+				if hit, ok := router.SemanticAt(pos); ok && (hit == node.ID || hit == child.ID) {
+					return pos
+				}
+			}
+		}
+		t.Fatalf("Danny's phone workflow: %q is not reachable in the current frame", label)
+		return f32.Point{}
+	}
+	tap := func(label string) {
+		t.Helper()
+		pos := buttonCenter(label)
+		router.Queue(
+			pointer.Event{Kind: pointer.Press, Source: pointer.Touch, Position: pos},
+			pointer.Event{Kind: pointer.Release, Source: pointer.Touch, Position: pos},
+		)
+		frame()
+	}
+
+	frame()
+	buttonCenter("Edit")
+	u.detailList.Position.Offset = 18
+	frame()
+	viewPos := u.detailList.Position
+	if viewPos.First == 0 && viewPos.Offset == 0 {
+		t.Fatal("scroll Danny's detail pane: position stayed at the top")
+	}
+	tap("Edit")
+	if !u.editingEntry || u.entryTitle.Text() != "Danny Ocean" {
+		t.Fatalf("tap Edit on Danny's phone entry: editing=%t, title=%q; want Danny's editor", u.editingEntry, u.entryTitle.Text())
+	}
+	if pos := u.compactEntryEditorList.Position; pos.Count == 0 || pos.First != 0 || pos.Offset != 0 {
+		t.Errorf("tap Edit from scrolled Danny detail: editor position = %+v, want a laid-out editor at the top", pos)
+	}
+
+	u.entryTitle.SetText("Danny's Revised Bellagio Plan")
+	u.compactEntryEditorList.Position.Offset = 400
+	frame()
+	scrolled := u.compactEntryEditorList.Position
+	if scrolled.First == 0 && scrolled.Offset == 0 {
+		t.Fatal("scroll Danny's editor: position stayed at the top")
+	}
+	u.entryClicks[indexOfVisibleID(u, "rusty")].Click()
+	frame()
+	tap("Keep Editing")
+	if u.pendingEntryTransition.pending() || !u.editingEntry || u.state.SelectedEntryID != "danny" {
+		t.Fatalf("Keep Editing Danny's draft: pending=%t, editing=%t, selected=%q; want Danny's editor without a prompt",
+			u.pendingEntryTransition.pending(), u.editingEntry, u.state.SelectedEntryID)
+	}
+	if pos := u.compactEntryEditorList.Position; pos.First != scrolled.First || pos.Offset != scrolled.Offset {
+		t.Errorf("Keep Editing Danny's draft: position = %d:%d, want %d:%d", pos.First, pos.Offset, scrolled.First, scrolled.Offset)
+	}
+	tap("Save Entry")
+	model, err := u.state.Session.Current()
+	if err != nil {
+		t.Fatalf("Current(Bellagio) after Save Entry: %v", err)
+	}
+	entry, err := model.EntryByID("danny")
+	if err != nil || entry.Title != "Danny's Revised Bellagio Plan" || u.editingEntry {
+		t.Errorf("tap Save Entry on Danny's phone entry: title=%q, editing=%t, err=%v; want revised title in view mode", entry.Title, u.editingEntry, err)
+	}
+	if pos := u.detailList.Position; pos.First != viewPos.First || pos.Offset != viewPos.Offset {
+		t.Errorf("return to Danny's detail: position = %d:%d, want %d:%d", pos.First, pos.Offset, viewPos.First, viewPos.Offset)
+	}
+	tap("Edit")
+	if pos := u.compactEntryEditorList.Position; pos.Count == 0 || pos.First != 0 || pos.Offset != 0 {
+		t.Errorf("reopen Danny's editor: position = %+v, want a laid-out editor at the top", pos)
+	}
+
+	u.compactEntryEditorList.Position.Offset = 400
+	frame()
+	tap("+ Add Entry")
+	if !u.editingEntry || u.state.SelectedEntryID != "" || u.entryTitle.Text() != "" {
+		t.Errorf("Add Entry from Danny's editor: editing=%t, selected=%q, title=%q; want a blank new draft",
+			u.editingEntry, u.state.SelectedEntryID, u.entryTitle.Text())
+	}
+	if pos := u.compactEntryEditorList.Position; pos.Count == 0 || pos.First != 0 || pos.Offset != 0 {
+		t.Errorf("Add Entry from scrolled Danny editor: position = %+v, want a laid-out editor at the top", pos)
+	}
+}
 
 func TestFullFrameSaveDraftAndSwitchAcrossLayouts(t *testing.T) {
 	for _, tc := range entrySwitchLayoutCases() {
