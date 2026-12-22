@@ -405,6 +405,10 @@ func (u *ui) handleShortcutKey(name key.Name, modifiers key.Modifiers) bool {
 	case "S":
 		if u.editingEntry {
 			u.saveEntryAndContinue()
+			if !u.editingEntry && u.loadingMessage == "" &&
+				u.selectedVaultRemoteSyncMode == appstate.SyncModeAutomaticOnOpenSave {
+				u.runAction("save vault", u.saveAction)
+			}
 		} else {
 			u.runAction("save vault", u.saveAction)
 		}

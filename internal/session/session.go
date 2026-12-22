@@ -40,6 +40,8 @@ type Manager struct {
 	remotePath    string
 	remoteVersion webdav.Version
 	warning       string
+	syncDraftID   string
+	syncTemplate  bool
 }
 
 type PreparedLocalOpen struct {
@@ -314,6 +316,8 @@ func PrepareRemoteBindingSynchronization(
 // to the live session. Callers must invoke it on the UI thread.
 func (m *Manager) ApplyPreparedSynchronization(prepared PreparedSynchronization) {
 	*m = prepared.manager
+	m.syncDraftID = ""
+	m.syncTemplate = false
 }
 
 // SnapshotForSynchronization creates an isolated session on which callers
@@ -321,6 +325,29 @@ func (m *Manager) ApplyPreparedSynchronization(prepared PreparedSynchronization)
 func (m *Manager) SnapshotForSynchronization() *Manager {
 	snapshot := m.cloneForBackground()
 	return &snapshot
+}
+
+// ProtectSynchronizationDraft requires the edited item to survive the merge.
+// Use it on a snapshot created for a single synchronization.
+func (m *Manager) ProtectSynchronizationDraft(id string, template bool) {
+	m.syncDraftID = id
+	m.syncTemplate = template
+}
+
+func (m *Manager) checkSynchronizationDraft(merged vault.Model) error {
+	if m.syncDraftID == "" {
+		return nil
+	}
+	entries := merged.Entries
+	if m.syncTemplate {
+		entries = merged.Templates
+	}
+	for _, entry := range entries {
+		if entry.ID == m.syncDraftID {
+			return nil
+		}
+	}
+	return errors.New("another client removed the entry; the draft is still open")
 }
 
 func (m *Manager) cloneForBackground() Manager {
@@ -887,6 +914,9 @@ func (m *Manager) synchronizeLocal() error {
 	}
 
 	merged := mergeModels(base, current, latest)
+	if err := m.checkSynchronizationDraft(merged); err != nil {
+		return err
+	}
 	merged = normalizeUnderRoot(merged, m.vaultRoot)
 	var encoded bytes.Buffer
 	if err := vault.SaveKDBXWithConfigAndKey(&encoded, merged, m.key, config); err != nil {
@@ -926,6 +956,9 @@ func (m *Manager) synchronizeRemote() error {
 	}
 
 	merged := mergeModels(base, current, latest)
+	if err := m.checkSynchronizationDraft(merged); err != nil {
+		return err
+	}
 	merged = normalizeUnderRoot(merged, m.vaultRoot)
 	var encoded bytes.Buffer
 	if err := vault.SaveKDBXWithConfigAndKey(&encoded, merged, m.key, config); err != nil {

@@ -244,6 +244,11 @@ func (u *ui) quickLockAction() error {
 }
 
 func (u *ui) prepareLockedUI() {
+	if u.loadingActionLabel == "synchronize vault" {
+		u.activeBackgroundAction = 0
+		u.loadingActionLabel = ""
+		u.loadingMessage = ""
+	}
 	quickUnlock := u.quickUnlockAvailable()
 	u.requestMasterPassFocus = !quickUnlock
 	u.requestQuickUnlockFocus = quickUnlock && !u.mobileSession.biometricAvailable && u.quickUnlockSuffixAvailable()
@@ -252,6 +257,7 @@ func (u *ui) prepareLockedUI() {
 	u.editingEntry = false
 	u.clearPendingEntryTransition()
 	u.filter()
+	u.loadSelectedEntryIntoEditor()
 }
 
 func (u *ui) quickUnlockWithSuffixAction() error {

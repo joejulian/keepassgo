@@ -224,6 +224,30 @@ func TestSynchronizeDraftMergesASeparateClientsLocalWrite(t *testing.T) {
 	}
 }
 
+func TestVaultLockIgnoresPendingSynchronizationResult(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "bellagio.kdbx")
+	key := vault.MasterKey{Password: "bellagio-rehearsal"}
+	writeKDBXMainTestFile(t, path, vault.Model{Entries: []vault.Entry{{ID: "danny", Title: "Danny Ocean"}}}, key)
+	manager := new(session.Manager)
+	if err := manager.Open(path, key); err != nil {
+		t.Fatalf("Open(Bellagio) = %v", err)
+	}
+	u := newUIWithState("phone", manager, statePaths{})
+	u.mobileSession.bridge = &mobileSessionBridgeStub{}
+	u.startSynchronizeAction()
+	result := waitForBackgroundResult(t, u)
+	if result.err != nil {
+		t.Fatalf("prepare synchronization = %v", result.err)
+	}
+	if err := u.quickLockAction(); err != nil {
+		t.Fatalf("quickLockAction() = %v", err)
+	}
+	u.applyBackgroundResult(result)
+	if !manager.IsLocked() {
+		t.Error("apply sync result after quick lock: vault unexpectedly unlocked")
+	}
+}
+
 func TestFullFrameCommitsQueuedIMEEditBeforeAddEntryGuard(t *testing.T) {
 	var router input.Router
 	u := newUIWithModel("phone", vault.Model{

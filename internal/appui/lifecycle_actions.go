@@ -461,6 +461,11 @@ func (u *ui) synchronizeAction() error {
 
 func (u *ui) startSynchronizeAction() {
 	if u.hasUnsavedEntryChanges() {
+		if u.selectedVaultRemoteProfileID != "" && !u.currentSessionIsRemote() {
+			u.syncMenuOpen = false
+			u.state.ErrorMessage = "Save the entry locally, then synchronize the saved vault."
+			return
+		}
 		u.requestEntryTransition(entryTransition{kind: entryTransitionSync})
 		return
 	}
@@ -501,6 +506,10 @@ func (u *ui) startSynchronize(draft *vault.Entry) {
 			return
 		}
 	}
+	if draft != nil && hasBinding {
+		u.state.ErrorMessage = "Save the entry locally, then synchronize the saved vault."
+		return
+	}
 
 	selectedID := u.state.SelectedEntryID
 	if draft != nil {
@@ -514,6 +523,7 @@ func (u *ui) startSynchronize(draft *vault.Entry) {
 			return
 		}
 		selectedID = staged.SelectedEntryID
+		manager.ProtectSynchronizationDraft(selectedID, u.state.Section == appstate.SectionTemplates)
 	}
 	u.runBackgroundAction("synchronize vault", func() (func() error, error) {
 		var (
@@ -533,6 +543,9 @@ func (u *ui) startSynchronize(draft *vault.Entry) {
 			return nil, err
 		}
 		return func() error {
+			if u.state.Session != liveManager || liveManager.IsLocked() {
+				return errors.New("vault changed before synchronization finished")
+			}
 			liveManager.ApplyPreparedSynchronization(prepared)
 			u.state.Dirty = false
 			if draft != nil {
@@ -543,9 +556,7 @@ func (u *ui) startSynchronize(draft *vault.Entry) {
 			u.filter()
 			u.loadSelectedEntryIntoEditor()
 			if hasBinding {
-				if err := u.reapplyResolvedRemoteBinding(binding, resolved); err != nil {
-					return err
-				}
+				u.selectedVaultRemoteSyncMode = binding.SyncMode
 				u.noteRecentRemote(resolved.Profile.BaseURL, resolved.Profile.Path)
 			}
 			u.syncMenuOpen = false
@@ -623,12 +634,19 @@ func (u *ui) advancedSyncAction() error {
 	if u.hasUnsavedEntryChanges() {
 		return errors.New("save or cancel the entry edit before using advanced synchronization")
 	}
+	var err error
 	switch u.syncDirection {
 	case syncDirectionPush:
-		return u.advancedSyncToAction()
+		err = u.advancedSyncToAction()
 	default:
-		return u.advancedSyncFromAction()
+		err = u.advancedSyncFromAction()
 	}
+	if err == nil && u.editingEntry {
+		u.editingEntry = false
+		u.clearPendingEntryTransition()
+		u.loadSelectedEntryIntoEditor()
+	}
+	return err
 }
 
 func (u *ui) advancedSyncFromAction() error {
