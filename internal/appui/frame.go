@@ -732,11 +732,10 @@ func (u *ui) layout(gtx layout.Context) layout.Dimensions {
 	u.handleVaultAndEntryClicks(gtx)
 	u.handleGroupClicks(gtx)
 	u.handleInputUpdates(gtx)
-	u.consumeEntrySelectionCopy(gtx, selectionCopy)
 	u.updateViewportLayoutMode(gtx)
 	u.frameInsetPx = gtx.Dp(unit.Dp(16))
 	inset := layout.UniformInset(unit.Dp(16))
-	return layout.Stack{}.Layout(gtx,
+	dims := layout.Stack{}.Layout(gtx,
 		layout.Expanded(func(gtx layout.Context) layout.Dimensions {
 			return layout.Background{}.Layout(gtx, fill(bgColor), func(gtx layout.Context) layout.Dimensions {
 				return inset.Layout(gtx, u.mainFrame)
@@ -749,6 +748,9 @@ func (u *ui) layout(gtx layout.Context) layout.Dimensions {
 		layout.Expanded(u.phoneHeaderMenus),
 		layout.Stacked(u.statusToast),
 	)
+	// Entry rows and reveal controls also handle clicks while being laid out.
+	u.consumeEntrySelectionCopy(gtx, selectionCopy)
+	return dims
 }
 
 func (u *ui) handleLifecycleClicks(gtx layout.Context) {
@@ -1445,16 +1447,14 @@ func (u *ui) handleInputUpdates(gtx layout.Context) {
 		}
 	}
 	for u.togglePassword.Clicked(gtx) {
-		u.showPassword = !u.showPassword
+		u.toggleDetailPasswordReveal()
 	}
 	for u.togglePasswordInline.Clicked(gtx) {
-		u.showPassword = !u.showPassword
-		if !u.showPassword {
-			u.detailPasswordSelection = widget.Editor{ReadOnly: true}
-		}
+		u.toggleDetailPasswordReveal()
 	}
 	for u.toggleEntryEditPassword.Clicked(gtx) {
 		u.showEntryEditPassword = !u.showEntryEditPassword
+		u.entrySelectionRevision++
 		u.updateEntrySelectionOptions()
 	}
 	for u.toggleSyncPassword.Clicked(gtx) {
@@ -1480,32 +1480,10 @@ func (u *ui) handleEntryInputUpdates(gtx layout.Context) entrySelectionCopy {
 	var selectionCopy entrySelectionCopy
 	editors := []*widget.Editor{
 		&u.entryID,
-		&u.entryTitle,
-		&u.entryUsername,
-		&u.entryPassword,
-		&u.entryURL,
-		&u.entryNotes,
-		&u.entryTags,
-		&u.entryPath,
-		&u.detailTitle,
-		&u.detailPath,
-		&u.detailUsername,
-		&u.detailURL,
-		&u.detailTags,
-		&u.detailNotes,
-		&u.detailPasswordSelection,
-		&u.passwordProfile,
 		&u.historyIndex,
 	}
-	for i := range u.customFieldKeys {
-		editors = append(editors, &u.customFieldKeys[i])
-	}
-	for i := range u.customFieldValues {
-		editors = append(editors, &u.customFieldValues[i])
-	}
-	for i := range u.detailCustomFields {
-		editors = append(editors, &u.detailCustomFields[i])
-	}
+	editors = append(editors, u.draftSelectionEditors()...)
+	editors = append(editors, u.viewSelectionEditors()...)
 	updated := false
 	for _, editor := range editors {
 		for {
@@ -1513,11 +1491,13 @@ func (u *ui) handleEntryInputUpdates(gtx layout.Context) entrySelectionCopy {
 			if !ok {
 				break
 			}
-			if _, ok := event.(widget.CopySelectionEvent); ok {
-				start, end := editor.Selection()
-				selectionCopy = entrySelectionCopy{
-					editor: editor, start: start, end: end, entryID: u.state.SelectedEntryID,
-					editing: u.editingEntry, section: u.state.Section,
+			switch event.(type) {
+			case widget.CopySelectionEvent:
+				selectionCopy = u.captureEntrySelectionCopy(editor)
+			case widget.ChangeEvent, widget.SelectEvent:
+				// The range can return to the same endpoints after new input.
+				if selectionCopy.editor == editor {
+					selectionCopy = entrySelectionCopy{}
 				}
 			}
 			updated = true

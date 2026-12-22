@@ -139,9 +139,10 @@ func (u *ui) setCustomFieldRows(fields map[string]string) {
 }
 
 func (u *ui) appendCustomFieldRow(key, value string) {
-	keyEditor := widget.Editor{SingleLine: true, Submit: false}
+	u.entrySelectionRevision++
+	keyEditor := &widget.Editor{SingleLine: true, Sensitive: true}
 	keyEditor.SetText(key)
-	valueEditor := widget.Editor{Submit: false}
+	valueEditor := &widget.Editor{Sensitive: true}
 	valueEditor.SetText(value)
 	u.customFieldKeys = append(u.customFieldKeys, keyEditor)
 	u.customFieldValues = append(u.customFieldValues, valueEditor)
@@ -155,8 +156,9 @@ func (u *ui) removeCustomFieldRow(index int) {
 	if index < 0 || index >= len(u.customFieldKeys) {
 		return
 	}
-	u.customFieldKeys = append(u.customFieldKeys[:index], u.customFieldKeys[index+1:]...)
-	u.customFieldValues = append(u.customFieldValues[:index], u.customFieldValues[index+1:]...)
+	u.entrySelectionRevision++
+	u.customFieldKeys = slices.Delete(u.customFieldKeys, index, index+1)
+	u.customFieldValues = slices.Delete(u.customFieldValues, index, index+1)
 	u.removeCustomFields = append(u.removeCustomFields[:index], u.removeCustomFields[index+1:]...)
 	u.copyCustomFields = append(u.copyCustomFields[:index], u.copyCustomFields[index+1:]...)
 	u.toggleCustomFields = append(u.toggleCustomFields[:index], u.toggleCustomFields[index+1:]...)
@@ -167,10 +169,11 @@ func (u *ui) removeCustomFieldRow(index int) {
 
 func (u *ui) ensureCustomFieldRowControls() {
 	if len(u.customFieldValues) < len(u.customFieldKeys) {
-		values := make([]widget.Editor, len(u.customFieldKeys))
+		u.entrySelectionRevision++
+		values := make([]*widget.Editor, len(u.customFieldKeys))
 		copy(values, u.customFieldValues)
 		for i := len(u.customFieldValues); i < len(values); i++ {
-			values[i] = widget.Editor{Submit: false}
+			values[i] = &widget.Editor{Sensitive: true}
 		}
 		u.customFieldValues = values
 	}
@@ -541,6 +544,7 @@ func (u *ui) generatePasswordAction() error {
 		return err
 	}
 	u.entryPassword.SetText(password)
+	u.entrySelectionRevision++
 	u.generatedPasswordDraft = true
 	return nil
 }

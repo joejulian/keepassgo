@@ -5,10 +5,13 @@ import (
 	"slices"
 	"strings"
 
+	"gioui.org/io/key"
 	"gioui.org/layout"
+	"gioui.org/op"
 	"gioui.org/widget"
 	"git.julianfamily.org/keepassgo/internal/appstate"
 	"git.julianfamily.org/keepassgo/internal/clipboard"
+	"git.julianfamily.org/keepassgo/internal/session"
 	"git.julianfamily.org/keepassgo/internal/vault"
 )
 
@@ -17,49 +20,56 @@ func (u *ui) draftSelectionEditors() []*widget.Editor {
 		&u.entryTitle, &u.entryUsername, &u.entryPassword, &u.entryURL,
 		&u.entryNotes, &u.entryTags, &u.entryPath, &u.passwordProfile,
 	}
-	for i := range u.customFieldKeys {
-		editors = append(editors, &u.customFieldKeys[i])
-	}
-	for i := range u.customFieldValues {
-		editors = append(editors, &u.customFieldValues[i])
-	}
+	editors = append(editors, u.customFieldKeys...)
+	editors = append(editors, u.customFieldValues...)
 	return editors
 }
 
 func (u *ui) viewSelectionEditors() []*widget.Editor {
-	editors := []*widget.Editor{
-		&u.detailTitle, &u.detailPath, &u.detailUsername, &u.detailURL,
-		&u.detailTags, &u.detailNotes, &u.detailPasswordSelection,
-	}
-	for i := range u.detailCustomFields {
-		editors = append(editors, &u.detailCustomFields[i])
+	editors := u.fixedViewSelectionEditors()
+	for _, editor := range u.detailCustomFields {
+		editors = append(editors, editor)
 	}
 	return editors
 }
 
-func (u *ui) resetViewSelectionEditors() {
-	for _, editor := range u.viewSelectionEditors() {
-		*editor = widget.Editor{ReadOnly: true}
+func (u *ui) fixedViewSelectionEditors() []*widget.Editor {
+	return []*widget.Editor{
+		&u.detailTitle, &u.detailPath, &u.detailUsername, &u.detailURL,
+		&u.detailTags, &u.detailNotes, &u.detailPasswordSelection,
 	}
-	u.detailCustomFields = nil
+}
+
+func (u *ui) resetViewSelectionEditors() {
+	for _, editor := range u.fixedViewSelectionEditors() {
+		*editor = widget.Editor{ReadOnly: true, Sensitive: true}
+	}
+}
+
+func (u *ui) updateEntryPasswordPresentation() {
+	// Mask and keyboard hint track visibility. Sensitive does not.
+	u.entryPassword.Mask = '•'
+	u.entryPassword.InputHint = key.HintPassword
+	if u.showEntryEditPassword {
+		u.entryPassword.Mask = 0
+		u.entryPassword.InputHint = key.HintAny
+	}
 }
 
 func (u *ui) updateEntrySelectionOptions() {
+	u.updateEntryPasswordPresentation()
 	if runtime.GOOS != "android" {
 		return
 	}
 	for _, editor := range u.draftSelectionEditors() {
 		editor.ContextSelection = true
 		editor.SelectAllOnTripleClick = true
-	}
-	// Keep the password mask active during Update as well as drawing.
-	u.entryPassword.Mask = '•'
-	if u.showEntryEditPassword {
-		u.entryPassword.Mask = 0
+		editor.Sensitive = true
 	}
 	for _, editor := range u.viewSelectionEditors() {
 		editor.ContextSelection = true
 		editor.SelectAllOnTripleClick = true
+		editor.Sensitive = true
 	}
 	if !u.showPassword {
 		u.detailPasswordSelection.ContextSelection = false
@@ -69,35 +79,75 @@ func (u *ui) updateEntrySelectionOptions() {
 type entrySelectionCopy struct {
 	editor     *widget.Editor
 	start, end int
+	session    appstate.CurrentSession
+	revision   uint64
 	entryID    string
 	editing    bool
 	section    appstate.Section
+}
+
+func (u *ui) captureEntrySelectionCopy(editor *widget.Editor) entrySelectionCopy {
+	sess := u.entrySelectionSession()
+	if sess == nil || !u.canCopyEntrySelection() {
+		return entrySelectionCopy{}
+	}
+	start, end := editor.Selection()
+	return entrySelectionCopy{
+		editor: editor, start: start, end: end, session: sess, revision: u.entrySelectionRevision,
+		entryID: u.state.SelectedEntryID, editing: u.editingEntry, section: u.state.Section,
+	}
+}
+
+func (u *ui) entrySelectionSession() appstate.CurrentSession {
+	if u.apiHost != nil {
+		// Deferred UI authorization only applies to a frame-owned session.
+		return nil
+	}
+	switch sess := u.state.Session.(type) {
+	case *session.Manager:
+		if sess != nil && sess.HasVault() && !sess.IsLocked() {
+			return sess
+		}
+	case *uiSession:
+		if sess != nil && sess.HasVault() && !sess.IsLocked() {
+			return sess
+		}
+	}
+	return nil
 }
 
 func (r entrySelectionCopy) matchesCurrentSelection(u *ui) bool {
 	if r.editor == nil || r.editor.Mask != 0 || !r.editor.ContextSelection {
 		return false
 	}
-	if r.entryID != u.state.SelectedEntryID || r.editing != u.editingEntry || r.section != u.state.Section {
+	if r.revision != u.entrySelectionRevision || r.entryID != u.state.SelectedEntryID ||
+		r.editing != u.editingEntry || r.section != u.state.Section {
 		return false
 	}
 	start, end := r.editor.Selection()
-	return start == r.start && end == r.end
+	return start != end && start == r.start && end == r.end
 }
 
 func (u *ui) canCopyEntrySelection() bool {
+	switch u.state.Section {
+	case appstate.SectionEntries, appstate.SectionTemplates, appstate.SectionRecycleBin:
+	default:
+		return false
+	}
 	return u.loadingActionLabel == "" && !u.pendingEntryTransition.pending() && !u.mainMenuOpen &&
-		!u.securityDialogOpen && !u.syncDialogOpen && !u.remotePrefsDialogOpen
+		!u.securityDialogOpen && !u.syncDialogOpen && !u.remotePrefsDialogOpen && !u.clearPendingFocus
 }
 
 func (u *ui) entrySelectionText(request entrySelectionCopy) string {
 	if !request.matchesCurrentSelection(u) || !u.canCopyEntrySelection() {
 		return ""
 	}
-	model, err := u.state.Session.Current()
-	if err != nil || u.apiHost != nil {
-		// Android uses a frame-owned vault session. Do not authorize a
-		// deferred selection copy in a concurrently API-managed session.
+	sess := u.entrySelectionSession()
+	if sess == nil || sess != request.session {
+		return ""
+	}
+	model, err := sess.Current()
+	if err != nil {
 		return ""
 	}
 	editor := request.editor
@@ -116,7 +166,7 @@ func (u *ui) entrySelectionText(request entrySelectionCopy) string {
 
 func (u *ui) entrySelectionMatchesView(model vault.Model, editor *widget.Editor) bool {
 	item := u.currentEntryForSelection(model)
-	if item == nil {
+	if item == nil || !editor.ReadOnly {
 		return false
 	}
 	text := editor.Text()
@@ -124,7 +174,9 @@ func (u *ui) entrySelectionMatchesView(model vault.Model, editor *widget.Editor)
 	case &u.detailTitle:
 		return text == item.Title
 	case &u.detailPath:
-		return text == strings.Join(u.displayEntryPath(item.Path), " / ")
+		// Metadata shows the selected UI projection, not the storage path.
+		displayed, ok := u.selectedEntry()
+		return ok && text == u.detailEntryPath(displayed)
 	case &u.detailUsername:
 		return text == item.Username
 	case &u.detailURL:
@@ -168,15 +220,10 @@ func (u *ui) currentEntryForSelection(model vault.Model) *vault.Entry {
 }
 
 func (u *ui) customSelectionMatchesView(editor *widget.Editor, item *vault.Entry) bool {
-	for i := range u.detailCustomFields {
-		if editor == &u.detailCustomFields[i] {
-			fields := u.detailExtraStrings()
-			if i >= len(fields) {
-				return false
-			}
-			field := fields[i]
-			value, ok := item.Fields[field.Key]
-			return ok && field.Revealed && editor.Text() == value
+	for key, fieldEditor := range u.detailCustomFields {
+		if editor == fieldEditor {
+			value, ok := item.Fields[key]
+			return ok && u.revealedCustomFields[key] && editor.Text() == value
 		}
 	}
 	return false
@@ -196,4 +243,5 @@ func (u *ui) consumeEntrySelectionCopy(gtx layout.Context, request entrySelectio
 		}
 		return nil
 	})
+	gtx.Execute(op.InvalidateCmd{})
 }

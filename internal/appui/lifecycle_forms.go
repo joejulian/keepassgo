@@ -700,11 +700,11 @@ func (u *ui) customFieldEditorPanel(gtx layout.Context) layout.Dimensions {
 									}),
 									layout.Rigid(layout.Spacer{Height: unit.Dp(6)}.Layout),
 									layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-										return labeledEditor(u.theme, "Name", &u.customFieldKeys[index], false)(gtx)
+										return labeledEditor(u.theme, "Name", u.customFieldKeys[index], false)(gtx)
 									}),
 									layout.Rigid(layout.Spacer{Height: unit.Dp(6)}.Layout),
 									layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-										return labeledEditor(u.theme, "Value", &u.customFieldValues[index], false)(gtx)
+										return labeledEditor(u.theme, "Value", u.customFieldValues[index], false)(gtx)
 									}),
 									layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 										if len(u.customFieldKeys) == 1 && u.customFieldKeys[index].Text() == "" && u.customFieldValues[index].Text() == "" {
