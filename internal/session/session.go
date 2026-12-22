@@ -357,7 +357,7 @@ func (m *Manager) SynchronizeToLocal(path string) error {
 	if err != nil {
 		return err
 	}
-	merged, current, err := m.mergedToPeer(other)
+	merged, current, err := m.mergedToPeer(other, mergePeerModels)
 	if err != nil {
 		return err
 	}
@@ -397,6 +397,10 @@ func (m *Manager) SynchronizeFromRemote(client webdav.Client, path string) error
 	if err != nil {
 		return err
 	}
+	// A local save may have advanced base past the last WebDAV revision.
+	// Use the history on both sides before merging against the saved baseline.
+	current = preferWebDAVDescendants(current, other)
+	other = preferWebDAVDescendants(other, current)
 	merged := mergeModels(base, current, other)
 	copyTreeLayout(&merged, current)
 	if err := m.persistMergedToCurrentSource(merged); err != nil {
@@ -412,7 +416,7 @@ func (m *Manager) SynchronizeToRemote(client webdav.Client, path string) error {
 	if err != nil {
 		return err
 	}
-	merged, current, err := m.mergedToPeer(other)
+	merged, current, err := m.mergedToPeer(other, mergeWebDAVPush)
 	if err != nil {
 		return err
 	}
@@ -960,13 +964,13 @@ func (m *Manager) baseModel() (vault.Model, error) {
 	return normalizeUnderRoot(model, m.vaultRoot), nil
 }
 
-func (m *Manager) mergedToPeer(other vault.Model) (vault.Model, vault.Model, error) {
+func (m *Manager) mergedToPeer(other vault.Model, merge func(vault.Model, vault.Model) vault.Model) (vault.Model, vault.Model, error) {
 	other = normalizeUnderRoot(other, m.vaultRoot)
 	current, err := m.currentModelForPersistence()
 	if err != nil {
 		return vault.Model{}, vault.Model{}, err
 	}
-	merged := mergePeerModels(current, other)
+	merged := merge(current, other)
 	if other.RootGroupName == "" {
 		copyTreeLayout(&merged, current)
 	}
