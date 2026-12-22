@@ -54,14 +54,14 @@ func TestFullFrameSaveDraftAndSwitchAcrossLayouts(t *testing.T) {
 
 func TestEntryEditorPersistsFieldsAndKeepsAttachmentsAfterReopen(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "bellagio.kdbx")
-	key := vault.MasterKey{Password: "bellagio-rehearsal"}
+	masterKey := vault.MasterKey{Password: "bellagio-rehearsal"}
 	writeKDBXMainTestFile(t, path, vault.Model{Entries: []vault.Entry{{
 		ID: "danny", Title: "Danny Ocean", Path: []string{"Bellagio"},
 		Fields:      map[string]string{"Route": "Old plan"},
 		Attachments: map[string][]byte{"Blueprint.txt": []byte("Ocean's blueprint")},
-	}}}, key)
+	}}}, masterKey)
 	manager := new(session.Manager)
-	if err := manager.Open(path, key); err != nil {
+	if err := manager.Open(path, masterKey); err != nil {
 		t.Fatalf("Open(Bellagio) = %v", err)
 	}
 	u := newUIWithState("desktop", manager, statePaths{})
@@ -84,11 +84,11 @@ func TestEntryEditorPersistsFieldsAndKeepsAttachmentsAfterReopen(t *testing.T) {
 		t.Fatalf("generatePasswordAction() = %v", err)
 	}
 	password := u.entryPassword.Text()
-	if err := u.performShortcut(shortcutSave); err != nil {
-		t.Fatalf("Save shortcut while editing = %v", err)
+	if !u.handleKeyPress("S", key.ModShortcut) || u.state.ErrorMessage != "" || u.editingEntry {
+		t.Fatalf("Save shortcut while editing: editing=%t, error=%q, want successful save", u.editingEntry, u.state.ErrorMessage)
 	}
 	reopened := new(session.Manager)
-	if err := reopened.Open(path, key); err != nil {
+	if err := reopened.Open(path, masterKey); err != nil {
 		t.Fatalf("reopen saved Bellagio vault = %v", err)
 	}
 	model, err = reopened.Current()
@@ -163,6 +163,64 @@ func TestSaveAndContinueLeavesDraftOpenWhenVaultWriteFails(t *testing.T) {
 	entry, err := model.EntryByID(dannyID)
 	if err != nil || entry.Title != "Danny Ocean" {
 		t.Errorf("entry after failed save = %q, %v, want original title", entry.Title, err)
+	}
+}
+
+func TestSynchronizeDraftMergesASeparateClientsLocalWrite(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "bellagio.kdbx")
+	key := vault.MasterKey{Password: "bellagio-rehearsal"}
+	writeKDBXMainTestFile(t, path, vault.Model{Entries: []vault.Entry{
+		{ID: "danny", Title: "Danny Ocean"},
+		{ID: "rusty", Title: "Rusty Ryan"},
+	}}, key)
+	manager := new(session.Manager)
+	if err := manager.Open(path, key); err != nil {
+		t.Fatalf("Open(Bellagio) = %v", err)
+	}
+	peer := new(session.Manager)
+	if err := peer.Open(path, key); err != nil {
+		t.Fatalf("peer.Open(Bellagio) = %v", err)
+	}
+	u := newUIWithState("desktop", manager, statePaths{})
+	dannyID, rustyID := u.visible[0].ID, u.visible[1].ID
+	u.state.SelectedEntryID = dannyID
+	u.loadSelectedEntryIntoEditor()
+	u.editingEntry = true
+	u.entryTitle.SetText("Revised Bellagio Plan")
+	peerModel, err := peer.Current()
+	if err != nil {
+		t.Fatalf("peer.Current() = %v", err)
+	}
+	rusty, err := peerModel.EntryByID(rustyID)
+	if err != nil {
+		t.Fatalf("peer.EntryByID(Rusty) = %v", err)
+	}
+	rusty.Notes = "Rusty's escape route"
+	peerModel.UpsertEntry(rusty)
+	peer.Replace(peerModel)
+	if err := peer.Save(); err != nil {
+		t.Fatalf("peer.Save(Rusty's route) = %v", err)
+	}
+	u.startSynchronizeAction()
+	if u.pendingEntryTransition.kind != entryTransitionSync {
+		t.Fatal("Synchronize with Danny's draft: expected a pending decision")
+	}
+	u.saveEntryAndContinue()
+	u.applyBackgroundResult(waitForBackgroundResult(t, u))
+	if u.state.ErrorMessage != "" || u.state.Dirty || u.editingEntry {
+		t.Fatalf("Save and synchronize = error %q, dirty=%t, editing=%t, want success", u.state.ErrorMessage, u.state.Dirty, u.editingEntry)
+	}
+	if err := peer.Open(path, key); err != nil {
+		t.Fatalf("peer reopen after sync = %v", err)
+	}
+	result, err := peer.Current()
+	if err != nil {
+		t.Fatalf("peer.Current() after sync = %v", err)
+	}
+	danny, dannyErr := result.EntryByID(dannyID)
+	rusty, rustyErr := result.EntryByID(rustyID)
+	if dannyErr != nil || rustyErr != nil || danny.Title != "Revised Bellagio Plan" || rusty.Notes != "Rusty's escape route" {
+		t.Errorf("peer reopen after sync = Danny %q (%v), Rusty notes %q (%v), want both edits", danny.Title, dannyErr, rusty.Notes, rustyErr)
 	}
 }
 

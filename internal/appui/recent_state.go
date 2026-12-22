@@ -1640,7 +1640,7 @@ func (u *ui) canRetryLifecycleOpen() bool {
 		return false
 	}
 	switch strings.TrimSpace(u.lastLifecycleAction) {
-	case "open vault", "open remote vault", "save entry", "save template":
+	case "open vault", "open remote vault":
 		return true
 	default:
 		return false
@@ -1672,7 +1672,7 @@ func (u *ui) syncAutofillCache() {
 
 func suppressStatusMessage(label string) bool {
 	switch strings.TrimSpace(label) {
-	case "open vault", "open remote vault":
+	case "open vault", "open remote vault", "save entry", "save template":
 		return true
 	default:
 		return false

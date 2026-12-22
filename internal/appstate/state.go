@@ -884,6 +884,16 @@ func (s *State) RepairEmptyEntryIDs() error {
 }
 
 func (s *State) UpsertEntry(entry vault.Entry) error {
+	return s.upsertEntry(entry, true)
+}
+
+// StageEntry applies an edit in memory so synchronization can merge it before
+// writing the vault.
+func (s *State) StageEntry(entry vault.Entry) error {
+	return s.upsertEntry(entry, false)
+}
+
+func (s *State) upsertEntry(entry vault.Entry, autoSave bool) error {
 	session, ok := s.Session.(MutableSession)
 	if !ok {
 		return fmt.Errorf("session is not mutable")
@@ -908,6 +918,11 @@ func (s *State) UpsertEntry(entry vault.Entry) error {
 	wasDirty := s.Dirty
 	model.UpsertEntry(vaultview.VaultRoot(model).ToPhysicalEntry(entryForModel(model, entry)))
 	session.Replace(model)
+	if !autoSave {
+		s.SelectedEntryID = entry.ID
+		s.Dirty = true
+		return nil
+	}
 	if err := s.markDirtyAndAutoSave(); err != nil {
 		session.Replace(original)
 		s.Dirty = wasDirty
@@ -1014,6 +1029,15 @@ func isASCIILetter(character byte) bool {
 }
 
 func (s *State) UpsertTemplate(entry vault.Entry) error {
+	return s.upsertTemplate(entry, true)
+}
+
+// StageTemplate applies a template edit in memory before synchronization.
+func (s *State) StageTemplate(entry vault.Entry) error {
+	return s.upsertTemplate(entry, false)
+}
+
+func (s *State) upsertTemplate(entry vault.Entry, autoSave bool) error {
 	session, ok := s.Session.(MutableSession)
 	if !ok {
 		return fmt.Errorf("session is not mutable")
@@ -1042,6 +1066,11 @@ func (s *State) UpsertTemplate(entry vault.Entry) error {
 	wasDirty := s.Dirty
 	model.UpsertTemplate(vaultview.VaultTemplates(model).ToPhysicalEntry(templateEntryForModel(entry)))
 	session.Replace(model)
+	if !autoSave {
+		s.SelectedEntryID = entry.ID
+		s.Dirty = true
+		return nil
+	}
 	if err := s.markDirtyAndAutoSave(); err != nil {
 		session.Replace(original)
 		s.Dirty = wasDirty

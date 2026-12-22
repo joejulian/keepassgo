@@ -464,11 +464,29 @@ func (u *ui) startSynchronizeAction() {
 		u.requestEntryTransition(entryTransition{kind: entryTransitionSync})
 		return
 	}
-	manager, ok := u.state.Session.(*session.Manager)
+	u.startSynchronize(nil)
+}
+
+func (u *ui) startSynchronizeWithDraft() {
+	entry, err := u.editorEntry()
+	if err != nil {
+		u.state.ErrorMessage = u.describeActionError("save entry", err)
+		return
+	}
+	u.startSynchronize(&entry)
+}
+
+func (u *ui) startSynchronize(draft *vault.Entry) {
+	liveManager, ok := u.state.Session.(*session.Manager)
 	if !ok {
+		if draft != nil {
+			u.state.ErrorMessage = "This vault session cannot synchronize entry drafts."
+			return
+		}
 		u.runAction("synchronize vault", u.synchronizeAction)
 		return
 	}
+	manager := liveManager.SnapshotForSynchronization()
 
 	var (
 		binding    appstate.RemoteBinding
@@ -484,6 +502,19 @@ func (u *ui) startSynchronizeAction() {
 		}
 	}
 
+	selectedID := u.state.SelectedEntryID
+	if draft != nil {
+		staged := appstate.State{Session: manager}
+		stage := staged.StageEntry
+		if u.state.Section == appstate.SectionTemplates {
+			stage = staged.StageTemplate
+		}
+		if err := stage(*draft); err != nil {
+			u.state.ErrorMessage = u.describeActionError("save entry", err)
+			return
+		}
+		selectedID = staged.SelectedEntryID
+	}
 	u.runBackgroundAction("synchronize vault", func() (func() error, error) {
 		var (
 			prepared session.PreparedSynchronization
@@ -502,8 +533,15 @@ func (u *ui) startSynchronizeAction() {
 			return nil, err
 		}
 		return func() error {
-			manager.ApplyPreparedSynchronization(prepared)
+			liveManager.ApplyPreparedSynchronization(prepared)
 			u.state.Dirty = false
+			if draft != nil {
+				u.state.SelectedEntryID = selectedID
+			}
+			u.editingEntry = false
+			u.clearPendingEntryTransition()
+			u.filter()
+			u.loadSelectedEntryIntoEditor()
 			if hasBinding {
 				if err := u.reapplyResolvedRemoteBinding(binding, resolved); err != nil {
 					return err
@@ -511,7 +549,6 @@ func (u *ui) startSynchronizeAction() {
 				u.noteRecentRemote(resolved.Profile.BaseURL, resolved.Profile.Path)
 			}
 			u.syncMenuOpen = false
-			u.filter()
 			return nil
 		}, nil
 	})

@@ -316,6 +316,13 @@ func (m *Manager) ApplyPreparedSynchronization(prepared PreparedSynchronization)
 	*m = prepared.manager
 }
 
+// SnapshotForSynchronization creates an isolated session on which callers
+// can stage edits without changing the live model or its merge baseline.
+func (m *Manager) SnapshotForSynchronization() *Manager {
+	snapshot := m.cloneForBackground()
+	return &snapshot
+}
+
 func (m *Manager) cloneForBackground() Manager {
 	clone := *m
 	clone.model = cloneModel(m.model)

@@ -716,6 +716,9 @@ func (u *ui) layout(gtx layout.Context) layout.Dimensions {
 	u.phoneMainMenuCall = op.CallOp{}
 	u.syncHostedAPI()
 	u.filter()
+	if u.loadingActionLabel == "synchronize vault" {
+		gtx = gtx.Disabled()
+	}
 	u.handleEntryInputUpdates(gtx)
 	u.handleCustomFieldClicks(gtx)
 	u.processShortcuts(gtx)
@@ -1307,7 +1310,9 @@ func (u *ui) handleEntryEditorClicks(gtx layout.Context) {
 		u.cancelPendingEntryTransition()
 	}
 	for u.saveSwitchEntry.Clicked(gtx) {
-		u.saveEntryAndContinue()
+		if u.pendingEntryTransition.pending() {
+			u.saveEntryAndContinue()
+		}
 	}
 }
 

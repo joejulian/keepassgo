@@ -956,6 +956,7 @@ func (u *ui) showAboutSection() {
 
 func (u *ui) applySectionTransition(section appstate.Section) {
 	u.resetPasswordPeek()
+	u.editingEntry = false
 	if section == appstate.SectionEntries {
 		u.state.ShowSection(section)
 		u.mainMenuOpen = false
@@ -964,7 +965,6 @@ func (u *ui) applySectionTransition(section appstate.Section) {
 		return
 	}
 	u.rememberEntriesSectionState()
-	u.editingEntry = false
 	u.state.ShowSection(section)
 	u.mainMenuOpen = false
 	if section == appstate.SectionAPITokens {
@@ -3208,9 +3208,7 @@ func (u *ui) groupBar(gtx layout.Context) layout.Dimensions {
 				children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 					return layout.Inset{Bottom: unit.Dp(6)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 						for u.groupClicks[idx].Clicked(gtx) {
-							u.state.EnterGroup(name)
-							u.adoptStateCurrentPath()
-							u.filter()
+							u.setCurrentPath(append(copyPath(u.state.CurrentPath), name))
 						}
 						return tonedButton(gtx, u.theme, &u.groupClicks[idx], name)
 					})
@@ -3239,9 +3237,7 @@ func (u *ui) groupBar(gtx layout.Context) layout.Dimensions {
 					name := groups[i]
 					return layout.Inset{Bottom: unit.Dp(6)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 						for u.groupClicks[idx].Clicked(gtx) {
-							u.state.EnterGroup(name)
-							u.adoptStateCurrentPath()
-							u.filter()
+							u.setCurrentPath(append(copyPath(u.state.CurrentPath), name))
 						}
 						return tonedButton(gtx, u.theme, &u.groupClicks[idx], name)
 					})

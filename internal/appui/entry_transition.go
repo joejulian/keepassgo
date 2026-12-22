@@ -94,8 +94,10 @@ func (u *ui) applyEntryTransition(transition entryTransition) bool {
 		u.setKeyboardFocus(detailFocusID(detailFieldTitle))
 		return true
 	case entryTransitionPath:
+		u.editingEntry = false
 		u.applyCurrentPath(transition.path)
 		u.filter()
+		u.loadSelectedEntryIntoEditor()
 		return true
 	case entryTransitionSection:
 		u.applySectionTransition(transition.section)
@@ -113,6 +115,10 @@ func (u *ui) applyEntryTransition(transition entryTransition) bool {
 // saveEntryAndContinue keeps the editor and pending action open if saving fails.
 func (u *ui) saveEntryAndContinue() {
 	transition := u.pendingEntryTransition
+	if transition.kind == entryTransitionSync {
+		u.startSynchronizeWithDraft()
+		return
+	}
 	save := u.saveEntryAction
 	if u.state.Section == appstate.SectionTemplates {
 		save = u.saveTemplateAction
@@ -140,9 +146,6 @@ func (u *ui) visibleEntryByID(id string) (entry, bool) {
 func (u *ui) confirmPendingEntryTransition() {
 	transition := u.pendingEntryTransition
 	u.clearPendingEntryTransition()
-	if transition.kind == entryTransitionPath || transition.kind == entryTransitionSection {
-		u.editingEntry = false
-	}
 	if !u.applyEntryTransition(transition) {
 		u.setKeyboardFocus(detailFocusID(u.focusedDetailFieldOrDefault()))
 	}
