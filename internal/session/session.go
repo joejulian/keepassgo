@@ -392,13 +392,26 @@ func (m *Manager) checkSynchronizationDraft(merged vault.Model) error {
 		return nil
 	}
 	entries := merged.Entries
+	staged := m.model.Entries
 	if m.syncTemplate {
 		entries = merged.Templates
+		staged = m.model.Templates
 	}
-	for _, entry := range entries {
-		if entry.ID == m.syncDraftID {
-			return nil
+	for _, draft := range staged {
+		if draft.ID != m.syncDraftID {
+			continue
 		}
+		for _, entry := range entries {
+			if entry.ID != draft.ID {
+				continue
+			}
+			entry.History, draft.History = nil, nil
+			if entriesEqual(entry, draft) {
+				return nil
+			}
+			return errors.New("another client changed this entry; the draft is still open")
+		}
+		break
 	}
 	return errors.New("another client removed the entry; the draft is still open")
 }

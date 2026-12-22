@@ -334,6 +334,33 @@ func TestSaveAndSyncDraftRemainsBoundAfterQuickLock(t *testing.T) {
 	checkEntrySyncNotes(t, "remote Bellagio vault", fixture.readRemote(t), bellagioRoute, "Use the service elevator")
 }
 
+func TestNewDraftKeepsItsIDAcrossWebDAVRetry(t *testing.T) {
+	fixture := newEntrySyncFixture(t)
+	u := fixture.openInstance(t, "Danny", appstate.SyncModeManual)
+	u.requestEntryTransition(entryTransition{kind: entryTransitionNew})
+	u.entryTitle.SetText("Ocean's spare blueprint")
+	u.startSynchronizeAction()
+	fixture.mu.Lock()
+	fixture.rejectNextPut = true
+	fixture.mu.Unlock()
+	u.saveEntryAndContinue()
+	u.applyBackgroundResult(waitForBackgroundResult(t, u))
+	draftID := u.entryID.Text()
+	if draftID == "" || !u.editingEntry || !u.pendingEntryTransition.pending() || u.state.ErrorMessage == "" {
+		t.Fatal("rejected Save and Continue: expected stable ID, editable draft, sync decision and visible error")
+	}
+	u.saveEntryAndContinue()
+	u.applyBackgroundResult(waitForBackgroundResult(t, u))
+	if u.editingEntry || u.state.ErrorMessage != "" || u.state.SelectedEntryID != draftID {
+		t.Fatalf("retry Save and Continue: editing=%t selected=%q err=%q, want saved draft %q", u.editingEntry, u.state.SelectedEntryID, u.state.ErrorMessage, draftID)
+	}
+	remote := fixture.readRemote(t)
+	entry, err := remote.EntryByID(draftID)
+	if err != nil || entry.Title != "Ocean's spare blueprint" {
+		t.Errorf("retry remote draft = %q, %v, want saved blueprint", entry.Title, err)
+	}
+}
+
 func TestFullFrameCommitsQueuedIMEEditBeforeAddEntryGuard(t *testing.T) {
 	var router input.Router
 	u := newUIWithModel("phone", vault.Model{

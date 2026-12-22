@@ -514,6 +514,10 @@ func (u *ui) startSynchronize(draft *vault.Entry) {
 			return
 		}
 		selectedID = staged.SelectedEntryID
+		if draft.ID == "" {
+			u.entryID.SetText(selectedID)
+			u.entryEditorSnapshot.ID = selectedID
+		}
 		manager.ProtectSynchronizationDraft(selectedID, u.state.Section == appstate.SectionTemplates)
 	}
 	u.runBackgroundAction("synchronize vault", func() (func() error, error) {
