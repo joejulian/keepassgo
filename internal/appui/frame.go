@@ -1457,6 +1457,9 @@ func (u *ui) handleInputUpdates(gtx layout.Context) {
 		u.toggleDetailPasswordReveal()
 	}
 	for u.toggleEntryEditPassword.Clicked(gtx) {
+		if !u.editingEntry {
+			continue
+		}
 		u.showEntryEditPassword = !u.showEntryEditPassword
 		u.entrySelectionRevision++
 		u.updateEntrySelectionOptions()

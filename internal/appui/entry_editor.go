@@ -245,8 +245,8 @@ func (u *ui) saveEntryAction() error {
 	}
 	u.editingEntry = false
 	u.clearPendingEntryTransition()
-	u.clearGeneratedPasswordDraft()
 	u.filter()
+	u.loadSelectedEntryIntoEditor()
 	u.showEntrySaveStatus()
 	return nil
 }
@@ -310,8 +310,8 @@ func (u *ui) saveTemplateAction() error {
 	}
 	u.editingEntry = false
 	u.clearPendingEntryTransition()
-	u.clearGeneratedPasswordDraft()
 	u.filter()
+	u.loadSelectedEntryIntoEditor()
 	u.showEntrySaveStatus()
 	return nil
 }

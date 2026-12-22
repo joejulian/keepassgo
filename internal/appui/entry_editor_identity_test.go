@@ -82,7 +82,7 @@ func TestEntryEditorNewDraftRotatesFocusIdentity(t *testing.T) {
 
 func TestEditPasswordRevealControlBelongsToDraft(t *testing.T) {
 	f := newEntryCopyFrame(t, vault.Model{Entries: []vault.Entry{{
-		ID: "example", Title: "Example entry", Password: "synthetic sample",
+		ID: "danny", Title: "Example entry", Password: "synthetic sample",
 	}}}, appstate.SectionEntries)
 	u := f.ui
 	u.editingEntry = true
@@ -106,6 +106,49 @@ func TestEditPasswordRevealControlBelongsToDraft(t *testing.T) {
 	f.frame()
 	if !u.showEntryEditPassword || u.entryPassword.Mask != 0 {
 		t.Fatal("new draft reveal control did not respond")
+	}
+}
+
+func TestSuccessfulSaveRetiresEditPasswordReveal(t *testing.T) {
+	item := vault.Entry{
+		ID: "danny", Title: "Example entry", Password: "synthetic sample",
+	}
+	t.Run("entry", func(t *testing.T) {
+		f := newEntryCopyFrame(t, vault.Model{Entries: []vault.Entry{item}}, appstate.SectionEntries)
+		assertSaveRetiresEditPasswordReveal(t, f, f.ui.saveEntryAction)
+	})
+	t.Run("template", func(t *testing.T) {
+		item.Path = []string{"Templates"}
+		f := newEntryCopyFrame(t, vault.Model{Templates: []vault.Entry{item}}, appstate.SectionTemplates)
+		assertSaveRetiresEditPasswordReveal(t, f, f.ui.saveTemplateAction)
+	})
+}
+
+func assertSaveRetiresEditPasswordReveal(t *testing.T, f *entryCopyFrame, save func() error) {
+	t.Helper()
+	u := f.ui
+	u.editingEntry = true
+	f.frame()
+	oldEditor := &u.entryPassword
+	oldReveal := &u.toggleEntryEditPassword
+	oldReveal.Click()
+	f.frame()
+	if oldEditor.Mask != 0 {
+		t.Fatal("fixture did not reveal the draft password")
+	}
+	u.entryTitle.SetText("Updated example")
+	if err := save(); err != nil {
+		t.Fatalf("save() = %v, want success", err)
+	}
+	f.frame()
+	if u.editingEntry || u.showEntryEditPassword || u.entryPassword.Mask == 0 {
+		t.Error("save did not close and remask the edit form")
+	}
+	if &u.entryPassword == oldEditor || &u.toggleEntryEditPassword == oldReveal || oldEditor.Text() != "" {
+		t.Error("save did not retire the draft password editor and reveal control")
+	}
+	if got := u.entryTitle.Text(); got != "Updated example" {
+		t.Errorf("title after save = %q, want Updated example", got)
 	}
 }
 
