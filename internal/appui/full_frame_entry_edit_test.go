@@ -254,6 +254,28 @@ func TestVaultLockIgnoresPendingSynchronizationResult(t *testing.T) {
 	}
 }
 
+func TestCopyDraftRequiresUnlockedVault(t *testing.T) {
+	manager := new(session.Manager)
+	if err := manager.Create(vault.Model{}, vault.MasterKey{Password: "bellagio-rehearsal"}); err != nil {
+		t.Fatalf("Create(Bellagio) = %v", err)
+	}
+	u := newUIWithState("desktop", manager, statePaths{})
+	u.editingEntry = true
+	u.entryPassword.SetText("the-pinch")
+	u.entryUsername.SetText("danny")
+	u.entryURL.SetText("https://bellagio.example.invalid")
+	writer := &memoryClipboardWriter{content: "Ocean's blueprint"}
+	u.clipboardWriter = writer
+	if err := manager.Lock(); err != nil {
+		t.Fatalf("Lock(Bellagio) = %v", err)
+	}
+	for _, target := range []clipboard.Target{clipboard.TargetUsername, clipboard.TargetPassword, clipboard.TargetURL} {
+		if err := u.copySelectedFieldAction(target); err == nil || writer.content != "Ocean's blueprint" {
+			t.Errorf("copy %s after session lock: err=%v, clipboard changed=%t", target, err, writer.content != "Ocean's blueprint")
+		}
+	}
+}
+
 func TestFullFrameCommitsQueuedIMEEditBeforeAddEntryGuard(t *testing.T) {
 	var router input.Router
 	u := newUIWithModel("phone", vault.Model{
