@@ -504,21 +504,12 @@ func (u *ui) startSynchronize(draft *vault.Entry) {
 
 	selectedID := u.state.SelectedEntryID
 	if draft != nil {
-		staged := appstate.State{Session: manager}
-		stage := staged.StageEntry
-		if u.state.Section == appstate.SectionTemplates {
-			stage = staged.StageTemplate
-		}
-		if err := stage(*draft); err != nil {
+		var err error
+		selectedID, err = u.stageSynchronizationDraft(manager, *draft)
+		if err != nil {
 			u.state.ErrorMessage = u.describeActionError("save entry", err)
 			return
 		}
-		selectedID = staged.SelectedEntryID
-		if draft.ID == "" {
-			u.entryID.SetText(selectedID)
-			u.entryEditorSnapshot.ID = selectedID
-		}
-		manager.ProtectSynchronizationDraft(selectedID, u.state.Section == appstate.SectionTemplates)
 	}
 	u.runBackgroundAction("synchronize vault", func() (func() error, error) {
 		var (
@@ -563,6 +554,25 @@ func (u *ui) startSynchronize(draft *vault.Entry) {
 			return nil
 		}, nil
 	})
+}
+
+func (u *ui) stageSynchronizationDraft(manager *session.Manager, draft vault.Entry) (string, error) {
+	staged := appstate.State{Session: manager}
+	template := u.state.Section == appstate.SectionTemplates
+	stage := staged.StageEntry
+	if template {
+		stage = staged.StageTemplate
+	}
+	if err := stage(draft); err != nil {
+		return "", err
+	}
+	id := staged.SelectedEntryID
+	if draft.ID == "" {
+		u.entryID.SetText(id)
+		u.entryEditorSnapshot.ID = id
+	}
+	manager.ProtectSynchronizationDraft(id, template)
+	return id, nil
 }
 
 func (u *ui) openAdvancedSyncDialog() {
