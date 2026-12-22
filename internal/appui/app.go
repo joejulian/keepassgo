@@ -3387,15 +3387,19 @@ func outlinedFieldStateWithPrefs(gtx layout.Context, prefs accessibilityPreferen
 		size.Y = appearance.MinHeight
 	}
 	gtx.Constraints.Min = size
+	// Stack measures the editor first. Expanded decorations must use that
+	// measured size, which can exceed the field's minimum for multiline text.
 	return layout.Stack{}.Layout(gtx,
 		layout.Expanded(func(gtx layout.Context) layout.Dimensions {
+			size := gtx.Constraints.Min
 			paint.FillShape(gtx.Ops, color.NRGBA{R: 255, G: 253, B: 249, A: 255}, clip.Rect{Max: size}.Op())
 			return layout.Dimensions{Size: size}
 		}),
 		layout.Expanded(func(gtx layout.Context) layout.Dimensions {
-			return drawFocusOutline(gtx, appearance, size)
+			return drawFocusOutline(gtx, appearance, gtx.Constraints.Min)
 		}),
 		layout.Expanded(func(gtx layout.Context) layout.Dimensions {
+			size := gtx.Constraints.Min
 			paint.FillShape(gtx.Ops, appearance.BorderColor, clip.Rect{Max: image.Pt(size.X, 1)}.Op())
 			paint.FillShape(gtx.Ops, appearance.BorderColor, clip.Rect{Min: image.Pt(0, size.Y-1), Max: image.Pt(size.X, size.Y)}.Op())
 			paint.FillShape(gtx.Ops, appearance.BorderColor, clip.Rect{Max: image.Pt(1, size.Y)}.Op())
