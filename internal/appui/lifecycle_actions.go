@@ -556,7 +556,9 @@ func (u *ui) startSynchronize(draft *vault.Entry) {
 			u.filter()
 			u.loadSelectedEntryIntoEditor()
 			if hasBinding {
-				u.selectedVaultRemoteSyncMode = binding.SyncMode
+				if err := u.reapplyResolvedRemoteBinding(binding, resolved); err != nil {
+					return err
+				}
 				u.noteRecentRemote(resolved.Profile.BaseURL, resolved.Profile.Path)
 			}
 			u.syncMenuOpen = false

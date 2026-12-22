@@ -1453,6 +1453,25 @@ func (s *State) ConfigureRemoteBinding(input RemoteBindingInput) (RemoteBinding,
 	return binding, nil
 }
 
+// RestoreRemoteProfile keeps a local binding usable when the peer lacks its
+// profile. An existing profile or credential entry keeps its merged contents.
+func (s *State) RestoreRemoteProfile(profile vault.RemoteProfile) error {
+	session, ok := s.Session.(MutableSession)
+	if !ok {
+		return fmt.Errorf("session is not mutable")
+	}
+	model, err := session.Current()
+	if err != nil {
+		return err
+	}
+	if _, err := model.RemoteProfileByID(profile.ID); err == nil {
+		return nil
+	}
+	model.UpsertRemoteProfile(profile)
+	session.Replace(model)
+	return s.markDirtyAndAutoSave()
+}
+
 func (s *State) RemoveRemoteBinding(binding RemoteBinding) error {
 	session, ok := s.Session.(MutableSession)
 	if !ok {

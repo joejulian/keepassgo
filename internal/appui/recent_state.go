@@ -1819,20 +1819,7 @@ func (u *ui) synchronizeSelectedRemoteBinding() (bool, error) {
 }
 
 func (u *ui) reapplyResolvedRemoteBinding(binding appstate.RemoteBinding, resolved appstate.ResolvedRemoteBinding) error {
-	_, err := u.state.ConfigureRemoteBinding(appstate.RemoteBindingInput{
-		LocalVaultPath:    binding.LocalVaultPath,
-		RemoteProfileID:   resolved.Profile.ID,
-		RemoteProfileName: resolved.Profile.Name,
-		BaseURL:           resolved.Profile.BaseURL,
-		RemotePath:        resolved.Profile.Path,
-		CredentialEntryID: resolved.Credentials.ID,
-		CredentialTitle:   resolved.Credentials.Title,
-		Username:          resolved.Credentials.Username,
-		Password:          resolved.Credentials.Password,
-		CredentialPath:    append([]string(nil), resolved.Credentials.Path...),
-		SyncMode:          binding.SyncMode,
-	})
-	if err != nil {
+	if err := u.state.RestoreRemoteProfile(resolved.Profile); err != nil {
 		return err
 	}
 	u.selectedVaultRemoteSyncMode = binding.SyncMode
