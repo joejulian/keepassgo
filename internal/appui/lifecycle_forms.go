@@ -700,11 +700,13 @@ func (u *ui) customFieldEditorPanel(gtx layout.Context) layout.Dimensions {
 									}),
 									layout.Rigid(layout.Spacer{Height: unit.Dp(6)}.Layout),
 									layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-										return labeledEditor(u.theme, "Name", u.customFieldKeys[index], false)(gtx)
+										editor := u.customFieldKeys[index]
+										return u.recordEntryEditorLayout(editor, labeledEditor(u.theme, "Name", editor, false)(gtx))
 									}),
 									layout.Rigid(layout.Spacer{Height: unit.Dp(6)}.Layout),
 									layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-										return labeledEditor(u.theme, "Value", u.customFieldValues[index], false)(gtx)
+										editor := u.customFieldValues[index]
+										return u.recordEntryEditorLayout(editor, labeledEditor(u.theme, "Value", editor, false)(gtx))
 									}),
 									layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 										if len(u.customFieldKeys) == 1 && u.customFieldKeys[index].Text() == "" && u.customFieldValues[index].Text() == "" {
@@ -1466,6 +1468,7 @@ func labeledEditorWithRealFocus(
 					ed := material.Editor(th, editor, label)
 					dims := layout.UniformInset(unit.Dp(8)).Layout(gtx, ed.Layout)
 					if u != nil {
+						u.recordEntryEditorLayout(editor, dims)
 						u.requestEditorFocusIfPending(gtx, editor)
 					}
 					return dims
@@ -1519,6 +1522,7 @@ func labeledMultilineEditorWithRealFocus(
 					ed := material.Editor(th, editor, label)
 					dims := layout.UniformInset(unit.Dp(8)).Layout(gtx, ed.Layout)
 					if u != nil {
+						u.recordEntryEditorLayout(editor, dims)
 						u.requestEditorFocusIfPending(gtx, editor)
 					}
 					return dims

@@ -216,57 +216,37 @@ const (
 )
 
 type ui struct {
-	mode                                 string
-	theme                                *material.Theme
-	fileExplorer                         *explorer.Explorer
-	logoHorizontal                       paint.ImageOp
-	splashSquare                         paint.ImageOp
-	search                               widget.Editor
-	vaultPath                            widget.Editor
-	saveAsPath                           widget.Editor
-	remoteBaseURL                        widget.Editor
-	remotePath                           widget.Editor
-	remoteUsername                       widget.Editor
-	remotePassword                       widget.Editor
-	masterPassword                       widget.Editor
-	quickUnlockSuffix                    widget.Editor
-	passkeyLabel                         widget.Editor
-	keyFilePath                          widget.Editor
-	apiTokenName                         widget.Editor
-	apiTokenClientName                   widget.Editor
-	apiTokenExpiresAt                    widget.Editor
-	apiPolicyOperation                   widget.Editor
-	apiPolicyPath                        widget.Editor
-	apiPolicyEntryID                     widget.Editor
-	securityCipher                       widget.Editor
-	securityKDF                          widget.Editor
-	entryID                              widget.Editor
-	entryTitle                           widget.Editor
-	entryUsername                        widget.Editor
-	entryPassword                        widget.Editor
-	entryURL                             widget.Editor
-	entryNotes                           widget.Editor
-	entryTags                            widget.Editor
-	entryPath                            widget.Editor
-	detailTitle                          widget.Editor
-	detailPath                           widget.Editor
-	detailUsername                       widget.Editor
-	detailURL                            widget.Editor
-	detailTags                           widget.Editor
-	detailNotes                          widget.Editor
-	detailPasswordSelection              widget.Editor
-	detailCustomFields                   map[string]*widget.Editor
-	customFieldKeys                      []*widget.Editor
-	customFieldValues                    []*widget.Editor
+	mode               string
+	theme              *material.Theme
+	fileExplorer       *explorer.Explorer
+	logoHorizontal     paint.ImageOp
+	splashSquare       paint.ImageOp
+	search             widget.Editor
+	vaultPath          widget.Editor
+	saveAsPath         widget.Editor
+	remoteBaseURL      widget.Editor
+	remotePath         widget.Editor
+	remoteUsername     widget.Editor
+	remotePassword     widget.Editor
+	masterPassword     widget.Editor
+	quickUnlockSuffix  widget.Editor
+	passkeyLabel       widget.Editor
+	keyFilePath        widget.Editor
+	apiTokenName       widget.Editor
+	apiTokenClientName widget.Editor
+	apiTokenExpiresAt  widget.Editor
+	apiPolicyOperation widget.Editor
+	apiPolicyPath      widget.Editor
+	apiPolicyEntryID   widget.Editor
+	securityCipher     widget.Editor
+	securityKDF        widget.Editor
+	*entryEditors
+	nativeEntrySelection                 bool
 	entrySelectionRevision               uint64
+	entryCopyAwaitingLayout              *widget.Editor
 	copyCustomFields                     []widget.Clickable
-	historyIndex                         widget.Editor
 	groupName                            widget.Editor
 	groupParentPath                      widget.Editor
-	passwordProfile                      widget.Editor
-	attachmentName                       widget.Editor
-	attachmentPath                       widget.Editor
-	exportAttachmentPath                 widget.Editor
 	autofillBrowserAllowlist             widget.Editor
 	autofillAppAllowlist                 widget.Editor
 	autofillPackageRules                 widget.Editor
@@ -641,28 +621,10 @@ func newUIWithState(mode string, sess appstate.CurrentSession, paths statePaths)
 		apiPolicyEntryID:         widget.Editor{SingleLine: true, Submit: false},
 		securityCipher:           widget.Editor{SingleLine: true, Submit: false},
 		securityKDF:              widget.Editor{SingleLine: true, Submit: false},
-		entryID:                  widget.Editor{SingleLine: true, Submit: false},
-		entryTitle:               widget.Editor{SingleLine: true, Sensitive: true},
-		entryUsername:            widget.Editor{SingleLine: true, Sensitive: true},
-		entryPassword:            widget.Editor{SingleLine: true, Sensitive: true, Mask: '•', InputHint: key.HintPassword},
-		entryURL:                 widget.Editor{SingleLine: true, Sensitive: true},
-		entryNotes:               widget.Editor{Sensitive: true},
-		entryTags:                widget.Editor{SingleLine: true, Sensitive: true},
-		entryPath:                widget.Editor{SingleLine: true, Sensitive: true},
-		detailTitle:              widget.Editor{SingleLine: true, ReadOnly: true, Sensitive: true},
-		detailPath:               widget.Editor{SingleLine: true, ReadOnly: true, Sensitive: true},
-		detailUsername:           widget.Editor{SingleLine: true, ReadOnly: true, Sensitive: true},
-		detailURL:                widget.Editor{SingleLine: true, ReadOnly: true, Sensitive: true},
-		detailTags:               widget.Editor{SingleLine: true, ReadOnly: true, Sensitive: true},
-		detailNotes:              widget.Editor{ReadOnly: true, Sensitive: true},
-		detailPasswordSelection:  widget.Editor{ReadOnly: true, Sensitive: true},
-		historyIndex:             widget.Editor{SingleLine: true, Submit: false},
+		entryEditors:             newEntryEditors(),
+		nativeEntrySelection:     runtime.GOOS == "android",
 		groupName:                widget.Editor{SingleLine: true, Submit: false},
 		groupParentPath:          widget.Editor{SingleLine: true, Submit: false},
-		passwordProfile:          widget.Editor{SingleLine: true, Submit: false},
-		attachmentName:           widget.Editor{SingleLine: true, Submit: false},
-		attachmentPath:           widget.Editor{SingleLine: true, Submit: false},
-		exportAttachmentPath:     widget.Editor{SingleLine: true, Submit: false},
 		autofillBrowserAllowlist: widget.Editor{SingleLine: false, Submit: false},
 		autofillAppAllowlist:     widget.Editor{SingleLine: false, Submit: false},
 		autofillPackageRules:     widget.Editor{SingleLine: false, Submit: false},
@@ -766,6 +728,7 @@ func newUIWithState(mode string, sess appstate.CurrentSession, paths statePaths)
 	u.securityKDF.SetText(vault.KDFArgon2)
 	u.keyboardFocus = focusSearch
 	u.setCustomFieldRows(nil)
+	u.updateEntrySelectionOptions()
 	u.loadRecentVaults()
 	u.loadRecentRemotes()
 	if u.hasLegacyRecentRemoteCredentialMigration() {
@@ -960,7 +923,6 @@ func (u *ui) showAboutSection() {
 }
 
 func (u *ui) applySectionTransition(section appstate.Section) {
-	u.resetPasswordPeek()
 	if section == appstate.SectionEntries {
 		u.state.ShowSection(section)
 		u.mainMenuOpen = false
@@ -971,6 +933,7 @@ func (u *ui) applySectionTransition(section appstate.Section) {
 	u.rememberEntriesSectionState()
 	u.editingEntry = false
 	u.state.ShowSection(section)
+	u.loadSelectedEntryIntoEditor()
 	u.mainMenuOpen = false
 	if section == appstate.SectionAPITokens {
 		u.loadSelectedAPITokenIntoEditor()
@@ -1014,17 +977,21 @@ func (u *ui) resetPasswordPeek() {
 	u.updateEntryPasswordPresentation()
 	u.revealedCustomFields = map[string]bool{}
 	for _, editor := range u.detailCustomFields {
-		*editor = widget.Editor{ReadOnly: true, Sensitive: true}
+		u.retireEntryEditor(editor)
 	}
 	u.detailCustomFields = nil
-	u.detailPasswordSelection = widget.Editor{ReadOnly: true, Sensitive: true}
+	u.detailPasswordSelection = widget.Editor{ReadOnly: true}
+	u.configureEntrySelection(&u.detailPasswordSelection)
+	u.detailPasswordSelection.ContextSelection = false
 }
 
 func (u *ui) toggleDetailPasswordReveal() {
 	u.entrySelectionRevision++
 	u.showPassword = !u.showPassword
 	if !u.showPassword {
-		u.detailPasswordSelection = widget.Editor{ReadOnly: true, Sensitive: true}
+		u.detailPasswordSelection = widget.Editor{ReadOnly: true}
+		u.configureEntrySelection(&u.detailPasswordSelection)
+		u.detailPasswordSelection.ContextSelection = false
 	}
 }
 
@@ -2426,7 +2393,7 @@ func (u *ui) detailTitleRow(item entry, metrics detailViewMetrics) layout.Widget
 		ed := material.Editor(u.theme, &u.detailTitle, "")
 		ed.TextSize = metrics.titleSize
 		ed.Color = accentColor
-		return ed.Layout(gtx)
+		return u.recordEntryEditorLayout(&u.detailTitle, ed.Layout(gtx))
 	}
 }
 
@@ -2436,7 +2403,9 @@ func (u *ui) detailCompactCopyRow(item entry) layout.Widget {
 			u.syncDetailEditor(&u.detailTitle, item.Title, true)
 			ed := material.Editor(u.theme, &u.detailTitle, "")
 			ed.TextSize = unit.Sp(16)
-			return recycleDetailTitle(gtx, u.theme, ed.Layout)
+			return recycleDetailTitle(gtx, u.theme, func(gtx layout.Context) layout.Dimensions {
+				return u.recordEntryEditorLayout(&u.detailTitle, ed.Layout(gtx))
+			})
 		}
 		if !u.usesCompactViewport() {
 			return layout.Dimensions{}
@@ -2502,11 +2471,7 @@ func (u *ui) syncDetailEditor(editor *widget.Editor, text string, singleLine boo
 	editor.ReadOnly = true
 	editor.SingleLine = singleLine
 	editor.Submit = false
-	if runtime.GOOS == "android" {
-		editor.ContextSelection = true
-		editor.SelectAllOnTripleClick = true
-		editor.Sensitive = true
-	}
+	u.configureEntrySelection(editor)
 	if editor.Text() != text {
 		editor.SetText(text)
 	}
@@ -2530,7 +2495,7 @@ func (u *ui) detailSelectableLine(label, value string, editor *widget.Editor, si
 				if gtx.Constraints.Max.X <= gtx.Dp(unit.Dp(460)) {
 					ed.TextSize = unit.Sp(15)
 				}
-				return ed.Layout(gtx)
+				return u.recordEntryEditorLayout(editor, ed.Layout(gtx))
 			}),
 		)
 	}
@@ -2667,7 +2632,8 @@ func (u *ui) detailCustomFieldEditor(key string) *widget.Editor {
 	}
 	editor := u.detailCustomFields[key]
 	if editor == nil {
-		editor = &widget.Editor{ReadOnly: true, Sensitive: true}
+		editor = &widget.Editor{ReadOnly: true}
+		u.configureEntrySelection(editor)
 		u.detailCustomFields[key] = editor
 	}
 	return editor
@@ -2698,7 +2664,7 @@ func (u *ui) detailExtraStrings() []extraStringView {
 func (u *ui) toggleExtraStringReveal(key string) {
 	u.entrySelectionRevision++
 	if editor := u.detailCustomFields[key]; editor != nil {
-		*editor = widget.Editor{ReadOnly: true, Sensitive: true}
+		u.retireEntryEditor(editor)
 		delete(u.detailCustomFields, key)
 	}
 	if u.revealedCustomFields == nil {

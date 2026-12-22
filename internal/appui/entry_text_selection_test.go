@@ -21,6 +21,8 @@ import (
 
 func TestEntryEditorsKeepIMEPrivacyAcrossRevealAndReset(t *testing.T) {
 	u := newUIWithModel("phone", vault.Model{})
+	u.nativeEntrySelection = true
+	u.updateEntrySelectionOptions()
 	u.appendCustomFieldRow("Vault route", "Bellagio")
 	customView := u.detailCustomFieldEditor("Vault route")
 	for _, editor := range []*widget.Editor{
@@ -39,15 +41,23 @@ func TestEntryEditorsKeepIMEPrivacyAcrossRevealAndReset(t *testing.T) {
 	}
 	u.toggleDetailPasswordReveal()
 	u.toggleDetailPasswordReveal()
-	u.resetPasswordPeek()
-	u.resetViewSelectionEditors()
+	oldDraft := &u.entryPassword
+	oldDraft.SetText("Bellagio rehearsal")
+	u.requestFocus(oldDraft)
+	u.loadSelectedEntryIntoEditor()
+	if &u.entryPassword == oldDraft || oldDraft.Text() != "" || u.pendingFocusEditor == oldDraft {
+		t.Error("reload retained the retired draft password editor or its pending focus")
+	}
 	if ed := &u.entryPassword; !ed.Sensitive || ed.Mask == 0 || ed.InputHint != key.HintPassword {
 		t.Errorf("hidden draft password: Sensitive=%v Mask=%q InputHint=%v, want true, nonzero, HintPassword", ed.Sensitive, ed.Mask, ed.InputHint)
 	}
-	for _, editor := range []*widget.Editor{&u.detailPasswordSelection, &u.detailNotes, customView, u.detailCustomFieldEditor("Vault route")} {
+	for _, editor := range []*widget.Editor{&u.detailPasswordSelection, &u.detailNotes, u.detailCustomFieldEditor("Vault route")} {
 		if !editor.Sensitive || !editor.ReadOnly {
 			t.Errorf("reset view editor: Sensitive=%v ReadOnly=%v, want both true", editor.Sensitive, editor.ReadOnly)
 		}
+	}
+	if old := customView; old.Text() != "" || old == u.detailCustomFields["Vault route"] {
+		t.Error("reload did not retire the original custom view editor")
 	}
 }
 
@@ -164,6 +174,15 @@ func (f *entryCopyFrame) frame() {
 
 func (f *entryCopyFrame) queueCopy(t *testing.T, editor *widget.Editor, start, end int) {
 	t.Helper()
+	menu := f.openSelectionMenu(t, editor, start, end)
+	if !f.router.QueueContextToolbarAction(menu.Generation, key.ContextActionCopy) {
+		t.Fatalf("QueueContextToolbarAction(Copy, range %d:%d) rejected for menu %+v", start, end, menu)
+	}
+}
+
+func (f *entryCopyFrame) openSelectionMenu(t *testing.T, editor *widget.Editor, start, end int) input.ContextMenuState {
+	t.Helper()
+	f.ui.nativeEntrySelection = true
 	editor.ContextSelection = true
 	// Use a collapsed caret only to locate the word in window coordinates.
 	// The touch hold creates the selection and makes the toolbar visible.
@@ -189,9 +208,10 @@ func (f *entryCopyFrame) queueCopy(t *testing.T, editor *widget.Editor, start, e
 		t.Fatalf("touch hold at rune %d selected range %d:%d, want %d:%d", at, a, b, start, end)
 	}
 	menu := f.router.ContextMenu()
-	if !menu.Show || !f.router.QueueContextToolbarAction(menu.Generation, key.ContextActionCopy) {
-		t.Fatalf("QueueContextToolbarAction(Copy, range %d:%d) rejected, want visible toolbar with Copy (menu %+v)", start, end, menu)
+	if !menu.Show || menu.Actions&key.ContextActionCopy == 0 {
+		t.Fatalf("ContextMenu() for range %d:%d = %+v, want visible toolbar with Copy", start, end, menu)
 	}
+	return menu
 }
 
 func TestEntrySelectionCopyAfterRowSwitch(t *testing.T) {

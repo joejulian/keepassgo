@@ -28,10 +28,12 @@ var pendingSharedLookupURLPattern = regexp.MustCompile(`https?://[^\s<>"']+`)
 func (u *ui) finishOpeningVault() error {
 	u.editingEntry = false
 	u.clearPendingEntryTransition()
+	u.rotateEntryEditors()
 	if err := u.state.RepairEntryIDs(); err != nil {
 		return err
 	}
 	u.filter()
+	u.populateEntryEditors()
 	u.beginMobileSession()
 	u.refreshMobileAutofillAfterUnlock()
 	return nil

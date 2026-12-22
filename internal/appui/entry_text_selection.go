@@ -1,7 +1,6 @@
 package appui
 
 import (
-	"runtime"
 	"slices"
 	"strings"
 
@@ -14,6 +13,71 @@ import (
 	"git.julianfamily.org/keepassgo/internal/session"
 	"git.julianfamily.org/keepassgo/internal/vault"
 )
+
+// Addressable widgets are their Gio event tags. Replace this entire set when
+// the draft or view changes owner, so old events and editor history cannot
+// follow a new entry that happens to use the same field.
+type entryEditors struct {
+	entryID, entryTitle, entryUsername, entryPassword, entryURL widget.Editor
+	entryNotes, entryTags, entryPath, passwordProfile           widget.Editor
+	detailTitle, detailPath, detailUsername, detailURL          widget.Editor
+	detailTags, detailNotes, detailPasswordSelection            widget.Editor
+	historyIndex, attachmentName, attachmentPath                widget.Editor
+	exportAttachmentPath                                        widget.Editor
+	detailCustomFields                                          map[string]*widget.Editor
+	customFieldKeys, customFieldValues                          []*widget.Editor
+}
+
+func newEntryEditors() *entryEditors {
+	return &entryEditors{
+		entryID:                 widget.Editor{SingleLine: true},
+		entryTitle:              widget.Editor{SingleLine: true},
+		entryUsername:           widget.Editor{SingleLine: true},
+		entryPassword:           widget.Editor{SingleLine: true, Mask: '•', InputHint: key.HintPassword},
+		entryURL:                widget.Editor{SingleLine: true},
+		entryTags:               widget.Editor{SingleLine: true},
+		entryPath:               widget.Editor{SingleLine: true},
+		passwordProfile:         widget.Editor{SingleLine: true},
+		detailTitle:             widget.Editor{SingleLine: true, ReadOnly: true},
+		detailPath:              widget.Editor{SingleLine: true, ReadOnly: true},
+		detailUsername:          widget.Editor{SingleLine: true, ReadOnly: true},
+		detailURL:               widget.Editor{SingleLine: true, ReadOnly: true},
+		detailTags:              widget.Editor{SingleLine: true, ReadOnly: true},
+		detailNotes:             widget.Editor{ReadOnly: true},
+		detailPasswordSelection: widget.Editor{ReadOnly: true},
+		historyIndex:            widget.Editor{SingleLine: true},
+		attachmentName:          widget.Editor{SingleLine: true},
+		attachmentPath:          widget.Editor{SingleLine: true},
+		exportAttachmentPath:    widget.Editor{SingleLine: true},
+	}
+}
+
+func (u *ui) retireEntryEditor(editor *widget.Editor) {
+	if u.pendingFocusEditor == editor {
+		u.pendingFocusEditor = nil
+	}
+	*editor = widget.Editor{}
+}
+
+func (u *ui) rotateEntryEditors() {
+	profile := u.passwordProfile.Text()
+	for _, editor := range u.draftSelectionEditors() {
+		u.retireEntryEditor(editor)
+	}
+	for _, editor := range u.viewSelectionEditors() {
+		u.retireEntryEditor(editor)
+	}
+	for _, editor := range []*widget.Editor{&u.entryID, &u.historyIndex, &u.attachmentName, &u.attachmentPath, &u.exportAttachmentPath} {
+		u.retireEntryEditor(editor)
+	}
+	u.entryEditors = newEntryEditors()
+	u.passwordProfile.SetText(profile)
+	u.resetPasswordPeek()
+	u.clearGeneratedPasswordDraft()
+	u.selectedHistoryIndex = -1
+	u.entryEditorSnapshot = vault.Entry{}
+	u.updateEntrySelectionOptions()
+}
 
 func (u *ui) draftSelectionEditors() []*widget.Editor {
 	editors := []*widget.Editor{
@@ -40,12 +104,6 @@ func (u *ui) fixedViewSelectionEditors() []*widget.Editor {
 	}
 }
 
-func (u *ui) resetViewSelectionEditors() {
-	for _, editor := range u.fixedViewSelectionEditors() {
-		*editor = widget.Editor{ReadOnly: true, Sensitive: true}
-	}
-}
-
 func (u *ui) updateEntryPasswordPresentation() {
 	// Mask and keyboard hint track visibility. Sensitive does not.
 	u.entryPassword.Mask = '•'
@@ -58,21 +116,25 @@ func (u *ui) updateEntryPasswordPresentation() {
 
 func (u *ui) updateEntrySelectionOptions() {
 	u.updateEntryPasswordPresentation()
-	if runtime.GOOS != "android" {
+	if !u.nativeEntrySelection {
 		return
 	}
 	for _, editor := range u.draftSelectionEditors() {
-		editor.ContextSelection = true
-		editor.SelectAllOnTripleClick = true
-		editor.Sensitive = true
+		u.configureEntrySelection(editor)
 	}
 	for _, editor := range u.viewSelectionEditors() {
-		editor.ContextSelection = true
-		editor.SelectAllOnTripleClick = true
-		editor.Sensitive = true
+		u.configureEntrySelection(editor)
 	}
 	if !u.showPassword {
 		u.detailPasswordSelection.ContextSelection = false
+	}
+}
+
+func (u *ui) configureEntrySelection(editor *widget.Editor) {
+	if u.nativeEntrySelection {
+		editor.ContextSelection = true
+		editor.SelectAllOnTripleClick = true
+		editor.Sensitive = true
 	}
 }
 
@@ -229,8 +291,16 @@ func (u *ui) customSelectionMatchesView(editor *widget.Editor, item *vault.Entry
 	return false
 }
 
+func (u *ui) recordEntryEditorLayout(editor *widget.Editor, dims layout.Dimensions) layout.Dimensions {
+	if u.entryCopyAwaitingLayout == editor && dims.Size.X > 0 && dims.Size.Y > 0 {
+		u.entryCopyAwaitingLayout = nil
+	}
+	return dims
+}
+
 func (u *ui) consumeEntrySelectionCopy(gtx layout.Context, request entrySelectionCopy) {
-	if request.editor == nil || !gtx.Focused(request.editor) {
+	if request.editor == nil || !gtx.FocusedForAction(request.editor) ||
+		(u.pendingFocusEditor != nil && u.pendingFocusEditor != request.editor) {
 		return
 	}
 	text := u.entrySelectionText(request)

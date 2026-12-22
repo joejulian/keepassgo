@@ -248,7 +248,6 @@ func (u *ui) prepareLockedUI() {
 	u.requestMasterPassFocus = !quickUnlock
 	u.requestQuickUnlockFocus = quickUnlock && !u.mobileSession.biometricAvailable && u.quickUnlockSuffixAvailable()
 	u.adoptStateCurrentPath()
-	u.resetPasswordPeek()
 	u.editingEntry = false
 	u.clearPendingEntryTransition()
 	u.filter()

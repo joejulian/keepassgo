@@ -41,26 +41,15 @@ func (u *ui) attachmentInput() (string, []byte, error) {
 }
 
 func (u *ui) loadSelectedEntryIntoEditor() {
-	u.resetViewSelectionEditors()
-	u.resetPasswordPeek()
-	u.clearGeneratedPasswordDraft()
-	u.selectedHistoryIndex = -1
-	u.historyIndex.SetText("")
+	u.rotateEntryEditors()
+	u.populateEntryEditors()
+}
 
+func (u *ui) populateEntryEditors() {
 	item, ok := u.selectedEntry()
 	if !ok {
-		u.entryID.SetText("")
-		u.entryTitle.SetText("")
-		u.entryUsername.SetText("")
-		u.entryPassword.SetText("")
-		u.entryURL.SetText("")
-		u.entryNotes.SetText("")
-		u.entryTags.SetText("")
 		u.entryPath.SetText(strings.Join(u.displayPath(), " / "))
 		u.setCustomFieldRows(nil)
-		u.attachmentName.SetText("")
-		u.attachmentPath.SetText("")
-		u.exportAttachmentPath.SetText("")
 		u.snapshotEntryEditor()
 		return
 	}
@@ -74,9 +63,6 @@ func (u *ui) loadSelectedEntryIntoEditor() {
 	u.entryTags.SetText(strings.Join(item.Tags, ", "))
 	u.entryPath.SetText(strings.Join(u.displayEntryPath(item.Path), " / "))
 	u.setCustomFieldRows(item.Fields)
-	u.attachmentName.SetText("")
-	u.attachmentPath.SetText("")
-	u.exportAttachmentPath.SetText("")
 	u.snapshotEntryEditor()
 }
 
@@ -140,9 +126,11 @@ func (u *ui) setCustomFieldRows(fields map[string]string) {
 
 func (u *ui) appendCustomFieldRow(key, value string) {
 	u.entrySelectionRevision++
-	keyEditor := &widget.Editor{SingleLine: true, Sensitive: true}
+	keyEditor := &widget.Editor{SingleLine: true}
+	u.configureEntrySelection(keyEditor)
 	keyEditor.SetText(key)
-	valueEditor := &widget.Editor{Sensitive: true}
+	valueEditor := &widget.Editor{}
+	u.configureEntrySelection(valueEditor)
 	valueEditor.SetText(value)
 	u.customFieldKeys = append(u.customFieldKeys, keyEditor)
 	u.customFieldValues = append(u.customFieldValues, valueEditor)
@@ -157,6 +145,8 @@ func (u *ui) removeCustomFieldRow(index int) {
 		return
 	}
 	u.entrySelectionRevision++
+	u.retireEntryEditor(u.customFieldKeys[index])
+	u.retireEntryEditor(u.customFieldValues[index])
 	u.customFieldKeys = slices.Delete(u.customFieldKeys, index, index+1)
 	u.customFieldValues = slices.Delete(u.customFieldValues, index, index+1)
 	u.removeCustomFields = append(u.removeCustomFields[:index], u.removeCustomFields[index+1:]...)
@@ -173,7 +163,8 @@ func (u *ui) ensureCustomFieldRowControls() {
 		values := make([]*widget.Editor, len(u.customFieldKeys))
 		copy(values, u.customFieldValues)
 		for i := len(u.customFieldValues); i < len(values); i++ {
-			values[i] = &widget.Editor{Sensitive: true}
+			values[i] = &widget.Editor{}
+			u.configureEntrySelection(values[i])
 		}
 		u.customFieldValues = values
 	}

@@ -733,6 +733,7 @@ func (u *ui) layout(gtx layout.Context) layout.Dimensions {
 	u.handleGroupClicks(gtx)
 	u.handleInputUpdates(gtx)
 	u.updateViewportLayoutMode(gtx)
+	u.entryCopyAwaitingLayout = selectionCopy.editor
 	u.frameInsetPx = gtx.Dp(unit.Dp(16))
 	inset := layout.UniformInset(unit.Dp(16))
 	dims := layout.Stack{}.Layout(gtx,
@@ -749,7 +750,10 @@ func (u *ui) layout(gtx layout.Context) layout.Dimensions {
 		layout.Stacked(u.statusToast),
 	)
 	// Entry rows and reveal controls also handle clicks while being laid out.
-	u.consumeEntrySelectionCopy(gtx, selectionCopy)
+	if u.entryCopyAwaitingLayout == nil {
+		u.consumeEntrySelectionCopy(gtx, selectionCopy)
+	}
+	u.entryCopyAwaitingLayout = nil
 	return dims
 }
 
