@@ -2180,8 +2180,8 @@ func (u *ui) phoneSlider(gtx layout.Context) layout.Dimensions {
 			}
 		}
 	}
-	gtx.Constraints.Min.Y = gtx.Dp(unit.Dp(24))
-	gtx.Constraints.Max.Y = gtx.Dp(unit.Dp(24))
+	gtx.Constraints.Min.Y = gtx.Dp(phoneDividerHeight)
+	gtx.Constraints.Max.Y = gtx.Constraints.Min.Y
 	return layout.UniformInset(unit.Dp(2)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 		defer clip.Rect{Max: gtx.Constraints.Min}.Push(gtx.Ops).Pop()
 		u.splitDrag.Add(gtx.Ops)
@@ -3353,9 +3353,11 @@ func card(gtx layout.Context, w layout.Widget) layout.Dimensions {
 	})
 }
 
+const compactCardInset unit.Dp = 10
+
 func compactCard(gtx layout.Context, w layout.Widget) layout.Dimensions {
 	return layout.Background{}.Layout(gtx, fill(panelColor), func(gtx layout.Context) layout.Dimensions {
-		return layout.UniformInset(unit.Dp(10)).Layout(gtx, w)
+		return layout.UniformInset(compactCardInset).Layout(gtx, w)
 	})
 }
 
