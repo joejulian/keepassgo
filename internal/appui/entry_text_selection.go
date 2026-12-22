@@ -74,19 +74,24 @@ type entrySelectionCopy struct {
 	section    appstate.Section
 }
 
+func (r entrySelectionCopy) matchesCurrentSelection(u *ui) bool {
+	if r.editor == nil || r.editor.Mask != 0 || !r.editor.ContextSelection {
+		return false
+	}
+	if r.entryID != u.state.SelectedEntryID || r.editing != u.editingEntry || r.section != u.state.Section {
+		return false
+	}
+	start, end := r.editor.Selection()
+	return start == r.start && end == r.end
+}
+
+func (u *ui) canCopyEntrySelection() bool {
+	return u.loadingActionLabel == "" && !u.pendingEntryTransition.pending() && !u.mainMenuOpen &&
+		!u.securityDialogOpen && !u.syncDialogOpen && !u.remotePrefsDialogOpen
+}
+
 func (u *ui) entrySelectionText(request entrySelectionCopy) string {
-	editor := request.editor
-	if editor == nil || editor.Mask != 0 || !editor.ContextSelection {
-		return ""
-	}
-	if request.entryID != u.state.SelectedEntryID || request.editing != u.editingEntry || request.section != u.state.Section {
-		return ""
-	}
-	if start, end := editor.Selection(); start != request.start || end != request.end {
-		return ""
-	}
-	if u.loadingActionLabel != "" || u.pendingEntryTransition.pending() || u.mainMenuOpen ||
-		u.securityDialogOpen || u.syncDialogOpen || u.remotePrefsDialogOpen {
+	if !request.matchesCurrentSelection(u) || !u.canCopyEntrySelection() {
 		return ""
 	}
 	model, err := u.state.Session.Current()
@@ -95,6 +100,7 @@ func (u *ui) entrySelectionText(request entrySelectionCopy) string {
 		// deferred selection copy in a concurrently API-managed session.
 		return ""
 	}
+	editor := request.editor
 	if u.editingEntry {
 		if !slices.Contains(u.draftSelectionEditors(), editor) {
 			return ""
@@ -109,30 +115,7 @@ func (u *ui) entrySelectionText(request entrySelectionCopy) string {
 }
 
 func (u *ui) entrySelectionMatchesView(model vault.Model, editor *widget.Editor) bool {
-	id := u.state.SelectedEntryID
-	if id == "" {
-		return false
-	}
-	var entries []vault.Entry
-	switch u.state.Section {
-	case appstate.SectionEntries:
-		entries = model.Entries
-	case appstate.SectionTemplates:
-		entries = model.Templates
-	case appstate.SectionRecycleBin:
-		entries = model.RecycleBin
-	default:
-		return false
-	}
-	var item *vault.Entry
-	for i := range entries {
-		if entries[i].ID == id {
-			if item != nil {
-				return false
-			}
-			item = &entries[i]
-		}
-	}
+	item := u.currentEntryForSelection(model)
 	if item == nil {
 		return false
 	}
@@ -153,6 +136,38 @@ func (u *ui) entrySelectionMatchesView(model vault.Model, editor *widget.Editor)
 	case &u.detailPasswordSelection:
 		return u.showPassword && text == item.Password
 	}
+	return u.customSelectionMatchesView(editor, item)
+}
+
+func (u *ui) currentEntryForSelection(model vault.Model) *vault.Entry {
+	id := u.state.SelectedEntryID
+	if id == "" {
+		return nil
+	}
+	var entries []vault.Entry
+	switch u.state.Section {
+	case appstate.SectionEntries:
+		entries = model.Entries
+	case appstate.SectionTemplates:
+		entries = model.Templates
+	case appstate.SectionRecycleBin:
+		entries = model.RecycleBin
+	default:
+		return nil
+	}
+	var item *vault.Entry
+	for i := range entries {
+		if entries[i].ID == id {
+			if item != nil {
+				return nil
+			}
+			item = &entries[i]
+		}
+	}
+	return item
+}
+
+func (u *ui) customSelectionMatchesView(editor *widget.Editor, item *vault.Entry) bool {
 	for i := range u.detailCustomFields {
 		if editor == &u.detailCustomFields[i] {
 			fields := u.detailExtraStrings()
@@ -161,7 +176,7 @@ func (u *ui) entrySelectionMatchesView(model vault.Model, editor *widget.Editor)
 			}
 			field := fields[i]
 			value, ok := item.Fields[field.Key]
-			return ok && field.Revealed && text == value
+			return ok && field.Revealed && editor.Text() == value
 		}
 	}
 	return false
