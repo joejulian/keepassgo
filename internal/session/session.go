@@ -306,9 +306,6 @@ func PrepareRemoteBindingSynchronization(
 	if err := prepared.synchronizeRemoteBinding(client, path); err != nil {
 		return PreparedSynchronization{}, err
 	}
-	if err := prepared.Save(); err != nil {
-		return PreparedSynchronization{}, fmt.Errorf("save final synchronized vault: %w", err)
-	}
 	return PreparedSynchronization{manager: prepared}, nil
 }
 
@@ -330,6 +327,9 @@ func (m *Manager) synchronizeRemoteBinding(client webdav.Client, path string) er
 	}
 	merged, current, err := m.mergedForWebDAVPush(remote)
 	if err != nil {
+		return err
+	}
+	if err := m.checkSynchronizationDraft(merged); err != nil {
 		return err
 	}
 	local := merged

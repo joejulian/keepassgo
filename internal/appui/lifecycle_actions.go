@@ -461,11 +461,6 @@ func (u *ui) synchronizeAction() error {
 
 func (u *ui) startSynchronizeAction() {
 	if u.hasUnsavedEntryChanges() {
-		if u.selectedVaultRemoteProfileID != "" && !u.currentSessionIsRemote() {
-			u.syncMenuOpen = false
-			u.state.ErrorMessage = "Save the entry locally, then synchronize the saved vault."
-			return
-		}
 		u.requestEntryTransition(entryTransition{kind: entryTransitionSync})
 		return
 	}
@@ -505,10 +500,6 @@ func (u *ui) startSynchronize(draft *vault.Entry) {
 			u.state.ErrorMessage = u.describeActionError("synchronize vault", err)
 			return
 		}
-	}
-	if draft != nil && hasBinding {
-		u.state.ErrorMessage = "Save the entry locally, then synchronize the saved vault."
-		return
 	}
 
 	selectedID := u.state.SelectedEntryID
