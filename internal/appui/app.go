@@ -344,7 +344,6 @@ type ui struct {
 	toggleLifecycleAdvanced              widget.Clickable
 	toggleHistory                        widget.Clickable
 	togglePasswordInline                 widget.Clickable
-	toggleEntryEditPassword              widget.Clickable
 	toggleSyncPassword                   widget.Clickable
 	setStatusBannerShort                 widget.Clickable
 	setStatusBannerStandard              widget.Clickable

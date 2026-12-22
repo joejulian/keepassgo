@@ -80,6 +80,35 @@ func TestEntryEditorNewDraftRotatesFocusIdentity(t *testing.T) {
 	}
 }
 
+func TestEditPasswordRevealControlBelongsToDraft(t *testing.T) {
+	f := newEntryCopyFrame(t, vault.Model{Entries: []vault.Entry{{
+		ID: "example", Title: "Example entry", Password: "synthetic sample",
+	}}}, appstate.SectionEntries)
+	u := f.ui
+	u.editingEntry = true
+	f.frame()
+	old := &u.toggleEntryEditPassword
+	old.Click()
+	f.frame()
+	if !u.showEntryEditPassword || u.entryPassword.Mask != 0 {
+		t.Fatal("reveal control did not reveal the current draft")
+	}
+
+	u.applyEntryTransition(entryTransition{kind: entryTransitionNew})
+	f.frame()
+	if current := &u.toggleEntryEditPassword; current == old {
+		t.Fatal("new draft reused the previous draft's reveal control")
+	}
+	if u.showEntryEditPassword || u.entryPassword.Mask == 0 {
+		t.Fatal("new draft did not start masked")
+	}
+	u.toggleEntryEditPassword.Click()
+	f.frame()
+	if !u.showEntryEditPassword || u.entryPassword.Mask != 0 {
+		t.Fatal("new draft reveal control did not respond")
+	}
+}
+
 func TestEntryEditorLockRetiresQueuedIMEAndUndo(t *testing.T) {
 	f := newEntryCopyFrame(t, vault.Model{}, appstate.SectionEntries)
 	u, m, _ := newMobileSessionTestUI(t)

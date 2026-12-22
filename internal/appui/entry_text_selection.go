@@ -26,6 +26,7 @@ type entryEditors struct {
 	exportAttachmentPath                                        widget.Editor
 	detailCustomFields                                          map[string]*widget.Editor
 	customFieldKeys, customFieldValues                          []*widget.Editor
+	toggleEntryEditPassword                                     widget.Clickable
 }
 
 func newEntryEditors() *entryEditors {
