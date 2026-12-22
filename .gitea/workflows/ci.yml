@@ -27,6 +27,8 @@ env:
 jobs:
   release-plan:
     runs-on: keepassgo-android
+    container:
+      image: ghcr.io/joejulian/container-images/android-actions-runner:1.29.0-node24.22.1.buildtools.37.0.0@sha256:6986593595af3685bf855e31a87fb88b35ae310071b0d0b19b143ceb01c7d46a
     outputs:
       mode: ${{ steps.plan.outputs.mode }}
     steps:
@@ -60,6 +62,8 @@ jobs:
     needs: release-plan
     if: needs.release-plan.outputs.mode != 'skip-generated-tag'
     runs-on: keepassgo-android
+    container:
+      image: ghcr.io/joejulian/container-images/android-actions-runner:1.29.0-node24.22.1.buildtools.37.0.0@sha256:6986593595af3685bf855e31a87fb88b35ae310071b0d0b19b143ceb01c7d46a
     steps:
       - name: Checkout
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
@@ -208,6 +212,8 @@ jobs:
   build:
     needs: lint-test
     runs-on: keepassgo-android
+    container:
+      image: ghcr.io/joejulian/container-images/android-actions-runner:1.29.0-node24.22.1.buildtools.37.0.0@sha256:6986593595af3685bf855e31a87fb88b35ae310071b0d0b19b143ceb01c7d46a
     outputs:
       inputs_manifest_sha256: ${{ steps.package.outputs.inputs_manifest_sha256 }}
     steps:

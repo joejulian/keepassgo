@@ -187,8 +187,8 @@ func TestRestoreEntryVersionPromotesHistoricalVersionAndRetainsCurrentInHistory(
 	if got[0].Password != "old-token" || got[0].Notes != "Previous note" {
 		t.Fatalf("restored entry = %#v, want old-token/Previous note current version", got[0])
 	}
-	if len(got[0].History) != 1 {
-		t.Fatalf("len(History) = %d, want 1", len(got[0].History))
+	if len(got[0].History) != 2 {
+		t.Fatalf("len(History) = %d, want 2 including the original history snapshot", len(got[0].History))
 	}
 	if got[0].History[0].Password != "new-token" || got[0].History[0].Notes != "Current note" {
 		t.Fatalf("History[0] = %#v, want prior current version retained", got[0].History[0])

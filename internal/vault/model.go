@@ -342,6 +342,7 @@ func (m *Model) UpsertEntry(entry Entry) {
 		}
 
 		previous := cloneEntry(m.Entries[i])
+		previous.History = nil
 		if entry.LocationChangedAt.IsZero() {
 			entry.LocationChangedAt = previous.LocationChangedAt
 		}
@@ -510,12 +511,14 @@ func (m *Model) RestoreEntryVersion(id string, historyIndex int) error {
 		}
 
 		current := cloneEntry(m.Entries[i])
+		current.History = nil
 		restored := cloneEntry(m.Entries[i].History[historyIndex])
 		restored.ID = current.ID
-		restored.History = append([]Entry{current}, append(
-			cloneHistory(m.Entries[i].History[:historyIndex]),
-			cloneHistory(m.Entries[i].History[historyIndex+1:])...,
-		)...)
+		restored.Path = current.Path
+		restored.LocationChangedAt = current.LocationChangedAt
+		// A restore is a new edit, not a swap between current and history.
+		// Retain the preceding chain so another copy can recognize the restore.
+		restored.History = append([]Entry{current}, cloneHistory(m.Entries[i].History)...)
 		m.Entries[i] = restored
 		return nil
 	}
@@ -539,30 +542,8 @@ func (m *Model) RenameGroup(path []string, newName string) error {
 		return ErrEntryNotFound
 	}
 
-	renamed := false
 	newPath := append(append([]string(nil), path[:len(path)-1]...), newName)
-	for i := range m.Entries {
-		if !hasPathPrefix(m.Entries[i].Path, path) {
-			continue
-		}
-		m.Entries[i].Path = append(append([]string(nil), newPath...), m.Entries[i].Path[len(path):]...)
-		renamed = true
-	}
-	for i := range m.Templates {
-		if !hasPathPrefix(m.Templates[i].Path, path) {
-			continue
-		}
-		m.Templates[i].Path = append(append([]string(nil), newPath...), m.Templates[i].Path[len(path):]...)
-		renamed = true
-	}
-	for i := range m.Groups {
-		if !hasPathPrefix(m.Groups[i], path) {
-			continue
-		}
-		m.Groups[i] = append(append([]string(nil), newPath...), m.Groups[i][len(path):]...)
-		renamed = true
-	}
-	if !renamed {
+	if !m.repathGroup(path, newPath) {
 		return ErrEntryNotFound
 	}
 	return nil
@@ -593,29 +574,7 @@ func (m *Model) MoveGroup(path, parent []string) error {
 
 	groupName := path[len(path)-1]
 	newPath := append(append([]string(nil), parent...), groupName)
-	moved := false
-	for i := range m.Entries {
-		if !hasPathPrefix(m.Entries[i].Path, path) {
-			continue
-		}
-		m.Entries[i].Path = append(append([]string(nil), newPath...), m.Entries[i].Path[len(path):]...)
-		moved = true
-	}
-	for i := range m.Templates {
-		if !hasPathPrefix(m.Templates[i].Path, path) {
-			continue
-		}
-		m.Templates[i].Path = append(append([]string(nil), newPath...), m.Templates[i].Path[len(path):]...)
-		moved = true
-	}
-	for i := range m.Groups {
-		if !hasPathPrefix(m.Groups[i], path) {
-			continue
-		}
-		m.Groups[i] = append(append([]string(nil), newPath...), m.Groups[i][len(path):]...)
-		moved = true
-	}
-	if !moved {
+	if !m.repathGroup(path, newPath) {
 		return ErrEntryNotFound
 	}
 	if !groupPathExists(m.Groups, newPath) {
@@ -624,12 +583,44 @@ func (m *Model) MoveGroup(path, parent []string) error {
 	return nil
 }
 
+func (m *Model) repathGroup(path, newPath []string) bool {
+	changed := !slices.Equal(path, newPath)
+	found := false
+	for _, collection := range [][]Entry{m.Entries, m.Templates} {
+		for i := range collection {
+			entry := &collection[i]
+			if !hasPathPrefix(entry.Path, path) {
+				continue
+			}
+			found = true
+			if changed {
+				entry.Path = append(slices.Clone(newPath), entry.Path[len(path):]...)
+				entry.LocationChangedAt = nextLocationChanged(entry.LocationChangedAt)
+			}
+		}
+	}
+	for i, group := range m.Groups {
+		if !hasPathPrefix(group, path) {
+			continue
+		}
+		found = true
+		if changed {
+			m.Groups[i] = append(slices.Clone(newPath), group[len(path):]...)
+		}
+	}
+	return found
+}
+
 func (m *Model) MoveTemplate(id string, path []string) error {
 	for i := range m.Templates {
 		if m.Templates[i].ID != id {
 			continue
 		}
+		if slices.Equal(m.Templates[i].Path, path) {
+			return nil
+		}
 		m.Templates[i].Path = append([]string(nil), path...)
+		m.Templates[i].LocationChangedAt = nextLocationChanged(m.Templates[i].LocationChangedAt)
 		return nil
 	}
 	return ErrEntryNotFound

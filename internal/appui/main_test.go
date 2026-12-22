@@ -3207,8 +3207,8 @@ func TestUISynchronizeActionPullsAndPushesSavedRemoteBinding(t *testing.T) {
 	if got := u.state.ErrorMessage; got != "" {
 		t.Fatalf("startSynchronizeAction(Bellagio saved remote binding).ErrorMessage = %q, want empty", got)
 	}
-	if getCount != 2 {
-		t.Errorf("synchronizeAction(Bellagio saved remote binding) GET count = %d, want 2", getCount)
+	if getCount != 1 {
+		t.Errorf("synchronizeAction(Bellagio saved remote binding) GET count = %d, want 1", getCount)
 	}
 	if putCount != 1 {
 		t.Errorf("synchronizeAction(Bellagio saved remote binding) PUT count = %d, want 1", putCount)
