@@ -11,6 +11,7 @@ import (
 	"gioui.org/layout"
 	"gioui.org/op"
 	"gioui.org/unit"
+	"git.julianfamily.org/keepassgo/internal/appstate"
 	"git.julianfamily.org/keepassgo/internal/clipboard"
 	"git.julianfamily.org/keepassgo/internal/session"
 	"git.julianfamily.org/keepassgo/internal/vault"
@@ -291,6 +292,46 @@ func TestCopyDraftRequiresUnlockedVault(t *testing.T) {
 			t.Errorf("copy %s after session lock: err=%v, clipboard changed=%t", target, err, writer.content != "Ocean's blueprint")
 		}
 	}
+}
+
+func TestSaveAndSyncDraftRemainsBoundAfterQuickLock(t *testing.T) {
+	fixture := newEntrySyncFixture(t)
+	u := fixture.openInstance(t, "Danny", appstate.SyncModeManual)
+	u.mobileSession.bridge = &mobileSessionBridgeStub{}
+	u.state.SelectedEntryID = bellagioRoute
+	u.loadSelectedEntryIntoEditor()
+	u.editingEntry = true
+	u.entryNotes.SetText("Use the service elevator")
+	u.startSynchronizeAction()
+	if u.pendingEntryTransition.kind != entryTransitionSync {
+		t.Fatal("Synchronize with a WebDAV draft: expected a save decision")
+	}
+	u.saveEntryAndContinue()
+	result := waitForBackgroundResult(t, u)
+	if result.err != nil {
+		t.Fatalf("prepare WebDAV draft synchronization = %v", result.err)
+	}
+	if err := u.quickLockAction(); err != nil {
+		t.Fatalf("quickLockAction() = %v", err)
+	}
+	u.applyBackgroundResult(result)
+	manager := u.state.Session.(*session.Manager)
+	if !manager.IsLocked() {
+		t.Fatal("apply WebDAV result after quick lock: vault unexpectedly unlocked")
+	}
+	if err := manager.QuickUnlock(); err != nil {
+		t.Fatalf("QuickUnlock(Bellagio) = %v", err)
+	}
+	model, err := manager.Current()
+	if err != nil {
+		t.Fatalf("Current after QuickUnlock = %v", err)
+	}
+	checkEntrySyncNotes(t, "unlocked Bellagio vault", model, bellagioRoute, "Use the service elevator")
+	reopened := fixture.reopenInstance(t, "Danny")
+	if err := runEntrySync(t, reopened); err != nil {
+		t.Fatalf("Sync(Bellagio, reopen after quick lock) = %v", err)
+	}
+	checkEntrySyncNotes(t, "remote Bellagio vault", fixture.readRemote(t), bellagioRoute, "Use the service elevator")
 }
 
 func TestFullFrameCommitsQueuedIMEEditBeforeAddEntryGuard(t *testing.T) {
