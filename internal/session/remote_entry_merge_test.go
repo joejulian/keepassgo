@@ -184,64 +184,108 @@ func TestWebDAVRestorePropagatesAfterReopen(t *testing.T) {
 func TestWebDAVRestoreIsNotAnAncestorOfSiblingEdit(t *testing.T) {
 	t.Parallel()
 	const id = "bellagio-route"
-	base := vault.Model{Entries: []vault.Entry{{
-		ID: id, Notes: "Casino floor",
-		History: []vault.Entry{{ID: "roof-history", Notes: "Roof"}},
-	}}}
-	local, remote := base.Clone(), base.Clone()
-	if err := local.RestoreEntryVersion(id, 0); err != nil {
-		t.Fatalf("RestoreEntryVersion(%q, 0) = %v, want success", id, err)
-	}
-	edited := remote.Entries[0]
-	edited.Notes = "Loading dock"
-	remote.UpsertEntry(edited)
-	merged, err := mergeWebDAVPush(local, remote)
-	if err != nil {
-		t.Fatalf("mergeWebDAVPush(B[A,B], C[A,B]) = %v, want success", err)
-	}
-	entry, err := merged.EntryByID(id)
-	if err != nil {
-		t.Fatalf("EntryByID(%q) = %v, want an active entry", id, err)
-	}
-	if entry.Notes != "Roof" || !slices.ContainsFunc(entry.History, func(version vault.Entry) bool {
-		return version.Notes == edited.Notes
-	}) {
-		t.Errorf("mergeWebDAVPush(B[A,B], C[A,B]) head = %q, history count = %d, want restored Roof head and Loading dock in history", entry.Notes, len(entry.History))
+	roof := vault.Entry{ID: "roof-history", Notes: "Roof"}
+	casino := vault.Entry{ID: "casino-history", Notes: "Casino floor"}
+	for _, test := range []struct {
+		name    string
+		history []vault.Entry
+	}{
+		{name: "B[A,B] vs C[A,B]", history: []vault.Entry{roof}},
+		{name: "B[A,B,A] vs C[A,B,A]", history: []vault.Entry{roof, casino}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			base := vault.Model{Entries: []vault.Entry{{ID: id, Notes: casino.Notes, History: test.history}}}
+			local, remote := base.Clone(), base.Clone()
+			if err := local.RestoreEntryVersion(id, 0); err != nil {
+				t.Fatalf("RestoreEntryVersion(%q, 0) = %v, want success", id, err)
+			}
+			edited := remote.Entries[0]
+			edited.Notes = "Loading dock"
+			remote.UpsertEntry(edited)
+			merged, err := mergeWebDAVPush(local, remote)
+			if err != nil {
+				t.Fatalf("mergeWebDAVPush(%s) = %v, want success", test.name, err)
+			}
+			entry, err := merged.EntryByID(id)
+			if err != nil {
+				t.Fatalf("EntryByID(%q) = %v, want an active entry", id, err)
+			}
+			if entry.Notes != roof.Notes || !slices.ContainsFunc(entry.History, func(version vault.Entry) bool {
+				return version.Notes == edited.Notes
+			}) {
+				t.Errorf("mergeWebDAVPush(%s) head = %q, history count = %d, want restored Roof head and Loading dock in history", test.name, entry.Notes, len(entry.History))
+			}
+		})
 	}
 }
 
-func TestWebDAVPreservesLocalProfileEdits(t *testing.T) {
+func TestWebDAVRejectsDivergentProfilesWithoutSharedBaseline(t *testing.T) {
 	t.Parallel()
 	old := vault.RemoteProfile{ID: "bellagio", Name: "Bellagio plans", Backend: vault.RemoteBackendWebDAV, BaseURL: "https://example.invalid", Path: "older-plans.kdbx"}
 	edited := old
 	edited.Name, edited.Path = "Bellagio rehearsal", "rehearsal-plans.kdbx"
-	remoteOnly := vault.RemoteProfile{ID: "mirage", Name: "Mirage plans", Backend: vault.RemoteBackendWebDAV, BaseURL: "https://example.invalid", Path: "mirage-plans.kdbx"}
 	local := vault.Model{RemoteProfiles: []vault.RemoteProfile{edited}}
-	remote := vault.Model{RemoteProfiles: []vault.RemoteProfile{old, remoteOnly}}
+	remote := vault.Model{RemoteProfiles: []vault.RemoteProfile{old}}
 	for _, test := range []struct {
 		name  string
 		merge func(vault.Model, vault.Model) (vault.Model, error)
 	}{
 		{name: "push", merge: mergeWebDAVPush},
 		{name: "pull", merge: func(local, remote vault.Model) (vault.Model, error) {
+			// The saved local snapshot is not a shared WebDAV ancestor.
 			return mergeWebDAVPull(local, local, remote)
 		}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			merged, err := test.merge(local, remote)
-			if err != nil {
-				t.Fatalf("WebDAV %s(edited profile, stale peer) = %v, want success", test.name, err)
-			}
-			for _, want := range []vault.RemoteProfile{edited, remoteOnly} {
-				got, err := merged.RemoteProfileByID(want.ID)
-				if err != nil || got != want {
-					t.Errorf("RemoteProfileByID(%q) = (%+v, %v), want %+v", want.ID, got, err, want)
-				}
+			if _, err := test.merge(local, remote); !errors.Is(err, ErrRemoteProfileConflict) {
+				t.Errorf("WebDAV %s(divergent same-ID profiles) error = %v, want profile conflict", test.name, err)
 			}
 			if remote.RemoteProfiles[0] != old {
 				t.Error("WebDAV merge modified the input peer profile, want unchanged")
 			}
 		})
+	}
+}
+
+func TestWebDAVRestoreKeepsRecycledBranchAfterReopen(t *testing.T) {
+	t.Parallel()
+	const id = "bellagio-route"
+	const password = "Ocean's rehearsal"
+	stamp := time.Date(2026, 8, 22, 19, 0, 0, 0, time.UTC)
+	base := vault.Model{RootGroupName: "keepass", RecycleBin: []vault.Entry{{
+		ID: id, Notes: "Casino floor", Path: []string{"keepass", "Plans"}, LocationChangedAt: stamp,
+	}}}
+	restored, peer := base.Clone(), base.Clone()
+	if err := restored.RestoreEntry(id); err != nil {
+		t.Fatalf("RestoreEntry(%q) = %v, want success", id, err)
+	}
+	peer.RecycleBin[0].Notes = "Loading dock"
+	peer.RecycleBin[0].History = []vault.Entry{{ID: "roof-history", Notes: "Roof", LocationChangedAt: stamp}}
+	merged, err := mergeWebDAVPull(base, restored, peer)
+	if err != nil {
+		t.Fatalf("mergeWebDAVPull(restored route, recycled edit) = %v, want success", err)
+	}
+	var encoded bytes.Buffer
+	if err := vault.SaveKDBX(&encoded, merged, password); err != nil {
+		t.Fatalf("SaveKDBX(restored merge) = %v, want success", err)
+	}
+	reopened, err := vault.LoadKDBX(&encoded, password)
+	if err != nil {
+		t.Fatalf("LoadKDBX(restored merge) = %v, want success", err)
+	}
+	entry, err := reopened.EntryByID(id)
+	if err != nil {
+		t.Fatalf("EntryByID(%q) = %v, want an active entry", id, err)
+	}
+	var notes []string
+	for _, version := range entry.History {
+		notes = append(notes, version.Notes)
+		if len(version.History) != 0 {
+			t.Error("reopened restored history is nested, want flat")
+		}
+	}
+	if entry.Notes != "Casino floor" || !slices.Equal(notes, []string{"Loading dock", "Roof"}) || len(reopened.RecycleBin) != 0 {
+		t.Errorf("reopened restored head/history/recycled count = %q/%q/%d, want Casino floor/[Loading dock Roof]/0", entry.Notes, notes, len(reopened.RecycleBin))
 	}
 }
 
