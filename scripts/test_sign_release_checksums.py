@@ -5,11 +5,13 @@ import json
 import os
 import pathlib
 import subprocess
+import sys
 import tempfile
 import unittest
 
 
 SIGNER = pathlib.Path(__file__).resolve().with_name("sign_release_checksums.sh")
+PUBLISHER = SIGNER.with_name("gitea_release.py")
 FAKE_SIGNATURE = base64.b64encode(b"Tess signs the Bellagio manifest").decode()
 FAKE_COSIGN = """#!/usr/bin/env python3
 import json
@@ -40,6 +42,9 @@ elif args[0] == "verify-blob":
     assert Path(option("--bundle")).is_file()
     if os.environ.get("BELLAGIO_VERIFY_FAILURE"):
         sys.exit("The Bellagio rejected the signature")
+    if os.environ.get("BELLAGIO_TRUNCATE_VERIFIED_BUNDLE"):
+        bundle = Path(option("--bundle"))
+        bundle.write_bytes(bundle.read_bytes()[:-11])
 else:
     sys.exit("Unexpected Cosign command")
 """
@@ -55,19 +60,22 @@ class SignReleaseChecksumsTest(unittest.TestCase):
         self.manifest = self.dist / "checksums.txt"
         self.bundle = self.dist / "checksums.txt.sigstore.json"
         self.signature = self.dist / "checksums.txt.sig"
-        artifact = self.dist / "bellagio-blueprint.bin"
+        self.verified = self.root / "verified-release.sha256"
+        self.artifact = self.dist / "bellagio-blueprint.bin"
         payload = b"Linus maps the Bellagio vault\n"
-        artifact.write_bytes(payload)
+        self.artifact.write_bytes(payload)
         self.manifest.write_text(
-            f"{hashlib.sha256(payload).hexdigest()}  {artifact.name}\n",
+            f"{hashlib.sha256(payload).hexdigest()}  {self.artifact.name}\n",
             encoding="utf-8",
         )
-        self.public_key = self.root / "Saul's key.pub"
+        self.public_key = self.root / "cosign.pub"
         self.public_key.write_text("Saul's public verification key\n", encoding="utf-8")
         fake_cosign = self.root / "cosign"
         fake_cosign.write_text(FAKE_COSIGN, encoding="utf-8")
         fake_cosign.chmod(0o755)
-        self.bundle_json = json.dumps({"messageSignature": {"signature": FAKE_SIGNATURE}})
+        self.bundle_json = (
+            json.dumps({"messageSignature": {"signature": FAKE_SIGNATURE}}) + "\n" + " " * 10
+        )
         self.env = {
             "PATH": f"{self.root}:{os.environ['PATH']}",
             "COSIGN_KEY_B64": base64.b64encode(b"Saul's synthetic encrypted key").decode(),
@@ -77,7 +85,7 @@ class SignReleaseChecksumsTest(unittest.TestCase):
 
     def run_signer(self) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
-            [SIGNER, self.dist, self.public_key],
+            [SIGNER, self.dist, self.public_key, self.verified],
             cwd=self.root,
             env=self.env,
             capture_output=True,
@@ -88,14 +96,26 @@ class SignReleaseChecksumsTest(unittest.TestCase):
     def test_verifies_one_rekor_v1_bundle_and_exports_both_signatures(self) -> None:
         result = self.run_signer()
         self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip(), hashlib.sha256(self.verified.read_bytes()).hexdigest())
         self.assertEqual(self.bundle.read_text(encoding="utf-8"), self.bundle_json)
         self.assertEqual(self.signature.read_text(encoding="utf-8"), FAKE_SIGNATURE + "\n")
+        self.assertCountEqual(
+            self.verified.read_text(encoding="ascii").splitlines(),
+            [
+                f"{hashlib.sha256(path.read_bytes()).hexdigest()}  {path.name}"
+                for path in (
+                    self.artifact, self.manifest, self.public_key, self.bundle, self.signature
+                )
+            ],
+        )
         configure, sign, verify = [
             json.loads(line)
             for line in (self.root / "cosign-calls.jsonl").read_text().splitlines()
         ]
         config = configure[-1]
-        bundle = str(pathlib.Path(config).with_name(self.bundle.name))
+        signing_dir = pathlib.Path(config).parent
+        bundle = str(signing_dir / self.bundle.name)
+        manifest = str(signing_dir / self.manifest.name)
         self.assertEqual(configure, [
             "signing-config", "create",
             "--rekor",
@@ -105,21 +125,57 @@ class SignReleaseChecksumsTest(unittest.TestCase):
         ])
         self.assertEqual(sign, [
             "sign-blob", "--yes", "--key", "env://COSIGN_RELEASE_KEY",
-            "--signing-config", config, "--bundle", bundle, str(self.manifest),
+            "--signing-config", config, "--bundle", bundle, manifest,
         ])
         self.assertEqual(verify, [
-            "verify-blob", "--key", str(self.public_key), "--bundle", bundle,
-            str(self.manifest),
+            "verify-blob", "--key", str(signing_dir / self.public_key.name),
+            "--bundle", bundle, manifest,
         ])
-        self.assertFalse(pathlib.Path(config).parent.exists())
+        self.assertFalse(signing_dir.exists())
+
+    def test_publication_preflight_checks_the_signers_manifest(self) -> None:
+        signed = self.run_signer()
+        self.assertEqual(signed.returncode, 0, signed.stderr)
+        command = [
+            sys.executable, PUBLISHER,
+            "--check-only",
+            "--server", "Bellagio test server",
+            "--repo", "danny-ocean/bellagio",
+            "--token", "heist-movie-test-token",
+            "--tag", "v11.0.0",
+            "--verified-manifest", self.verified,
+            "--verified-manifest-sha256", signed.stdout.strip(),
+            self.artifact, self.manifest, self.public_key, self.signature, self.bundle,
+        ]
+        checked = subprocess.run(command, capture_output=True, text=True, timeout=10)
+        self.assertEqual(checked.returncode, 0, checked.stderr)
+
+        self.signature.write_bytes(self.signature.read_bytes()[:11])
+        checked = subprocess.run(command, capture_output=True, text=True, timeout=10)
+        self.assertNotEqual(checked.returncode, 0)
+        self.assertIn("local asset failed SHA-256 verification: checksums.txt.sig", checked.stderr)
 
     def assert_no_signature_outputs(self) -> None:
         self.assertFalse(self.bundle.exists())
         self.assertFalse(self.signature.exists())
+        self.assertFalse(self.verified.exists())
         self.assertEqual(list(self.dist.glob(".checksums-signing.*")), [])
 
     def test_verification_failure_leaves_no_signature_outputs(self) -> None:
         self.env["BELLAGIO_VERIFY_FAILURE"] = "1"
+        self.assertNotEqual(self.run_signer().returncode, 0)
+        self.assert_no_signature_outputs()
+
+    def test_truncated_verified_bundle_leaves_no_signature_outputs(self) -> None:
+        self.env["BELLAGIO_TRUNCATE_VERIFIED_BUNDLE"] = "1"
+        result = self.run_signer()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.stdout, "")
+        self.assertIn("checksums.txt.sigstore.json: FAILED", result.stderr)
+        self.assert_no_signature_outputs()
+
+    def test_corrupt_payload_leaves_no_signature_outputs(self) -> None:
+        self.artifact.write_bytes(b"Basher cut the blueprint short")
         self.assertNotEqual(self.run_signer().returncode, 0)
         self.assert_no_signature_outputs()
 

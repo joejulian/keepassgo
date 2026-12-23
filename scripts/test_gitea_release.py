@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import contextlib
+import hashlib
 import json
 import pathlib
 import sys
@@ -9,6 +10,7 @@ import unittest
 import urllib.error
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from unittest import mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import gitea_release  # noqa: E402
@@ -250,25 +252,29 @@ class TransactionalReleaseTest(unittest.TestCase):
         **detached_assets,
         bundle: b'{"fixture":"Tess logs the old signature"}\n',
     }
+    verified_assets = {
+        "bellagio-blueprint.bin": b"Linus maps the Bellagio vault\n",
+        "checksums.txt": b"Linus lists the heist artifacts\n",
+        "cosign.pub": unsigned_assets["cosign.pub"],
+        signature: b"Tess signs the heist manifest\n",
+        bundle: b'{"fixture":"Tess logs the new signature"}\n',
+    }
+    verified_digests = {
+        name: hashlib.sha256(payload).hexdigest()
+        for name, payload in verified_assets.items()
+    }
 
     def make_artifacts(self, directory: str) -> tuple[list[pathlib.Path], dict[str, bytes]]:
-        payloads = {
-            "bellagio-blueprint.bin": b"Linus maps the Bellagio vault\n",
-            "checksums.txt": b"Linus lists the heist artifacts\n",
-            "cosign.pub": self.unsigned_assets["cosign.pub"],
-            self.signature: b"Tess signs the heist manifest\n",
-            self.bundle: b'{"fixture":"Tess logs the new signature"}\n',
-        }
         paths = []
-        for name, payload in payloads.items():
+        for name, payload in self.verified_assets.items():
             path = pathlib.Path(directory, name)
             path.write_bytes(payload)
             paths.append(path)
-        return paths, payloads
+        return paths, self.verified_assets
 
     def replace(self, server: str, paths: list[pathlib.Path]) -> None:
         gitea_release.replace_release_assets(
-            server, self.repo, self.token, self.tag, paths
+            server, self.repo, self.token, self.tag, paths, self.verified_digests
         )
 
     def test_swaps_each_supported_asset_set_and_verifies_the_bundle(self) -> None:
@@ -382,12 +388,12 @@ class TransactionalReleaseTest(unittest.TestCase):
                     self.assertEqual(state.names_and_data(), old_payloads)
                     self.assertEqual(state.operations, [])
 
-    def test_requires_both_incoming_signatures_before_creating_release(self) -> None:
+    def test_requires_all_incoming_evidence_before_creating_release(self) -> None:
         state = BellagioReleaseState(None)
         with tempfile.TemporaryDirectory() as directory:
             paths, _ = self.make_artifacts(directory)
             with run_bellagio_server(state) as server:
-                for omitted in (self.signature, self.bundle):
+                for omitted in ("checksums.txt", self.signature, self.bundle, "cosign.pub"):
                     with self.subTest(omitted=omitted):
                         with self.assertRaisesRegex(
                             gitea_release.ReleaseTransactionError, "incoming artifacts"
@@ -396,6 +402,119 @@ class TransactionalReleaseTest(unittest.TestCase):
 
         self.assertFalse(state.release_exists)
         self.assertEqual(state.operations, [])
+
+    def test_rejects_truncated_verified_assets_before_any_mutation(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            paths, incoming = self.make_artifacts(directory)
+            for old_payloads in (None, self.unsigned_assets, self.detached_assets):
+                state = BellagioReleaseState(old_payloads)
+                with run_bellagio_server(state) as server:
+                    for path in paths:
+                        with self.subTest(asset=path.name, old_assets=old_payloads):
+                            path.write_bytes(incoming[path.name][:11])
+                            try:
+                                with self.assertRaisesRegex(
+                                    gitea_release.ReleaseTransactionError,
+                                    f"local asset failed SHA-256 verification: {path.name}",
+                                ):
+                                    self.replace(server, paths)
+                            finally:
+                                path.write_bytes(incoming[path.name])
+                            self.assertEqual(state.operations, [])
+                            self.assertEqual(state.names_and_data(), old_payloads or {})
+                            self.assertEqual(state.release_exists, old_payloads is not None)
+
+    def test_rejects_corruption_before_upload_and_rolls_back_candidates(self) -> None:
+        state = BellagioReleaseState(self.detached_assets)
+        upload_asset = gitea_release._upload_asset
+
+        def truncate_bundle(server, repo, token, release_id, path, name, expected_digest):
+            if path.name == self.bundle:
+                path.write_bytes(path.read_bytes()[:11])
+            upload_asset(server, repo, token, release_id, path, name, expected_digest)
+
+        with tempfile.TemporaryDirectory() as directory:
+            paths, _ = self.make_artifacts(directory)
+            with (
+                run_bellagio_server(state) as server,
+                mock.patch.object(gitea_release, "_upload_asset", truncate_bundle),
+            ):
+                with self.assertRaisesRegex(
+                    gitea_release.ReleaseTransactionError, "upload asset failed SHA-256"
+                ):
+                    self.replace(server, paths)
+
+        self.assertEqual(state.names_and_data(), self.detached_assets)
+        self.assertEqual(state.upload_attempts, len(paths) - 1)
+        self.assertFalse(any(operation == "rename" for operation, _ in state.operations))
+
+    def test_audits_reject_corruption_and_restore_original_assets(self) -> None:
+        download_sha256 = gitea_release._download_sha256
+        with tempfile.TemporaryDirectory() as directory:
+            for phase, asset_name, old_payloads, corrupt_remote in (
+                ("staged", self.signature, self.unsigned_assets, True),
+                ("published", self.bundle, self.detached_assets, True),
+                ("published", self.bundle, self.detached_assets, False),
+            ):
+                with self.subTest(phase=phase, asset=asset_name, corrupt_remote=corrupt_remote):
+                    paths, incoming = self.make_artifacts(directory)
+                    path = pathlib.Path(directory, asset_name)
+                    state = BellagioReleaseState(old_payloads)
+                    old_ids = set(state.assets)
+
+                    def truncate_evidence(server, token, asset):
+                        stored = state.assets[asset["id"]]
+                        target_phase = (
+                            stored["name"].startswith("candidate-")
+                            if phase == "staged"
+                            else stored["name"] == asset_name
+                        )
+                        if target_phase and stored["data"] == incoming[asset_name]:
+                            truncated = stored["data"][:11]
+                            if corrupt_remote:
+                                stored["data"] = truncated
+                            path.write_bytes(truncated)
+                        return download_sha256(server, token, asset)
+
+                    failure = phase if corrupt_remote else "local"
+                    with (
+                        run_bellagio_server(state) as server,
+                        mock.patch.object(gitea_release, "_download_sha256", truncate_evidence),
+                    ):
+                        with self.assertRaisesRegex(
+                            gitea_release.ReleaseTransactionError,
+                            f"{failure} asset failed SHA-256 verification: {asset_name}",
+                        ):
+                            self.replace(server, paths)
+
+                    self.assertEqual(state.names_and_data(), old_payloads)
+                    self.assertEqual(set(state.assets), old_ids)
+
+    def test_verified_manifest_rejects_tampering_and_duplicate_names(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            manifest = pathlib.Path(directory, "verified-release.sha256")
+            entry = f"{self.verified_digests[self.bundle]}  {self.bundle}\n".encode("ascii")
+            data = b"".join(
+                f"{digest}  {name}\n".encode("ascii")
+                for name, digest in self.verified_digests.items()
+            )
+            expected = hashlib.sha256(data).hexdigest()
+            manifest.write_bytes(data)
+            self.assertEqual(
+                gitea_release._load_verified_manifest(manifest, expected),
+                self.verified_digests,
+            )
+            manifest.write_bytes(data + entry)
+            with self.assertRaisesRegex(
+                gitea_release.ReleaseTransactionError, "manifest failed SHA-256"
+            ):
+                gitea_release._load_verified_manifest(manifest, expected)
+            with self.assertRaisesRegex(
+                gitea_release.ReleaseTransactionError, "duplicate entry"
+            ):
+                gitea_release._load_verified_manifest(
+                    manifest, hashlib.sha256(data + entry).hexdigest()
+                )
 
 
 if __name__ == "__main__":

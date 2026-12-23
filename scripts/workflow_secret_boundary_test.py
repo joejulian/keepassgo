@@ -30,7 +30,8 @@ AUTOMATIC_TOKEN_BINDING = "GITEA_TOKEN: ${{ secrets.RELEASE_GITEA_TOKEN }}"
 LEGACY_RELEASE_TOKEN = "KEEPASSGO_RELEASE_TOKEN"
 COSIGN_INSTALL_COMMAND = "scripts/install_cosign.sh /usr/local/bin/cosign"
 COSIGN_SIGN_HELPER = "scripts/sign_release_checksums.sh"
-CHECKSUM_SIGNATURES = ("checksums.txt.sig", "checksums.txt.sigstore.json")
+CHECKSUM_EVIDENCE = ("checksums.txt", "checksums.txt.sig", "checksums.txt.sigstore.json")
+VERIFIED_MANIFEST = "verified-release.sha256"
 BUILD_RUNNER_LABEL = "keepassgo-android"
 SIGNING_RUNNER_LABEL = "keepassgo-signing"
 CHECKOUT_NODE24_PIN = "3d3c42e5aac5ba805825da76410c181273ba90b1"
@@ -263,10 +264,12 @@ def assert_checksum_signing(workflow: str, path: Path) -> None:
     sign = step_block(job, sign_step)
     publish = step_block(job, publish_step)
     upload = step_block(job, upload_step)
-    sign_command = f"{COSIGN_SIGN_HELPER} {sign_dir} cosign.pub"
+    sign_command = f"{COSIGN_SIGN_HELPER} {sign_dir} cosign.pub {VERIFIED_MANIFEST}"
+    signing_digest = f'verified_manifest_sha256="$({sign_command})"'
+    sign_lines = {line.strip() for line in sign.splitlines()}
     if (
         workflow.count(COSIGN_SIGN_HELPER) != 1
-        or sign_command not in {line.strip() for line in sign.splitlines()}
+        or signing_digest not in sign_lines
         or COSIGN_INSTALL_COMMAND not in install
         or (historical and "working-directory: release-tools" not in sign)
     ):
@@ -274,15 +277,39 @@ def assert_checksum_signing(workflow: str, path: Path) -> None:
     positions = [job.index(step) for step in (install, sign, publish, upload)]
     if positions != sorted(positions):
         raise AssertionError(f"checksum signing must precede publication in {path}")
+    signing_output = 'printf \'manifest_sha256=%s\\n\' "${verified_manifest_sha256}" >> "${GITHUB_OUTPUT}"'
+    if not {"id: verified-release", signing_digest, signing_output} <= sign_lines:
+        raise AssertionError(f"signing must pin the verified release manifest in {path}")
+    if sign.index(signing_digest) > sign.index(signing_output):
+        raise AssertionError(f"the manifest digest must come from the completed signer in {path}")
+    publish_manifest = {
+        "VERIFIED_MANIFEST_SHA256: ${{ steps.verified-release.outputs.manifest_sha256 }}",
+        f"--verified-manifest {VERIFIED_MANIFEST}",
+        '--verified-manifest-sha256 "${VERIFIED_MANIFEST_SHA256}"',
+    }
+    publish_lines = {line.strip().removesuffix(" \\") for line in publish.splitlines()}
+    if not publish_manifest <= publish_lines or VERIFIED_MANIFEST in upload:
+        raise AssertionError(f"publication must use the private signing handoff in {path}")
+    if historical:
+        if "working-directory: release-tools" not in publish_lines:
+            raise AssertionError(f"historical publication must use the trusted tooling directory in {path}")
+    else:
+        preflight = '"${publisher[@]}" --check-only "${release_artifacts[@]}"'
+        if preflight not in publish_lines or publish.index(preflight) > publish.index("git push "):
+            raise AssertionError(f"automatic publication must verify assets before pushing a tag in {path}")
+
     publish_dir = sign_dir.strip('"')
-    publish_paths = {line.strip().strip('"') for line in publish.splitlines()}
+    publish_paths = {line.strip('"') for line in publish_lines}
     upload_paths = {line.strip() for line in upload.splitlines()}
-    for signature in CHECKSUM_SIGNATURES:
+    for name in CHECKSUM_EVIDENCE:
         if (
-            f"{publish_dir}/{signature}" not in publish_paths
-            or f"{upload_dir}/{signature}" not in upload_paths
+            f"{publish_dir}/{name}" not in publish_paths
+            or f"{upload_dir}/{name}" not in upload_paths
         ):
-            raise AssertionError(f"{signature} is missing from release outputs in {path}")
+            raise AssertionError(f"{name} is missing from release outputs in {path}")
+    key_path = "release-tools/cosign.pub" if historical else "cosign.pub"
+    if "cosign.pub" not in publish_paths or key_path not in upload_paths:
+        raise AssertionError(f"the verification key is missing from release outputs in {path}")
 
 
 def main() -> None:

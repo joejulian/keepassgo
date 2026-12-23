@@ -4,15 +4,21 @@ import hashlib
 import json
 import mimetypes
 import pathlib
+import re
 import sys
 import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
+from collections.abc import Mapping
+from types import MappingProxyType
 
 
 SIGNATURE_ASSET = "checksums.txt.sig"
 BUNDLE_ASSET = "checksums.txt.sigstore.json"
+REQUIRED_EVIDENCE = {"checksums.txt", SIGNATURE_ASSET, BUNDLE_ASSET, "cosign.pub"}
+SHA256 = re.compile(r"[0-9a-f]{64}")
+MANIFEST_ENTRY = re.compile(rb"([0-9a-f]{64})  ([A-Za-z0-9][A-Za-z0-9._-]*)")
 
 
 class ReleaseTransactionError(RuntimeError):
@@ -117,13 +123,17 @@ def _upload_asset(
     release_id: int,
     path: pathlib.Path,
     name: str,
+    expected_digest: str,
 ) -> None:
+    data = path.read_bytes()
+    if hashlib.sha256(data).hexdigest() != expected_digest:
+        raise ReleaseTransactionError(f"upload asset failed SHA-256 verification: {path.name}")
     query = urllib.parse.urlencode({"name": name})
     url = f"{_repo_base(server, repo)}/releases/{release_id}/assets?{query}"
     content_type = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
     req = urllib.request.Request(
         url,
-        data=path.read_bytes(),
+        data=data,
         headers={
             "Authorization": f"token {token}",
             "Accept": "application/json",
@@ -207,6 +217,41 @@ def _local_sha256(path: pathlib.Path) -> str:
         while chunk := artifact.read(1024 * 1024):
             digest.update(chunk)
     return digest.hexdigest()
+
+
+def _load_verified_manifest(path: pathlib.Path, expected_digest: str) -> Mapping[str, str]:
+    if not SHA256.fullmatch(expected_digest) or not path.is_file():
+        raise ReleaseTransactionError("missing verified release manifest or invalid signing digest")
+    data = path.read_bytes()
+    if hashlib.sha256(data).hexdigest() != expected_digest:
+        raise ReleaseTransactionError("verified release manifest failed SHA-256 verification")
+    digests = {}
+    for line in data.splitlines():
+        entry = MANIFEST_ENTRY.fullmatch(line)
+        if entry is None:
+            raise ReleaseTransactionError("invalid entry in verified release manifest")
+        digest, name = (value.decode("ascii") for value in entry.groups())
+        if name in digests:
+            raise ReleaseTransactionError(f"duplicate entry in verified release manifest: {name}")
+        digests[name] = digest
+    return MappingProxyType(digests)
+
+
+def _verify_local_assets(paths: list[pathlib.Path], digests: Mapping[str, str]) -> None:
+    names = {path.name for path in paths}
+    if len(names) != len(paths):
+        raise ReleaseTransactionError("incoming artifacts have duplicate basenames")
+    if not REQUIRED_EVIDENCE <= names:
+        raise ReleaseTransactionError(
+            "incoming artifacts must include checksums.txt, both signatures, and cosign.pub"
+        )
+    if names != set(digests):
+        raise ReleaseTransactionError("incoming artifacts do not match verified release manifest")
+    for path in paths:
+        if not path.is_file():
+            raise ReleaseTransactionError(f"missing regular release asset: {path.name}")
+        if _local_sha256(path) != digests[path.name]:
+            raise ReleaseTransactionError(f"local asset failed SHA-256 verification: {path.name}")
 
 
 def _assets_by_name(assets: list[dict]) -> dict[str, dict]:
@@ -332,16 +377,13 @@ def replace_release_assets(
     token: str,
     tag: str,
     paths: list[pathlib.Path],
+    expected_digests: Mapping[str, str],
 ) -> None:
+    digests = MappingProxyType(dict(expected_digests))
+    _verify_local_assets(paths, digests)
     incoming_names = [path.name for path in paths]
-    if len(incoming_names) != len(set(incoming_names)):
-        raise ReleaseTransactionError("incoming artifacts have duplicate basenames")
     incoming_name_set = set(incoming_names)
     signature_assets = {SIGNATURE_ASSET, BUNDLE_ASSET}
-    if not signature_assets <= incoming_name_set:
-        raise ReleaseTransactionError(
-            "incoming artifacts must include the detached signature and Sigstore bundle"
-        )
 
     release, created = _get_or_create_release_with_status(server, repo, token, tag)
     release_id = release.get("id")
@@ -391,6 +433,7 @@ def replace_release_assets(
                 release_id,
                 path,
                 candidate_name_by_final[path.name],
+                digests[path.name],
             )
 
         staged_release = _release_by_tag(server, repo, token, tag)
@@ -408,15 +451,15 @@ def replace_release_assets(
         candidate_ids = {
             _asset_id(asset) for asset in candidate_assets_by_final.values()
         }
-        for path in paths:
+        for name, expected_digest in digests.items():
             remote_digest = _download_sha256(
                 server,
                 token,
-                candidate_assets_by_final[path.name],
+                candidate_assets_by_final[name],
             )
-            if remote_digest != _local_sha256(path):
+            if remote_digest != expected_digest:
                 raise ReleaseTransactionError(
-                    f"staged asset failed SHA-256 verification: {path.name}"
+                    f"staged asset failed SHA-256 verification: {name}"
                 )
     except Exception:
         _restore_after_failure(
@@ -462,16 +505,18 @@ def replace_release_assets(
         )
         _require_exact_names(swapped_assets, expected_swapped_names, "swapped")
         swapped_by_name = _assets_by_name(swapped_assets)
-        for path in paths:
+        for name, expected_digest in digests.items():
             remote_digest = _download_sha256(
                 server,
                 token,
-                swapped_by_name[path.name],
+                swapped_by_name[name],
             )
-            if remote_digest != _local_sha256(path):
+            if remote_digest != expected_digest:
                 raise ReleaseTransactionError(
-                    f"published asset failed SHA-256 verification: {path.name}"
+                    f"published asset failed SHA-256 verification: {name}"
                 )
+        # The workflow also uploads the local files as CI artifacts.
+        _verify_local_assets(paths, digests)
     except Exception:
         _restore_after_failure(
             server,
@@ -515,16 +560,22 @@ def main() -> int:
     parser.add_argument("--repo", required=True)
     parser.add_argument("--token", required=True)
     parser.add_argument("--tag", required=True)
+    parser.add_argument("--verified-manifest", type=pathlib.Path, required=True)
+    parser.add_argument("--verified-manifest-sha256", required=True)
+    parser.add_argument("--check-only", action="store_true")
     parser.add_argument("artifacts", nargs="+")
     args = parser.parse_args()
 
     paths = [pathlib.Path(p) for p in args.artifacts]
-    missing = [str(p) for p in paths if not p.is_file()]
-    if missing:
-        print(f"missing artifacts: {', '.join(missing)}", file=sys.stderr)
+    try:
+        digests = _load_verified_manifest(args.verified_manifest, args.verified_manifest_sha256)
+        if args.check_only:
+            _verify_local_assets(paths, digests)
+        else:
+            replace_release_assets(args.server, args.repo, args.token, args.tag, paths, digests)
+    except (OSError, ReleaseTransactionError) as err:
+        print(err, file=sys.stderr)
         return 1
-
-    replace_release_assets(args.server, args.repo, args.token, args.tag, paths)
     return 0
 
 

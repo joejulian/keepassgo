@@ -1,9 +1,22 @@
 # Verify release downloads
 
 Download the release files you need and their `checksums.txt` manifest into
-the same directory. Save the verification key as `cosign.pub` in that directory.
-Get [`cosign.pub`](../cosign.pub) from a trusted KeePassGO source revision for
-the release.
+the same directory. Get the verification key from the trusted source revision
+that signed the release. Save the key as `cosign.pub` in your download directory.
+
+For an [audited historical rebuild](../.gitea/workflows/rebuild-release.yml),
+use [`cosign.pub`](../cosign.pub) from the trusted `main` tooling revision that
+ran the rebuild. That revision signs the rebuilt artifacts for the historical tag.
+The original `v0.8.3` tag has no key. Tags `v0.9.0` through `v0.9.7` carry
+retired keys.
+
+The current rebuild key comes from signed commit
+`3b2e1e3f7e4efb881c314667f4e0dc1070570cbe`. From your download directory,
+get that key from a trusted KeePassGO checkout:
+
+```sh
+git -C /path/to/keepassgo show 3b2e1e3f7e4efb881c314667f4e0dc1070570cbe:cosign.pub > cosign.pub
+```
 
 ## Verify the checksum manifest
 
