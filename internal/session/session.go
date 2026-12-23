@@ -39,7 +39,10 @@ type Manager struct {
 	encoded        []byte
 	// baseline is an immutable encrypted image read from or written to the
 	// configured source. Lock snapshots and unsaved re-encryption are not revisions.
-	baseline      []byte
+	baseline []byte
+	// localRevision captures the resolved destination of the local I/O
+	// that established the baseline, not a later resolution of m.path.
+	localRevision localVaultRevision
 	remoteClient  *webdav.Client
 	remotePath    string
 	remoteVersion webdav.Version
@@ -70,6 +73,7 @@ type PreparedLocalOpen struct {
 	Encoded   []byte
 	VaultRoot string
 	Warning   string
+	target    string
 }
 
 type PreparedRemoteOpen struct {
@@ -142,7 +146,7 @@ func (m *Manager) saveLocalSecuritySettings() error {
 		return ErrNoPath
 	}
 	// Preserve the existing symlink, if any, as for local synchronization.
-	path, err := filepath.EvalSymlinks(m.path)
+	path, err := resolveLocalVaultTarget(m.path)
 	if err != nil {
 		return fmt.Errorf("resolve vault before saving security settings: %w", err)
 	}
@@ -169,7 +173,7 @@ func (m *Manager) saveLocalSecuritySettings() error {
 	if err := replaceFileAtomically(path, encoded); err != nil {
 		return fmt.Errorf("save vault security settings: %w", err)
 	}
-	m.setPersistedBytes(encoded)
+	m.setLocalPersistedBytes(path, encoded)
 	return nil
 }
 
@@ -255,6 +259,7 @@ func (m *Manager) Create(model vault.Model, key vault.MasterKey) error {
 	m.vaultRoot = root
 	m.encoded = encoded.Bytes()
 	m.baseline = nil
+	m.localRevision = localVaultRevision{}
 	m.lastRemotePush = nil
 	m.localCachePath = ""
 	m.localCacheRevision = localVaultRevision{}
@@ -427,7 +432,7 @@ func (m *Manager) synchronizeRemoteBinding(client webdav.Client, path string) er
 		return ErrNoPath
 	}
 	// The local save path may be a symlink. Replace its target, not the link.
-	localPath, err := filepath.EvalSymlinks(m.path)
+	localPath, err := resolveLocalVaultTarget(m.path)
 	if err != nil {
 		return fmt.Errorf("resolve local vault before WebDAV sync: %w", err)
 	}
@@ -461,7 +466,7 @@ func (m *Manager) synchronizeRemoteBinding(client webdav.Client, path string) er
 		return fmt.Errorf("remote sync succeeded but updating the local cache failed: %w", err)
 	}
 	m.model, m.locked = local, false
-	m.setPersistedBytes(encodedLocal)
+	m.setLocalPersistedBytes(localPath, encodedLocal)
 	return nil
 }
 
@@ -676,7 +681,7 @@ func (m *Manager) AdoptRemoteTarget(client webdav.Client, path string) error {
 		return fmt.Errorf("cannot adopt remote %s without a matching successful push", path)
 	}
 	if !m.IsRemote() {
-		m.localCacheRevision = captureLocalVaultRevision(m.path, m.baseline)
+		m.localCacheRevision = m.localRevision
 	}
 	m.localCachePath = m.LocalVaultPath()
 	m.remoteClient = &client
@@ -684,6 +689,7 @@ func (m *Manager) AdoptRemoteTarget(client webdav.Client, path string) error {
 	m.remoteVersion = pushed.version
 	m.requireRemoteETag = true
 	m.path = ""
+	m.localRevision = localVaultRevision{}
 	m.baseline = pushed.image
 	m.lastRemotePush = nil
 	return nil
@@ -822,11 +828,23 @@ func (m *Manager) QuickUnlockWithSuffix(suffix string) error {
 }
 
 func PrepareLocalOpen(path string, key vault.MasterKey) (PreparedLocalOpen, error) {
-	content, err := os.ReadFile(path)
+	target, content, err := readLocalVaultImage(path)
 	if err != nil {
-		return PreparedLocalOpen{}, fmt.Errorf("read %s: %w", path, err)
+		return PreparedLocalOpen{}, err
 	}
-	return prepareLocalOpenContent(path, content, key)
+	return prepareLocalOpenContent(path, target, content, key)
+}
+
+func readLocalVaultImage(path string) (string, []byte, error) {
+	target, err := resolveLocalVaultTarget(path)
+	if err != nil {
+		return "", nil, fmt.Errorf("resolve %s: %w", path, err)
+	}
+	content, err := os.ReadFile(target)
+	if err != nil {
+		return "", nil, fmt.Errorf("read %s: %w", path, err)
+	}
+	return target, content, nil
 }
 
 // LocalPasskeyUnlockOptions reads the public passkey metadata from a local
@@ -848,19 +866,19 @@ func LocalPasskeyUnlockOptions(path string) ([]passkey.Enrollment, error) {
 // PrepareLocalPasskeyOpen unwraps a local KDBX master key with authenticator
 // output and decodes the same file snapshot into a result for the UI thread.
 func PrepareLocalPasskeyOpen(path string, credentialID, prfOutput []byte) (PreparedLocalOpen, error) {
-	content, err := os.ReadFile(path)
+	target, content, err := readLocalVaultImage(path)
 	if err != nil {
-		return PreparedLocalOpen{}, fmt.Errorf("read %s: %w", path, err)
+		return PreparedLocalOpen{}, err
 	}
 	key, err := vault.UnlockMasterKeyWithPasskey(bytes.NewReader(content), credentialID, prfOutput)
 	if err != nil {
 		return PreparedLocalOpen{}, fmt.Errorf("unlock %s with passkey: %w", path, err)
 	}
 	defer clear(key.KeyFileData)
-	return prepareLocalOpenContent(path, content, key)
+	return prepareLocalOpenContent(path, target, content, key)
 }
 
-func prepareLocalOpenContent(path string, content []byte, key vault.MasterKey) (PreparedLocalOpen, error) {
+func prepareLocalOpenContent(path, target string, content []byte, key vault.MasterKey) (PreparedLocalOpen, error) {
 	model, config, err := vault.LoadKDBXWithConfig(bytes.NewReader(content), key)
 	if err != nil {
 		return PreparedLocalOpen{}, fmt.Errorf("open %s: %w", path, err)
@@ -871,7 +889,7 @@ func prepareLocalOpenContent(path string, content []byte, key vault.MasterKey) (
 		logVaultModel("vault compatibility repair started", "open", "local", model)
 		migrated, err := encodeModelWithConfig(model, key, config)
 		if err == nil {
-			err = replaceFileAtomically(path, migrated)
+			err = replaceFileAtomically(target, migrated)
 		}
 		if err != nil {
 			slog.Warn("vault compatibility repair could not be saved", "source", "local")
@@ -893,6 +911,7 @@ func prepareLocalOpenContent(path string, content []byte, key vault.MasterKey) (
 		Encoded:   content,
 		VaultRoot: vaultview.KeepassRoot,
 		Warning:   warning,
+		target:    target,
 	}, nil
 }
 
@@ -982,7 +1001,7 @@ func (m *Manager) ApplyPreparedLocalOpen(prepared PreparedLocalOpen) {
 	m.path = prepared.Path
 	m.key = cloneMasterKey(prepared.Key)
 	m.vaultRoot = prepared.VaultRoot
-	m.setPersistedBytes(prepared.Encoded)
+	m.setLocalPersistedBytes(prepared.target, prepared.Encoded)
 	m.locked = false
 	m.quickLocked = false
 	m.clearRemoteTarget()
@@ -995,6 +1014,7 @@ func (m *Manager) ApplyPreparedRemoteOpen(prepared PreparedRemoteOpen) {
 	m.key = cloneMasterKey(prepared.Key)
 	m.vaultRoot = prepared.VaultRoot
 	m.setPersistedBytes(prepared.Encoded)
+	m.localRevision = localVaultRevision{}
 	m.locked = false
 	m.quickLocked = false
 	m.clearRemoteTarget()
@@ -1065,7 +1085,8 @@ func (m *Manager) saveToPath(path string) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return fmt.Errorf("create parent dir for %s: %w", path, err)
 	}
-	if err := os.WriteFile(path, encoded, 0o600); err != nil {
+	target, err := writeLocalVaultImage(path, encoded)
+	if err != nil {
 		return fmt.Errorf("write %s: %w", path, err)
 	}
 
@@ -1074,13 +1095,38 @@ func (m *Manager) saveToPath(path string) error {
 		// WebDAV source. The copy is not a revision of that source.
 		m.encoded = encoded
 	} else {
-		m.setPersistedBytes(encoded)
+		m.setLocalPersistedBytes(target, encoded)
 	}
 	return nil
 }
 
 func (m *Manager) setPersistedBytes(encoded []byte) {
 	m.encoded, m.baseline = encoded, encoded
+}
+
+func (m *Manager) setLocalPersistedBytes(target string, encoded []byte) {
+	m.setPersistedBytes(encoded)
+	m.localRevision = localVaultRevision{target: target, image: encoded}
+}
+
+func writeLocalVaultImage(path string, encoded []byte) (string, error) {
+	target, err := resolveLocalVaultTarget(path)
+	if errors.Is(err, os.ErrNotExist) {
+		if _, statErr := os.Lstat(path); errors.Is(statErr, os.ErrNotExist) {
+			dir, dirErr := resolveLocalVaultTarget(filepath.Dir(path))
+			if dirErr != nil {
+				return "", dirErr
+			}
+			target, err = filepath.Join(dir, filepath.Base(path)), nil
+		}
+	}
+	if err != nil {
+		return "", err
+	}
+	if err := os.WriteFile(target, encoded, 0o600); err != nil {
+		return "", err
+	}
+	return target, nil
 }
 
 func cloneMasterKey(key vault.MasterKey) vault.MasterKey {
@@ -1110,12 +1156,12 @@ func (m *Manager) synchronizeLocal() error {
 		return err
 	}
 
-	content, err := os.ReadFile(m.path)
+	target, content, err := readLocalVaultImage(m.path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return m.saveToPath(m.path)
 		}
-		return fmt.Errorf("read %s: %w", m.path, err)
+		return err
 	}
 
 	latest, config, err := vault.LoadKDBXWithConfig(bytes.NewReader(content), m.key)
@@ -1141,13 +1187,13 @@ func (m *Manager) synchronizeLocal() error {
 	if err := vault.SaveKDBXWithConfigAndKey(&encoded, merged, m.key, config); err != nil {
 		return fmt.Errorf("encode synchronized vault: %w", err)
 	}
-	if err := os.WriteFile(m.path, encoded.Bytes(), 0o600); err != nil {
+	if err := os.WriteFile(target, encoded.Bytes(), 0o600); err != nil {
 		return fmt.Errorf("write synchronized %s: %w", m.path, err)
 	}
 
 	m.model = merged
 	m.config = config
-	m.setPersistedBytes(encoded.Bytes())
+	m.setLocalPersistedBytes(target, encoded.Bytes())
 	m.locked = false
 	return nil
 }
@@ -1330,6 +1376,7 @@ func (m *Manager) persistMergedToCurrentSource(merged vault.Model) error {
 	if err != nil {
 		return err
 	}
+	var localTarget string
 	switch {
 	case m.remoteClient != nil && m.remotePath != "":
 		expected, err := m.expectedRemoteWriteVersion()
@@ -1357,7 +1404,8 @@ func (m *Manager) persistMergedToCurrentSource(merged vault.Model) error {
 		if err := os.MkdirAll(filepath.Dir(m.path), 0o700); err != nil {
 			return fmt.Errorf("create parent dir for %s: %w", m.path, err)
 		}
-		if err := os.WriteFile(m.path, encoded, 0o600); err != nil {
+		localTarget, err = writeLocalVaultImage(m.path, encoded)
+		if err != nil {
 			return fmt.Errorf("write synchronized %s: %w", m.path, err)
 		}
 	default:
@@ -1365,7 +1413,11 @@ func (m *Manager) persistMergedToCurrentSource(merged vault.Model) error {
 	}
 	m.model = merged
 	m.vaultRoot = vaultview.KeepassRoot
-	m.setPersistedBytes(encoded)
+	if localTarget != "" {
+		m.setLocalPersistedBytes(localTarget, encoded)
+	} else {
+		m.setPersistedBytes(encoded)
+	}
 	m.locked = false
 	return nil
 }

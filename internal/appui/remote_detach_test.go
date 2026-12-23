@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -16,6 +17,131 @@ import (
 	"git.julianfamily.org/keepassgo/internal/vaultview"
 	"git.julianfamily.org/keepassgo/internal/webdav"
 )
+
+func TestUIStopRemoteSyncClearsAutomaticAssociationsOnRestart(t *testing.T) {
+	t.Parallel()
+	u, manager, peer, key := openAdoptedBellagioVault(t)
+	binding, _ := u.selectedVaultRemoteBinding()
+	model, err := manager.Current()
+	if err != nil {
+		t.Fatal(err)
+	}
+	profile, err := model.RemoteProfileByID(binding.RemoteProfileID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	equivalent := profile
+	equivalent.ID, equivalent.Name = "crew-copy", "Crew copy"
+	equivalent.BaseURL += "/"
+	equivalent.Path = "/" + equivalent.Path
+	mirage := vault.RemoteProfile{
+		ID: "mirage", Name: "Mirage", Backend: vault.RemoteBackendWebDAV,
+		BaseURL: "https://mirage.example.invalid", Path: "vaults/mirage.kdbx",
+	}
+	model.UpsertRemoteProfile(equivalent)
+	model.UpsertRemoteProfile(mirage)
+	manager.Replace(model)
+	automatic := string(appstate.SyncModeAutomaticOnOpenSave)
+	alias := filepath.Join(filepath.Dir(binding.LocalVaultPath), "crew-alias.kdbx")
+	if err := os.Symlink(binding.LocalVaultPath, alias); err != nil {
+		if errors.Is(err, os.ErrPermission) {
+			t.Skipf("cannot create symlink: %v", err)
+		}
+		t.Fatal(err)
+	}
+	otherVault := filepath.Join(t.TempDir(), "terry.kdbx")
+	other := recentRemoteRecord{
+		BaseURL: profile.BaseURL, Path: "vaults/terry.kdbx", LocalVaultPath: otherVault,
+		RemoteProfileID: binding.RemoteProfileID, CredentialEntryID: binding.CredentialEntryID, SyncMode: automatic,
+	}
+	u.recentRemotes = append(u.recentRemotes, recentRemoteRecord{
+		BaseURL: equivalent.BaseURL, Path: equivalent.Path, LocalVaultPath: alias,
+		RemoteProfileID: equivalent.ID, CredentialEntryID: binding.CredentialEntryID, SyncMode: automatic,
+	}, recentRemoteRecord{
+		BaseURL: mirage.BaseURL, Path: mirage.Path, LocalVaultPath: binding.LocalVaultPath,
+		RemoteProfileID: mirage.ID, CredentialEntryID: binding.CredentialEntryID, SyncMode: automatic,
+	}, other)
+	if err := u.saveRecentRemotes(); err != nil {
+		t.Fatal(err)
+	}
+	requests := peer.requests
+	if err := u.removeSelectedRemoteBindingAction(); err != nil {
+		t.Fatal(err)
+	}
+	if peer.requests != requests {
+		t.Error("Stop contacted the remote peer")
+	}
+	reopened := &session.Manager{}
+	restarted := newUIWithSession("phone", reopened, statePaths{RecentRemotesPath: u.recentRemotesPath})
+	if record, ok := restarted.boundRecentRemoteForLocalVault(alias); ok {
+		t.Fatalf("restarted crew alias still has a binding to the equivalent target: %q", record.RemoteProfileID)
+	}
+	if record, ok := restarted.boundRecentRemoteForLocalVault(binding.LocalVaultPath); !ok ||
+		record.RemoteProfileID != mirage.ID || record.SyncMode != string(appstate.SyncModeManual) {
+		t.Fatalf("restarted Bellagio association = %q (%q), want manual Mirage", record.RemoteProfileID, record.SyncMode)
+	}
+	if record, ok := restarted.boundRecentRemoteForLocalVault(otherVault); !ok ||
+		record.RemoteProfileID != other.RemoteProfileID || record.CredentialEntryID != other.CredentialEntryID || record.SyncMode != automatic {
+		t.Errorf("restarted Terry association changed: profile=%q, mode=%q", record.RemoteProfileID, record.SyncMode)
+	}
+	restarted.setSelectedVaultPath(binding.LocalVaultPath)
+	restarted.masterPassword.SetText(key.Password)
+	if err := restarted.openVaultAction(); err != nil {
+		t.Fatalf("restarted Open(Bellagio) = %v, want local open", err)
+	}
+	if reopened.IsRemote() || restarted.selectedVaultRemoteSyncMode != appstate.SyncModeManual {
+		t.Fatal("restarted Open(Bellagio) reactivated automatic sync")
+	}
+	if err := restarted.saveAction(); err != nil {
+		t.Errorf("restarted Save(Bellagio) = %v, want local save", err)
+	}
+	local, err := reopened.Current()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{equivalent.ID, mirage.ID} {
+		if _, err := local.RemoteProfileByID(id); err != nil {
+			t.Errorf("reopened profile %q lookup = %v, want preserved profile", id, err)
+		}
+	}
+	if _, err := local.EntryByID(binding.CredentialEntryID); err != nil {
+		t.Errorf("reopened credential lookup = %v, want preserved entry", err)
+	}
+}
+
+func TestUIStopRemoteSyncReportsRecentSettingsPersistenceFailure(t *testing.T) {
+	t.Parallel()
+	u, manager, peer, key := openAdoptedBellagioVault(t)
+	binding, _ := u.selectedVaultRemoteBinding()
+	u.recentRemotes[0].SyncMode = string(appstate.SyncModeAutomaticOnOpenSave)
+	if err := u.saveRecentRemotes(); err != nil {
+		t.Fatal(err)
+	}
+	settingsPath := u.recentRemotesPath
+	// A directory at the destination makes publication fail even as root.
+	u.recentRemotesPath = t.TempDir()
+	requests := peer.requests
+	u.runAction("remove remote sync binding", u.removeSelectedRemoteBindingAction)
+	if u.state.StatusMessage != "" || !strings.Contains(u.state.ErrorMessage, "automatic sync may resume after restart") {
+		t.Errorf("Stop with settings persistence failure: status=%q, error=%q; want partial completion warning",
+			u.state.StatusMessage, u.state.ErrorMessage)
+	}
+	if manager.IsRemote() || u.state.Dirty || manager.LocalVaultPath() != binding.LocalVaultPath || peer.requests != requests {
+		t.Error("settings failure did not leave the current session detached and saved offline")
+	}
+	if _, ok := u.boundRecentRemoteForLocalVault(binding.LocalVaultPath); ok {
+		t.Error("settings failure left a binding active in the current process")
+	}
+	local := reopenDetachedBellagio(t, binding.LocalVaultPath, key)
+	if _, err := local.RemoteProfileByID(binding.RemoteProfileID); !errors.Is(err, vault.ErrRemoteProfileNotFound) {
+		t.Errorf("locally saved profile lookup = %v, want detached", err)
+	}
+	restarted := newUIWithSession("phone", &session.Manager{}, statePaths{RecentRemotesPath: settingsPath})
+	if record, ok := restarted.boundRecentRemoteForLocalVault(binding.LocalVaultPath); !ok ||
+		record.SyncMode != string(appstate.SyncModeAutomaticOnOpenSave) {
+		t.Error("fixture did not retain stale settings on disk after publication failed")
+	}
+}
 
 func TestUIStopRemoteSyncReturnsAdoptedSessionToImportedVault(t *testing.T) {
 	t.Parallel()

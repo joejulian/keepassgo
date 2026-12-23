@@ -37,12 +37,16 @@ func (m *Manager) createLocal(
 		return "", err
 	}
 
-	path, err := publishNewVault(path, next.encoded, useAvailableName, publish)
+	dir := filepath.Dir(path)
+	target, err := publishNewVault(path, next.encoded, useAvailableName, publish)
 	if err != nil {
 		return "", err
 	}
+	if filepath.Base(target) != filepath.Base(path) {
+		path = filepath.Join(dir, filepath.Base(target))
+	}
 	next.path = path
-	next.setPersistedBytes(next.encoded)
+	next.setLocalPersistedBytes(target, next.encoded)
 	*m = next
 	return path, nil
 }
@@ -52,6 +56,11 @@ func publishNewVault(path string, content []byte, useAvailableName bool, publish
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", fmt.Errorf("create parent directory for new vault: %w", err)
 	}
+	dir, err := resolveLocalVaultTarget(dir)
+	if err != nil {
+		return "", fmt.Errorf("resolve parent directory for new vault: %w", err)
+	}
+	path = filepath.Join(dir, filepath.Base(path))
 	staged, err := stageVaultFile(path, content)
 	if err != nil {
 		return "", err

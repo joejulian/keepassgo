@@ -195,18 +195,35 @@ func (u *ui) saveRecentVaults() {
 	_ = os.WriteFile(u.recentVaultsPath, content, 0o600)
 }
 
-func (u *ui) saveRecentRemotes() {
+func (u *ui) saveRecentRemotes() error {
 	if strings.TrimSpace(u.recentRemotesPath) == "" {
-		return
+		return nil
 	}
-	if err := os.MkdirAll(filepath.Dir(u.recentRemotesPath), 0o700); err != nil {
-		return
+	dir := filepath.Dir(u.recentRemotesPath)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
 	}
 	content, err := json.MarshalIndent(u.recentRemotes, "", "  ")
 	if err != nil {
-		return
+		return err
 	}
-	_ = os.WriteFile(u.recentRemotesPath, content, 0o600)
+	file, err := os.CreateTemp(dir, ".keepassgo-remotes-*")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = os.Remove(file.Name()) }()
+	if _, err := file.Write(content); err != nil {
+		_ = file.Close()
+		return err
+	}
+	if err := file.Sync(); err != nil {
+		_ = file.Close()
+		return err
+	}
+	if err := file.Close(); err != nil {
+		return err
+	}
+	return os.Rename(file.Name(), u.recentRemotesPath)
 }
 
 func (u *ui) loadUIPreferences() {
@@ -1109,22 +1126,40 @@ func (u *ui) saveCurrentRemoteBindingAction() error {
 	return nil
 }
 
-func (u *ui) stripRecentRemoteBinding(binding appstate.RemoteBinding) {
+func (u *ui) stopRecentRemoteBindings(binding appstate.RemoteBinding, profile vault.RemoteProfile) {
 	localPath := strings.TrimSpace(binding.LocalVaultPath)
-	profileID := strings.TrimSpace(binding.RemoteProfileID)
+	target := resolvedRecentLocalPath(localPath)
 	for i := range u.recentRemotes {
 		record := &u.recentRemotes[i]
-		if strings.TrimSpace(record.LocalVaultPath) != localPath {
+		recordPath := strings.TrimSpace(record.LocalVaultPath)
+		if recordPath != localPath && (target == "" || resolvedRecentLocalPath(recordPath) != target) {
 			continue
 		}
-		if strings.TrimSpace(record.RemoteProfileID) != profileID {
-			continue
+		// Use the same slash equivalence as the WebDAV request URL builder.
+		if strings.TrimSpace(record.RemoteProfileID) == binding.RemoteProfileID ||
+			(strings.TrimRight(strings.TrimSpace(record.BaseURL), "/") == strings.TrimRight(profile.BaseURL, "/") &&
+				strings.TrimLeft(strings.TrimSpace(record.Path), "/") == strings.TrimLeft(profile.Path, "/")) {
+			record.LocalVaultPath = ""
+			record.RemoteProfileID = ""
+			record.CredentialEntryID = ""
+			record.SyncMode = ""
+		} else if normalizeUISyncMode(appstate.SyncMode(strings.TrimSpace(record.SyncMode))) == appstate.SyncModeAutomaticOnOpenSave {
+			// Keep other targets available, but don't let one take over on restart.
+			record.SyncMode = string(appstate.SyncModeManual)
 		}
-		record.LocalVaultPath = ""
-		record.RemoteProfileID = ""
-		record.CredentialEntryID = ""
-		record.SyncMode = ""
 	}
+}
+
+func resolvedRecentLocalPath(path string) string {
+	if path == "" {
+		return ""
+	}
+	path, err := filepath.Abs(path)
+	if err != nil {
+		return ""
+	}
+	target, _ := filepath.EvalSymlinks(path)
+	return target
 }
 
 func (u *ui) removeSelectedRemoteBindingAction() error {
@@ -1132,16 +1167,23 @@ func (u *ui) removeSelectedRemoteBindingAction() error {
 	if !ok {
 		return fmt.Errorf("no saved remote sync target is selected")
 	}
+	profile := u.remoteProfileMap()[binding.RemoteProfileID]
 	if err := u.state.RemoveRemoteBinding(binding); err != nil {
 		return err
 	}
-	u.stripRecentRemoteBinding(binding)
-	u.saveRecentRemotes()
+	u.stopRecentRemoteBindings(binding, profile)
 	u.selectedVaultRemoteProfileID = ""
 	u.selectedVaultRemoteCredentialEntryID = ""
 	u.selectedVaultRemoteSyncMode = appstate.SyncModeManual
 	u.remoteUsername.SetText("")
 	u.remotePassword.SetText("")
+	if err := u.saveRecentRemotes(); err != nil {
+		return fmt.Errorf("vault saved locally and current session detached, but recent remote settings could not be saved; automatic sync may resume after restart: %w", err)
+	}
+	if _, ok := u.boundRecentRemoteForLocalVault(binding.LocalVaultPath); ok {
+		u.showStatusMessage("Automatic remote sync is stopped for this vault. Other saved targets are still available manually.")
+		return nil
+	}
 	u.showStatusMessage("Remote sync is no longer set up for this vault.")
 	return nil
 }
