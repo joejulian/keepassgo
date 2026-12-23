@@ -1825,36 +1825,52 @@ func migrationDeferredWarning(err error) string {
 }
 
 func replaceFileAtomically(path string, content []byte) (returnErr error) {
-	dir := filepath.Dir(path)
-	temporary, err := os.CreateTemp(dir, ".keepassgo-vault-*")
+	temporaryPath, err := stageVaultFile(path, content)
 	if err != nil {
-		return fmt.Errorf("create temporary vault file: %w", err)
+		return err
 	}
-	temporaryPath := temporary.Name()
 	defer func() {
 		if err := os.Remove(temporaryPath); err != nil && !errors.Is(err, os.ErrNotExist) && returnErr == nil {
 			returnErr = fmt.Errorf("remove temporary vault file: %w", err)
 		}
 	}()
-	if err := temporary.Chmod(0o600); err != nil {
-		_ = temporary.Close()
-		return fmt.Errorf("secure temporary vault file: %w", err)
-	}
-	if _, err := temporary.Write(content); err != nil {
-		_ = temporary.Close()
-		return fmt.Errorf("write temporary vault file: %w", err)
-	}
-	if err := temporary.Sync(); err != nil {
-		_ = temporary.Close()
-		return fmt.Errorf("sync temporary vault file: %w", err)
-	}
-	if err := temporary.Close(); err != nil {
-		return fmt.Errorf("close temporary vault file: %w", err)
-	}
 	if err := os.Rename(temporaryPath, path); err != nil {
 		return fmt.Errorf("replace vault file: %w", err)
 	}
 	return nil
+}
+
+func stageVaultFile(path string, content []byte) (_ string, returnErr error) {
+	const stagePrefix = ".keepassgo-vault-"
+	pattern := stagePrefix + "*"
+	// The staging file itself must never claim the destination's name.
+	if strings.HasPrefix(strings.ToLower(filepath.Base(path)), stagePrefix) {
+		pattern = ".keepassgo-stage-*"
+	}
+	temporary, err := os.CreateTemp(filepath.Dir(path), pattern)
+	if err != nil {
+		return "", fmt.Errorf("create temporary vault file: %w", err)
+	}
+	defer func() {
+		if returnErr != nil {
+			// Preserve the staging error while cleaning up the failed write.
+			_ = temporary.Close()
+			_ = os.Remove(temporary.Name())
+		}
+	}()
+	if err := temporary.Chmod(0o600); err != nil {
+		return "", fmt.Errorf("secure temporary vault file: %w", err)
+	}
+	if _, err := temporary.Write(content); err != nil {
+		return "", fmt.Errorf("write temporary vault file: %w", err)
+	}
+	if err := temporary.Sync(); err != nil {
+		return "", fmt.Errorf("sync temporary vault file: %w", err)
+	}
+	if err := temporary.Close(); err != nil {
+		return "", fmt.Errorf("close temporary vault file: %w", err)
+	}
+	return temporary.Name(), nil
 }
 
 func vaultRootForModel(model vault.Model) string {
