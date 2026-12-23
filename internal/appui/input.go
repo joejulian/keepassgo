@@ -99,17 +99,15 @@ func (u *ui) processShortcuts(gtx layout.Context) {
 // Drain focused credential editor events before global shortcuts or layout can
 // consume them. Android's keyboard action is an editor-scoped Enter.
 func (u *ui) handleVaultCredentialSubmit(gtx layout.Context) {
-	if u.loadingMessage != "" || u.pendingEntryTransition.pending() {
-		return
-	}
+	busy := u.loadingMessage != "" || u.pendingEntryTransition.pending()
 	switch {
 	case u.isVaultLocked() && u.quickUnlockSuffixAvailable() && gtx.Focused(&u.quickUnlockSuffix):
-		if credentialEditorSubmitted(gtx, &u.quickUnlockSuffix) {
+		if credentialEditorSubmitted(gtx, &u.quickUnlockSuffix) && !busy {
 			u.noteMobileActivity()
 			u.runAction("quick unlock", u.quickUnlockWithSuffixAction)
 		}
 	case (u.isVaultLocked() || u.shouldShowLifecycleSetup()) && gtx.Focused(&u.masterPassword):
-		if credentialEditorSubmitted(gtx, &u.masterPassword) {
+		if credentialEditorSubmitted(gtx, &u.masterPassword) && !busy {
 			u.noteMobileActivity()
 			u.submitMasterPassword()
 		}
@@ -130,6 +128,9 @@ func credentialEditorSubmitted(gtx layout.Context, editor *widget.Editor) bool {
 }
 
 func (u *ui) submitMasterPassword() {
+	if u.loadingMessage != "" {
+		return
+	}
 	switch {
 	case u.isVaultLocked():
 		u.startUnlockAction()
