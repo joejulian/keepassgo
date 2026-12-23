@@ -56,7 +56,7 @@ func ApplySecuritySettings(config *KDBXConfig, settings SecuritySettings) (*KDBX
 	if config == nil || config.Header == nil || config.Header.FileHeaders == nil {
 		return NewSecurityConfig(settings)
 	}
-	out := cloneKDBXConfig(config)
+	out := config.Clone()
 	// UI controls describe families, not the full configuration. A matching
 	// selection must not replace an imported variant or its tuning.
 	current := DetectSecuritySettings(config)

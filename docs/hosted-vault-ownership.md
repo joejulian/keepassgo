@@ -4,6 +4,49 @@ This is a prerequisite, not a change to History Restore or the running app.
 `internal/vaultowner` publishes snapshots, arbitrates writes and queues short
 calls. It does not call Gio, gRPC, the session manager, or storage.
 
+## Prepared local save
+
+The [session transaction](../internal/session/prepared_local_save.go) is dormant.
+On the dispatcher, reserve the current unlocked version and call
+`CaptureLocalSave` on its manager. Give the transaction to one worker. The
+worker calls `Stage`, `Commit`, and `Discard` (also on failure or retirement)
+before reporting its actual outcome. If the worker never starts, discard the
+capture and settle the reservation without starting I/O.
+
+Stage matches an existing, writable regular file against the exact encrypted
+session baseline and records its identity; capture itself does no disk I/O.
+The resolver follows intermediate links before interpreting `..` and checks
+that the resolved name and the original OS path identify the same file.
+Commit resolves the original path again (including the current working
+directory for relative names) and rejects a changed target even if its bytes
+match. It also checks the file identity observed at Stage and the exact bytes,
+then checks the reservation and version immediately before publication.
+A same-bytes replacement *before* staging is indistinguishable from the
+original session image. Replacement updates the resolved directory entry,
+not every hard link to the old file. This is not a filesystem
+compare-and-swap: a writer outside the owner can still
+change the file or path between verification and rename. Retirement after
+the last owner check can also race an already admitted rename; it prevents
+applying the result, not the external effect.
+
+The shared publisher uses rename followed by parent-directory sync on Unix,
+and write-through replacement on Windows without opening or syncing a
+directory handle. A prepublication error leaves the stage for Discard.
+`ErrLocalSaveDurability` means replacement is visible but durability was not
+confirmed. Keep dirty state and reconcile against disk before retrying or reopening the
+target. On success, apply the encrypted result only after `FinishWrite`
+accepts the completion, in that same dispatcher turn. This slice does not
+handle creation, missing baselines, Save As, direct WebDAV, or synchronization.
+
+Rebase onto the #135/#137 persistence work before wiring. Keep one
+`session.resolveLocalVaultTarget` with the setup branch's OS identity check,
+one `internal/filecommit.Replace` from the detach branch, and one staging
+helper. Reuse the rebased session's local revision evidence where available;
+do not replace a stronger recorded identity with a bytes-only Stage check.
+Keep owner reservation and post-publication handling in the prepared-save
+caller. Do not route create/import (which must not overwrite) or live save
+callers through this seam as part of the rebase.
+
 ## Next integration
 
 1. In [the Gio event loop](../internal/appui/runtime.go), make the dispatcher
@@ -26,8 +69,8 @@ calls. It does not call Gio, gRPC, the session manager, or storage.
    locked; decide how to preserve authorized locked status/unlock without
    keeping the old decoded vault or weakening authorization. Do not point only
    some RPCs at the new owner while others can still touch the live manager.
-3. Split lifecycle/persistence operations at the
-   [session prepare/apply seam](../internal/session/session.go). From the
+3. Wire the prepared local save above and split the remaining lifecycle and
+   persistence operations at the [session prepare/apply seam](../internal/session/session.go). From the
    dispatcher, capture the checked version, reserve before starting an unlocked
    vault write, and prepare inputs that do not alias the live manager. Run
    file/WebDAV work off the dispatcher. Return the **actual** outcome through

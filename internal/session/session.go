@@ -522,16 +522,10 @@ func (m *Manager) checkSynchronizationDraft(merged vault.Model) error {
 
 func (m *Manager) cloneForBackground() Manager {
 	clone := *m
-	clone.model = cloneModel(m.model)
+	clone.model = m.model.Clone()
 	clone.encoded = slices.Clone(m.encoded)
-	clone.key.KeyFileData = slices.Clone(m.key.KeyFileData)
-	if m.config != nil {
-		// Lock can clear the live passkey vault key while this already
-		// authorized snapshot is still running. Do not share key storage.
-		config := *m.config
-		config.PasskeyVaultKey = slices.Clone(config.PasskeyVaultKey)
-		clone.config = &config
-	}
+	clone.key = cloneMasterKey(m.key)
+	clone.config = m.config.Clone()
 	if m.remoteClient != nil {
 		client := *m.remoteClient
 		clone.remoteClient = &client
@@ -1783,34 +1777,51 @@ func migrationDeferredWarning(err error) string {
 }
 
 func replaceFileAtomically(path string, content []byte) (returnErr error) {
-	dir := filepath.Dir(path)
-	temporary, err := os.CreateTemp(dir, ".keepassgo-vault-*")
+	temporaryPath, err := stageVaultFile(path, content)
+	if temporaryPath != "" {
+		defer func() {
+			if err := removeVaultStage(temporaryPath); returnErr == nil {
+				returnErr = err
+			}
+		}()
+	}
 	if err != nil {
-		return fmt.Errorf("create temporary vault file: %w", err)
-	}
-	temporaryPath := temporary.Name()
-	defer func() {
-		if err := os.Remove(temporaryPath); err != nil && !errors.Is(err, os.ErrNotExist) && returnErr == nil {
-			returnErr = fmt.Errorf("remove temporary vault file: %w", err)
-		}
-	}()
-	if err := temporary.Chmod(0o600); err != nil {
-		_ = temporary.Close()
-		return fmt.Errorf("secure temporary vault file: %w", err)
-	}
-	if _, err := temporary.Write(content); err != nil {
-		_ = temporary.Close()
-		return fmt.Errorf("write temporary vault file: %w", err)
-	}
-	if err := temporary.Sync(); err != nil {
-		_ = temporary.Close()
-		return fmt.Errorf("sync temporary vault file: %w", err)
-	}
-	if err := temporary.Close(); err != nil {
-		return fmt.Errorf("close temporary vault file: %w", err)
+		return err
 	}
 	if err := os.Rename(temporaryPath, path); err != nil {
 		return fmt.Errorf("replace vault file: %w", err)
+	}
+	return nil
+}
+
+// stageVaultFile returns the owned temporary path even on errors after creation.
+func stageVaultFile(path string, content []byte) (string, error) {
+	temporary, err := os.CreateTemp(filepath.Dir(path), ".keepassgo-vault-*")
+	if err != nil {
+		return "", fmt.Errorf("create temporary vault file: %w", err)
+	}
+	temporaryPath := temporary.Name()
+	if err := temporary.Chmod(0o600); err != nil {
+		_ = temporary.Close()
+		return temporaryPath, fmt.Errorf("secure temporary vault file: %w", err)
+	}
+	if _, err := temporary.Write(content); err != nil {
+		_ = temporary.Close()
+		return temporaryPath, fmt.Errorf("write temporary vault file: %w", err)
+	}
+	if err := temporary.Sync(); err != nil {
+		_ = temporary.Close()
+		return temporaryPath, fmt.Errorf("sync temporary vault file: %w", err)
+	}
+	if err := temporary.Close(); err != nil {
+		return temporaryPath, fmt.Errorf("close temporary vault file: %w", err)
+	}
+	return temporaryPath, nil
+}
+
+func removeVaultStage(path string) error {
+	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("remove temporary vault file: %w", err)
 	}
 	return nil
 }

@@ -179,6 +179,17 @@ func (o *Owner) ReserveWrite(ctx context.Context, expected Version) (Reservation
 	return Reservation{claim: o.active}, nil
 }
 
+// CheckWrite verifies that reservation still holds the slot for expected and
+// that expected is current. It does not hold the owner lock across I/O.
+func (o *Owner) CheckWrite(expected Version, reservation Reservation) error {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if reservation.claim == nil || reservation.claim != o.active || reservation.claim.base != expected {
+		return ErrReservation
+	}
+	return o.check(expected)
+}
+
 // FinishWrite settles a reservation exactly once. Call it only when the worker
 // has actually returned from all I/O, or when it is certain none will start.
 // Pass the actual work error (including failure to start); a failed write

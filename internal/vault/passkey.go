@@ -67,7 +67,7 @@ func EnrollPasskeyUnlock(config *KDBXConfig, enrollment passkey.Enrollment, prfO
 	if config == nil || config.PasskeyUnlock == nil || len(config.PasskeyVaultKey) == 0 {
 		return nil, ErrPasskeyUnlockNotConfigured
 	}
-	out := cloneKDBXConfig(config)
+	out := config.Clone()
 	if err := out.PasskeyUnlock.Enroll(out.PasskeyVaultKey, enrollment, prfOutput, random); err != nil {
 		return nil, fmt.Errorf("enroll passkey authenticator: %w", err)
 	}
@@ -95,7 +95,7 @@ func RemovePasskeyUnlock(config *KDBXConfig, credentialID []byte) (*KDBXConfig, 
 		return nil, passkey.ErrAuthenticatorNotFound
 	}
 
-	out := cloneKDBXConfig(config)
+	out := config.Clone()
 	if len(authenticators) == 1 {
 		out.PasskeyUnlock = nil
 		clear(out.PasskeyVaultKey)
@@ -150,7 +150,7 @@ func passkeyCompatibleConfig(config *KDBXConfig) (*KDBXConfig, error) {
 		return NewSecurityConfig(SecuritySettings{})
 	}
 	if config.Header.IsKdbx4() {
-		return cloneKDBXConfig(config), nil
+		return config.Clone(), nil
 	}
 
 	settings := SecuritySettings{Cipher: CipherChaCha20, KDF: KDFArgon2}
@@ -171,7 +171,9 @@ func passkeyCompatibleConfig(config *KDBXConfig) (*KDBXConfig, error) {
 	return out, nil
 }
 
-func cloneKDBXConfig(config *KDBXConfig) *KDBXConfig {
+// Clone detaches mutable configuration and shares internal read-only metadata.
+// A nil config clones to nil.
+func (config *KDBXConfig) Clone() *KDBXConfig {
 	if config == nil {
 		return nil
 	}
