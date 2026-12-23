@@ -2,13 +2,11 @@ package appui
 
 import (
 	"context"
-	"fmt"
 	"image"
 	"os"
 	"path/filepath"
 	"testing"
 
-	"gioui.org/f32"
 	"gioui.org/io/input"
 	"gioui.org/io/key"
 	"gioui.org/io/semantic"
@@ -85,42 +83,58 @@ func TestAndroidAttachmentMutationsRejectSameFrameRowClick(t *testing.T) {
 		t.Run(tt.button, func(t *testing.T) {
 			u, sess, _ := newAndroidAttachmentMutationUI(t)
 			var router input.Router
-			// Keep both rows and both action buttons in the same viewport.
-			u.phoneSplit.Value = 0.25
-			gtx := entrySwitchContext(u, image.Pt(460, 2000))
+			// Render the real phone editor without the outer split and scroller
+			// so the attachment rows and actions are available in one frame.
+			gtx := entrySwitchContext(u, image.Pt(460, 1600))
 			gtx.Source = router.Source()
 			frame := func() {
 				gtx.Reset()
 				viewport := clip.Rect{Max: gtx.Constraints.Max}.Push(gtx.Ops)
 				semantic.DescriptionOp("Mirage attachment editor").Add(gtx.Ops)
-				u.layout(gtx)
+				// Match the full frame: process input and action buttons before
+				// the editor layout can consume attachment row clicks.
+				u.handleEntryInputUpdates(gtx)
+				u.handleAttachmentAndCopyClicks(gtx)
+				u.entryEditorPanel(gtx)
 				viewport.Pop()
 				router.Frame(gtx.Ops)
 			}
 			tap := func(label string) {
 				t.Helper()
 				for _, node := range router.AppendSemantics(nil) {
-					if node.Desc.Label != label || node.Desc.Bounds.Empty() {
+					if node.Desc.Gestures&input.ClickGesture == 0 || node.Desc.Disabled || node.Desc.Bounds.Empty() {
 						continue
 					}
-					center := node.Desc.Bounds.Min.Add(node.Desc.Bounds.Size().Div(2))
-					if center.In(image.Rectangle{Max: gtx.Constraints.Max}) {
-						tapPhoneViewport(&router, f32.Pt(float32(center.X), float32(center.Y)))
+					// Use the clickable row or button's bounds, not the label's
+					// text viewport. The center can be over another label in a row.
+					pos := layout.FPt(node.Desc.Bounds.Min.Add(node.Desc.Bounds.Size().Div(2)))
+					hit, ok := router.SemanticAt(pos)
+					if !ok {
+						continue
+					}
+					matches := node.Desc.Label == label
+					hitsControl := hit == node.ID
+					for _, child := range node.Children {
+						matches = matches || child.Desc.Label == label
+						hitsControl = hitsControl || hit == child.ID
+					}
+					if matches && hitsControl {
+						tapPhoneViewport(&router, pos)
 						return
 					}
 				}
-				t.Fatalf("layout(Mirage attachment editor): %q not in the viewport", label)
+				t.Fatalf("layout(Mirage attachment editor): no hittable control labeled %q", label)
 			}
 
 			frame()
-			tap(fmt.Sprintf("%q", mirageExactAttachment))
+			tap(u.attachmentRowLabel(mirageExactAttachment))
 			frame()
 			if key, ok := u.selectedAttachmentRowKey(); !ok || key != mirageExactAttachment || u.attachmentName.Text() != mirageAttachmentAlias {
 				t.Fatalf("tap %q: exact selection = (%q, %t), displayed = %q; want that row displayed as %q",
 					mirageExactAttachment, key, ok, u.attachmentName.Text(), mirageAttachmentAlias)
 			}
 
-			aliasLabel := fmt.Sprintf("%q", mirageAttachmentAlias)
+			aliasLabel := u.attachmentRowLabel(mirageAttachmentAlias)
 			tap(aliasLabel)
 			tap(tt.button)
 			frame()
@@ -128,9 +142,10 @@ func TestAndroidAttachmentMutationsRejectSameFrameRowClick(t *testing.T) {
 			if len(files) != 2 || string(files[mirageExactAttachment]) != mirageOriginalPlan || string(files[mirageAttachmentAlias]) != mirageDecoyPlan {
 				t.Errorf("tap %q and %q in one frame: attachments = %q, want both original attachments", mirageAttachmentAlias, tt.button, files)
 			}
-			if key, ok := u.selectedAttachmentRowKey(); ok || u.state.ErrorMessage == "" {
-				t.Fatalf("tap %q and %q in one frame: selection = (%q, %t), error = %q; want no selection and a rejection",
-					mirageAttachmentAlias, tt.button, key, ok, u.state.ErrorMessage)
+			const wantRejection = "select the attachment row again before replacing or removing it"
+			if key, ok := u.selectedAttachmentRowKey(); ok || u.state.ErrorMessage != wantRejection {
+				t.Fatalf("tap %q and %q in one frame: selection = (%q, %t), error = %q; want no selection and %q",
+					mirageAttachmentAlias, tt.button, key, ok, u.state.ErrorMessage, wantRejection)
 			}
 
 			tap(aliasLabel)

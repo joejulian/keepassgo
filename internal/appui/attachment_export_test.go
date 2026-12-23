@@ -135,8 +135,10 @@ func TestAndroidAttachmentExportFromReadOnlyPanel(t *testing.T) {
 	if button.Empty() {
 		t.Fatal("read-only attachment panel with selection has no save action, want a tappable save button")
 	}
-	if warning.Empty() || warning.Max.Y > button.Min.Y {
-		t.Errorf("read-only attachment save button bounds %v and plaintext warning bounds %v, want a warning above the button", button, warning)
+	// Gio's label bounds are its text viewport, which extends into unused
+	// layout space. The top locates the warning; the bottom is not a text edge.
+	if warning.Empty() || warning.Min.Y >= button.Min.Y {
+		t.Errorf("read-only attachment save button bounds %v and plaintext warning viewport %v, want the warning to start above the button", button, warning)
 	}
 	// Start listening after row selection's UI invalidation. Consume the
 	// picker-ready wake before approving the write, so completion has its
