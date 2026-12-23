@@ -29,7 +29,7 @@ jobs:
       manifest_sha256: ${{ steps.package.outputs.manifest_sha256 }}
     steps:
       - name: Checkout trusted release tooling
-        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ gitea.sha }}
           fetch-depth: 0
@@ -58,7 +58,7 @@ jobs:
           printf 'RELEASE_TAG=%s\n' "${RELEASE_TAG_INPUT}" >> "${GITHUB_ENV}"
 
       - name: Checkout audited historical source
-        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.release_tag }}
           fetch-depth: 0
@@ -89,7 +89,7 @@ jobs:
           upload-release-assets: false
 
       - name: Setup Go
-        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: ${{ env.GO_VERSION }}
           cache: false
@@ -104,7 +104,7 @@ jobs:
 
       - name: Checkout patched Gio
         if: steps.gio-dependencies.outputs.gio == 'true'
-        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: joejulian/gio-patched
           ref: main
@@ -114,7 +114,7 @@ jobs:
 
       - name: Checkout patched gogio
         if: steps.gio-dependencies.outputs.gogio == 'true'
-        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: joejulian/gio-cmd-patched
           ref: main
@@ -148,7 +148,7 @@ jobs:
           python3 ../release-tools/scripts/prepare_ci_gio.py --historical
 
       - name: Setup Java
-        uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
           java-version: "25"
@@ -302,7 +302,7 @@ jobs:
     runs-on: keepassgo-signing
     steps:
       - name: Checkout trusted release tooling
-        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ gitea.sha }}
           fetch-depth: 0
