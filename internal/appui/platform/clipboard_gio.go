@@ -6,6 +6,7 @@ import (
 	"sync"
 
 	gioclipboard "gioui.org/io/clipboard"
+	"gioui.org/io/input"
 	"gioui.org/layout"
 
 	appclipboard "git.julianfamily.org/keepassgo/internal/clipboard"
@@ -19,6 +20,25 @@ type clipboardCommandWriter struct {
 	mu         sync.Mutex
 	pending    []string
 	invalidate func()
+}
+
+type frameClipboardWriter struct {
+	source input.Source
+}
+
+// NewFrameClipboardWriter returns a writer for synchronous GUI actions in the
+// current Gio frame. It must not be retained or used by background callers.
+func NewFrameClipboardWriter(source input.Source) frameClipboardWriter {
+	return frameClipboardWriter{source: source}
+}
+
+func (w frameClipboardWriter) WriteText(text string) error {
+	if !w.source.Enabled() {
+		return appclipboard.ErrWriteFailed
+	}
+	// Gio accepts the command but does not report compositor delivery.
+	w.source.Execute(sensitiveClipboardCommand(text))
+	return nil
 }
 
 func NewClipboardWriter(goos string, invalidate func()) appclipboard.Writer {
@@ -48,11 +68,15 @@ func (w *clipboardCommandWriter) WriteText(text string) error {
 
 func (w *clipboardCommandWriter) Process(gtx layout.Context) {
 	for _, text := range w.drain() {
-		gtx.Execute(gioclipboard.WriteCmd{
-			Type:      "application/text",
-			Data:      io.NopCloser(strings.NewReader(text)),
-			Sensitive: true,
-		})
+		gtx.Execute(sensitiveClipboardCommand(text))
+	}
+}
+
+func sensitiveClipboardCommand(text string) gioclipboard.WriteCmd {
+	return gioclipboard.WriteCmd{
+		Type:      "application/text",
+		Data:      io.NopCloser(strings.NewReader(text)),
+		Sensitive: true,
 	}
 }
 

@@ -1,12 +1,15 @@
 package platform
 
 import (
+	"errors"
 	"slices"
 	"testing"
 
 	"gioui.org/io/input"
 	"gioui.org/layout"
 	"gioui.org/op"
+
+	appclipboard "git.julianfamily.org/keepassgo/internal/clipboard"
 )
 
 func TestNewPlatformClipboardWriterUsesCommandWriterOnAndroid(t *testing.T) {
@@ -21,8 +24,25 @@ func TestNewPlatformClipboardWriterUsesCommandWriterOnAndroid(t *testing.T) {
 func TestNewPlatformClipboardWriterUsesSystemClipboardOffAndroid(t *testing.T) {
 	t.Parallel()
 
-	if writer := NewClipboardWriter("linux", nil); writer != nil {
-		t.Fatalf("NewClipboardWriter(linux) = %T, want nil", writer)
+	for _, goos := range []string{"linux", "windows", "darwin"} {
+		if writer := NewClipboardWriter(goos, nil); writer != nil {
+			t.Errorf("NewClipboardWriter(%s) = %T, want nil for the system clipboard", goos, writer)
+		}
+	}
+}
+
+func TestFrameClipboardWriterRejectsDisabledSource(t *testing.T) {
+	t.Parallel()
+
+	var router input.Router
+	writer := NewFrameClipboardWriter(router.Source().Disabled())
+	if err := writer.WriteText("Bellagio blueprint"); !errors.Is(err, appclipboard.ErrWriteFailed) {
+		t.Errorf("WriteText(Bellagio blueprint) with disabled source = %v, want %v", err, appclipboard.ErrWriteFailed)
+	}
+	var frame op.Ops
+	router.Frame(&frame)
+	if _, _, ok := router.WriteClipboard(); ok {
+		t.Error("WriteClipboard() after disabled-source write reports data, want no write")
 	}
 }
 

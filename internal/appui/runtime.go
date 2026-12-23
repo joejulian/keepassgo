@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"gioui.org/app"
+	"gioui.org/layout"
 	"gioui.org/op"
 	"gioui.org/unit"
 	"gioui.org/x/explorer"
@@ -71,8 +72,11 @@ func run(w *app.Window, mode string, paths statePaths, grpcAddr string) error {
 	ui.invalidate = w.Invalidate
 	platform.SetMobileSessionInvalidator(w.Invalidate)
 	defer platform.SetMobileSessionInvalidator(nil)
-	ui.clipboardWriter = platform.NewClipboardWriter(runtime.GOOS, w.Invalidate)
-	host, err := api.StartHost(grpcAddr, manager, passwords.DefaultProfiles(), ui.clipboardWriter, func() bool { return ui.state.Dirty })
+	apiClipboardWriter := platform.NewClipboardWriter(runtime.GOOS, w.Invalidate)
+	ui.clipboardWriter = apiClipboardWriter
+	// Keep the API's existing backend. The Wayland GUI writer is only valid
+	// on the frame goroutine and must never be handed to RPC handlers.
+	host, err := api.StartHost(grpcAddr, manager, passwords.DefaultProfiles(), apiClipboardWriter, func() bool { return ui.state.Dirty })
 	if err != nil {
 		ui.state.ErrorMessage = fmt.Sprintf("start gRPC API: %v", err)
 	} else if host != nil {
@@ -88,6 +92,7 @@ func run(w *app.Window, mode string, paths statePaths, grpcAddr string) error {
 		host.Server().ApprovalBroker().SetChangeNotifier(ui.invalidate)
 		defer func() { _ = host.Stop() }()
 	}
+	var nativeClipboard bool
 	for {
 		e := w.Event()
 		ui.fileExplorer.ListenEvents(e)
@@ -95,14 +100,25 @@ func run(w *app.Window, mode string, paths statePaths, grpcAddr string) error {
 		case app.DestroyEvent:
 			ui.stopMobileSession()
 			return e.Err
+		case app.ViewEvent:
+			nativeClipboard = isWaylandView(e)
 		case app.FrameEvent:
 			gtx := app.NewContext(&ops, e)
 			ui.processBackgroundActions()
-			ui.layout(gtx)
+			ui.layoutFrame(gtx, nativeClipboard)
 			platform.ProcessClipboardWrites(gtx, ui.clipboardWriter)
 			e.Frame(gtx.Ops)
 		}
 	}
+}
+
+func (u *ui) layoutFrame(gtx layout.Context, nativeClipboard bool) {
+	if nativeClipboard {
+		previousWriter := u.clipboardWriter
+		u.clipboardWriter = platform.NewFrameClipboardWriter(gtx.Source)
+		defer func() { u.clipboardWriter = previousWriter }()
+	}
+	u.layout(gtx)
 }
 
 func ensureBrowserNativeHosts() {
