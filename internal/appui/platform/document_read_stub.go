@@ -9,5 +9,5 @@ import (
 )
 
 func ChooseReadDocument(context.Context, DocumentReadOptions) (io.ReadCloser, error) {
-	return nil, errors.New("Android document selection is unavailable")
+	return nil, errors.New("document selection requires Android")
 }
