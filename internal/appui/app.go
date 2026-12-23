@@ -1,6 +1,7 @@
 package appui
 
 import (
+	"context"
 	"fmt"
 	"image"
 	"image/color"
@@ -453,6 +454,8 @@ type ui struct {
 	lifecycleMode                        string
 	syncSourceMode                       syncSourceMode
 	syncDirection                        syncDirection
+	chooseSyncLocalDocument              syncDocumentPicker
+	cancelSyncLocalDocument              context.CancelFunc
 	syncLocalImportName                  string
 	syncLocalImportContent               []byte
 	syncLocalPath                        widget.Editor
@@ -963,7 +966,7 @@ func (u *ui) handlePhoneBack() bool {
 	case u.remotePrefsDialogOpen:
 		u.remotePrefsDialogOpen = false
 	case u.syncDialogOpen:
-		u.syncDialogOpen = false
+		u.closeSyncDialog()
 	case u.mainMenuOpen:
 		u.mainMenuOpen = false
 	case u.state.Section != appstate.SectionEntries:

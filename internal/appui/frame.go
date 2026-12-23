@@ -852,8 +852,7 @@ func (u *ui) handleHeaderActionClicks(gtx layout.Context) {
 
 func (u *ui) handleDialogControlClicks(gtx layout.Context) {
 	for u.closeAdvancedSync.Clicked(gtx) {
-		u.syncDialogOpen = false
-		u.showSyncPassword = false
+		u.closeSyncDialog()
 	}
 	for u.closeSecuritySettings.Clicked(gtx) {
 		u.securityDialogOpen = false
@@ -1046,16 +1045,16 @@ func (u *ui) handleLifecycleModeClicks(gtx layout.Context) {
 
 func (u *ui) handleSyncChoiceClicks(gtx layout.Context) {
 	for u.showSyncLocal.Clicked(gtx) {
-		u.syncSourceMode = syncSourceLocal
+		u.setSyncDialogChoice(syncSourceLocal, u.syncDirection)
 	}
 	for u.showSyncRemote.Clicked(gtx) {
-		u.syncSourceMode = syncSourceRemote
+		u.setSyncDialogChoice(syncSourceRemote, u.syncDirection)
 	}
 	for u.showSyncPull.Clicked(gtx) {
-		u.syncDirection = syncDirectionPull
+		u.setSyncDialogChoice(u.syncSourceMode, syncDirectionPull)
 	}
 	for u.showSyncPush.Clicked(gtx) {
-		u.syncDirection = syncDirectionPush
+		u.setSyncDialogChoice(u.syncSourceMode, syncDirectionPush)
 	}
 }
 

@@ -92,8 +92,13 @@ func run(w *app.Window, mode string, paths statePaths, grpcAddr string) error {
 		ui.fileExplorer.ListenEvents(e)
 		switch e := e.(type) {
 		case app.DestroyEvent:
+			ui.resetSyncLocalDocument()
 			ui.stopMobileSession()
 			return e.Err
+		case app.ViewEvent:
+			if runtime.GOOS == "android" {
+				ui.changeSyncLocalDocumentView(e.Valid())
+			}
 		case app.FrameEvent:
 			gtx := app.NewContext(&ops, e)
 			ui.processBackgroundActions()

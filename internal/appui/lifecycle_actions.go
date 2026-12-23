@@ -1,6 +1,7 @@
 package appui
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -25,6 +26,7 @@ var pendingSharedLookupURLPattern = regexp.MustCompile(`https?://[^\s<>"']+`)
 // repair any empty or duplicate entry ID from an imported or older vault, and
 // refresh the visible entry list.
 func (u *ui) finishOpeningVault() error {
+	u.resetSyncLocalDocument()
 	u.editingEntry = false
 	u.clearPendingEntryTransition()
 	u.rotateEntryEditors()
@@ -211,6 +213,7 @@ func (u *ui) saveAsAction() error {
 	if err := u.state.SaveAs(path); err != nil {
 		return err
 	}
+	u.resetSyncLocalDocument()
 	u.setSelectedVaultPath(path)
 	u.noteRecentVault(path)
 	u.filter()
@@ -579,6 +582,7 @@ func (u *ui) stageSynchronizationDraft(manager *session.Manager, draft vault.Ent
 }
 
 func (u *ui) openAdvancedSyncDialog() {
+	u.resetSyncLocalDocument()
 	u.syncDialogOpen = true
 	u.syncMenuOpen = false
 	u.showSyncPassword = false
@@ -586,14 +590,13 @@ func (u *ui) openAdvancedSyncDialog() {
 	u.syncDialogPurpose = syncDialogPurposeAdvanced
 	u.syncSourceMode = u.syncDefaultSourceMode
 	u.syncDirection = u.syncDefaultDirection
-	if strings.TrimSpace(u.syncLocalPath.Text()) == "" {
-		u.syncLocalPath.SetText(strings.TrimSpace(u.vaultPath.Text()))
-	}
+	u.prefillSyncLocalPath(runtime.GOOS)
 	u.syncSavedRemoteBindingSelection()
 	u.prefillAdvancedSyncRemoteFromSavedBinding()
 }
 
 func (u *ui) openRemoteSyncSetupDialog() {
+	u.resetSyncLocalDocument()
 	u.syncDialogOpen = true
 	u.syncMenuOpen = false
 	u.showSyncPassword = false
@@ -602,9 +605,7 @@ func (u *ui) openRemoteSyncSetupDialog() {
 	u.syncSourceMode = syncSourceRemote
 	u.syncDirection = syncDirectionPush
 	u.syncSetupAutomatic.Value = true
-	if strings.TrimSpace(u.syncLocalPath.Text()) == "" {
-		u.syncLocalPath.SetText(strings.TrimSpace(u.vaultPath.Text()))
-	}
+	u.prefillSyncLocalPath(runtime.GOOS)
 	u.syncSavedRemoteBindingSelection()
 	u.prefillAdvancedSyncRemoteFromSavedBinding()
 	if _, ok := u.selectedVaultRemoteBinding(); ok && u.selectedVaultRemoteSyncMode == appstate.SyncModeManual {
@@ -612,17 +613,54 @@ func (u *ui) openRemoteSyncSetupDialog() {
 	}
 }
 
-func (u *ui) clearSyncLocalImport() {
+func (u *ui) prefillSyncLocalPath(goos string) {
+	// On Android, the path editor is a manual push destination, never a pull source.
+	if goos != "android" && strings.TrimSpace(u.syncLocalPath.Text()) == "" {
+		u.syncLocalPath.SetText(strings.TrimSpace(u.vaultPath.Text()))
+	}
+}
+
+const syncLocalDocumentPickerAction = "choose sync file"
+
+func (u *ui) discardPendingSyncLocalDocumentPick() {
+	if u.cancelSyncLocalDocument != nil {
+		u.cancelSyncLocalDocument()
+		u.cancelSyncLocalDocument = nil
+	}
+	if u.loadingActionLabel != syncLocalDocumentPickerAction {
+		return
+	}
+	// The picker may still return, but its action ID no longer belongs to this dialog and choice.
+	u.activeBackgroundAction = 0
+	u.loadingMessage = ""
+	u.loadingActionLabel = ""
+}
+
+func (u *ui) resetSyncLocalDocument() {
+	u.discardPendingSyncLocalDocumentPick()
 	u.syncLocalImportName = ""
 	u.syncLocalImportContent = nil
 }
 
-func (u *ui) selectedSyncLocalImport() (string, []byte, bool) {
-	name := strings.TrimSpace(u.syncLocalImportName)
-	if name == "" || name != strings.TrimSpace(u.syncLocalPath.Text()) || len(u.syncLocalImportContent) == 0 {
-		return "", nil, false
+func (u *ui) closeSyncDialog() {
+	u.resetSyncLocalDocument()
+	u.syncDialogOpen = false
+	u.showSyncPassword = false
+}
+
+func (u *ui) setSyncDialogChoice(source syncSourceMode, direction syncDirection) {
+	if u.syncSourceMode != source || u.syncDirection != direction {
+		u.resetSyncLocalDocument()
 	}
-	return name, append([]byte(nil), u.syncLocalImportContent...), true
+	u.syncSourceMode, u.syncDirection = source, direction
+}
+
+func (u *ui) changeSyncLocalDocumentView(valid bool) {
+	u.resetSyncLocalDocument()
+	u.chooseSyncLocalDocument = nil
+	if valid {
+		u.chooseSyncLocalDocument = androidSyncDocumentPicker()
+	}
 }
 
 func sanitizeSyncSourceMode(mode syncSourceMode) syncSourceMode {
@@ -644,15 +682,19 @@ func sanitizeSyncDirection(direction syncDirection) syncDirection {
 }
 
 func (u *ui) advancedSyncAction() error {
+	return u.advancedSyncActionForPlatform(runtime.GOOS)
+}
+
+func (u *ui) advancedSyncActionForPlatform(goos string) error {
 	if u.hasUnsavedEntryChanges() {
 		return errors.New("save or cancel the entry edit before using advanced synchronization")
 	}
 	var err error
 	switch u.syncDirection {
 	case syncDirectionPush:
-		err = u.advancedSyncToAction()
+		err = u.advancedSyncToAction(goos)
 	default:
-		err = u.advancedSyncFromAction()
+		err = u.advancedSyncFromAction(goos)
 	}
 	if err == nil && u.editingEntry {
 		u.editingEntry = false
@@ -662,7 +704,7 @@ func (u *ui) advancedSyncAction() error {
 	return err
 }
 
-func (u *ui) advancedSyncFromAction() error {
+func (u *ui) advancedSyncFromAction(goos string) error {
 	switch u.syncSourceMode {
 	case syncSourceRemote:
 		client := webdav.Client{
@@ -674,8 +716,11 @@ func (u *ui) advancedSyncFromAction() error {
 			return err
 		}
 	default:
-		if name, content, ok := u.selectedSyncLocalImport(); ok {
-			if err := u.state.SynchronizeFromLocalBytes(name, content); err != nil {
+		if goos == "android" {
+			if !u.syncDialogOpen || u.syncLocalPicker(goos) != syncLocalPickerDocument || u.syncLocalImportName == "" {
+				return errors.New("choose a local vault file to pull from")
+			}
+			if err := u.state.SynchronizeFromLocalBytes(u.syncLocalImportName, u.syncLocalImportContent); err != nil {
 				return err
 			}
 			break
@@ -688,38 +733,81 @@ func (u *ui) advancedSyncFromAction() error {
 			return err
 		}
 	}
-	u.syncDialogOpen = false
-	u.showSyncPassword = false
+	u.closeSyncDialog()
 	u.filter()
 	return nil
 }
 
 func (u *ui) startChooseSyncLocalSourceAction() {
-	if runtime.GOOS != "android" || u.fileExplorer == nil {
+	u.chooseSyncLocalSource(runtime.GOOS)
+}
+
+func (u *ui) chooseSyncLocalSource(goos string) {
+	if !u.syncDialogOpen {
+		return
+	}
+	chooseDocument := u.chooseSyncLocalDocument
+	switch u.syncLocalPicker(goos) {
+	case syncLocalPickerDesktop:
 		u.runAction("choose sync path", func() error {
-			u.clearSyncLocalImport()
 			return u.chooseExistingFileAction(&u.syncLocalPath)
 		})
 		return
+	case syncLocalPickerDocument:
+		if chooseDocument == nil || strings.TrimSpace(u.loadingMessage) != "" {
+			return
+		}
+	default:
+		return
 	}
-	u.runBackgroundAction("choose sync file", func() (func() error, error) {
-		file, err := u.fileExplorer.ChooseFile(".kdbx")
+	ctx, cancel := context.WithCancel(context.Background())
+	u.cancelSyncLocalDocument = cancel
+	u.runBackgroundAction(syncLocalDocumentPickerAction, func() (func() error, error) {
+		defer cancel()
+		file, err := chooseDocument(ctx)
 		if err != nil {
 			return nil, err
 		}
 		defer file.Close()
-		content, err := io.ReadAll(file)
+		content, err := readSyncLocalDocument(ctx, file, maxSyncLocalDocumentBytes)
 		if err != nil {
 			return nil, err
 		}
-		label := "Selected Android vault"
+		name := pickedDocumentName(file, "selected-vault.kdbx")
 		return func() error {
-			u.syncLocalImportName = label
-			u.syncLocalImportContent = append([]byte(nil), content...)
-			u.syncLocalPath.SetText(label)
+			u.syncLocalImportName = name
+			u.syncLocalImportContent = content
 			return nil
 		}, nil
 	})
+}
+
+type syncDocumentPicker func(context.Context) (io.ReadCloser, error)
+
+// Bound the Android-only in-memory buffer without applying the per-attachment
+// limit to a vault containing multiple attachments.
+const maxSyncLocalDocumentBytes = 64 << 20
+
+var errSyncLocalDocumentTooLarge = errors.New("selected vault exceeds the 64 MiB Android sync limit")
+
+func readSyncLocalDocument(ctx context.Context, file io.Reader, limit int64) ([]byte, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	content, err := io.ReadAll(io.LimitReader(file, limit+1))
+	if cancelErr := ctx.Err(); cancelErr != nil {
+		return nil, cancelErr
+	}
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(content)) > limit {
+		return nil, errSyncLocalDocumentTooLarge
+	}
+	if len(content) == 0 {
+		return nil, errors.New("selected vault file is empty")
+	}
+	return content, nil
 }
 
 func pickedDocumentName(file io.ReadCloser, fallback string) string {
@@ -785,7 +873,7 @@ func (u *ui) startImportSharedVaultAction() {
 	})
 }
 
-func (u *ui) advancedSyncToAction() error {
+func (u *ui) advancedSyncToAction(goos string) error {
 	switch u.syncSourceMode {
 	case syncSourceRemote:
 		baseURL := strings.TrimSpace(u.syncRemoteBaseURL.Text())
@@ -812,12 +900,19 @@ func (u *ui) advancedSyncToAction() error {
 		if path == "" {
 			return errors.New(errVaultPathRequired)
 		}
+		if goos == "android" {
+			if !filepath.IsAbs(path) {
+				return errors.New("enter an absolute path to the destination vault")
+			}
+			if filepath.Clean(path) == filepath.Clean(strings.TrimSpace(u.vaultPath.Text())) {
+				return errors.New("choose a destination other than the current vault")
+			}
+		}
 		if err := u.state.SynchronizeToLocal(path); err != nil {
 			return err
 		}
 	}
-	u.syncDialogOpen = false
-	u.showSyncPassword = false
+	u.closeSyncDialog()
 	u.filter()
 	return nil
 }

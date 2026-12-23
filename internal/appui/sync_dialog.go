@@ -13,6 +13,27 @@ import (
 	"gioui.org/widget/material"
 )
 
+type syncLocalPickerKind int
+
+const (
+	syncLocalPickerNone syncLocalPickerKind = iota
+	syncLocalPickerDesktop
+	syncLocalPickerDocument
+)
+
+func (u *ui) syncLocalPicker(goos string) syncLocalPickerKind {
+	if u.syncSourceMode != syncSourceLocal {
+		return syncLocalPickerNone
+	}
+	if goos == "android" && u.syncDialogPurpose == syncDialogPurposeAdvanced && u.syncDirection == syncDirectionPull {
+		return syncLocalPickerDocument
+	}
+	if supportsDesktopFilePicker(goos) {
+		return syncLocalPickerDesktop
+	}
+	return syncLocalPickerNone
+}
+
 func (u *ui) syncDialog(gtx layout.Context) layout.Dimensions {
 	return layout.Stack{}.Layout(gtx,
 		layout.Expanded(func(gtx layout.Context) layout.Dimensions {
@@ -167,10 +188,7 @@ func (u *ui) syncDialogContent(gtx layout.Context) layout.Dimensions {
 					}
 					return layout.Flex{Axis: layout.Vertical}.Layout(gtx, children...)
 				}
-				if supportsDesktopFilePicker(runtime.GOOS) {
-					return selectorEditorHelp(u.theme, "Local Vault Path", "Choose the other local .kdbx file to synchronize with.", &u.syncLocalPath, &u.pickSyncLocalPath, "Choose File", false)(gtx)
-				}
-				return labeledEditorHelp(u.theme, "Local Vault Path", "Enter the shared-storage path to the other local .kdbx file to synchronize with.", &u.syncLocalPath, false)(gtx)
+				return u.syncLocalFileField(gtx, runtime.GOOS)
 			}),
 			layout.Rigid(layout.Spacer{Height: unit.Dp(14)}.Layout),
 			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
@@ -186,6 +204,41 @@ func (u *ui) syncDialogContent(gtx layout.Context) layout.Dimensions {
 			}),
 		)
 	})
+}
+
+func (u *ui) syncLocalFileField(gtx layout.Context, goos string) layout.Dimensions {
+	switch u.syncLocalPicker(goos) {
+	case syncLocalPickerDesktop:
+		return selectorEditorHelp(u.theme, "Local Vault Path", "Choose the other local .kdbx file to synchronize with.", &u.syncLocalPath, &u.pickSyncLocalPath, "Choose File", false)(gtx)
+	case syncLocalPickerDocument:
+		hasDocumentPicker := u.chooseSyncLocalDocument != nil
+		label := u.syncLocalImportName
+		if label == "" {
+			label = "No file selected"
+			if !hasDocumentPicker {
+				label = "The Android document picker is unavailable."
+			}
+		}
+		return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+			layout.Rigid(syncDialogSectionLabel(u.theme, "Local Vault File")),
+			layout.Rigid(layout.Spacer{Height: unit.Dp(4)}.Layout),
+			layout.Rigid(material.Label(u.theme, unit.Sp(14), label).Layout),
+			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+				if !hasDocumentPicker {
+					return layout.Dimensions{}
+				}
+				return layout.Inset{Top: unit.Dp(6)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+					return tonedButton(gtx, u.theme, &u.pickSyncLocalPath, "Choose File")
+				})
+			}),
+		)
+	default:
+		help := "Enter the path to the other local .kdbx file."
+		if goos == "android" {
+			help = "Enter the absolute shared-storage path to the destination .kdbx file."
+		}
+		return labeledEditorHelp(u.theme, "Local Vault Path", help, &u.syncLocalPath, false)(gtx)
+	}
 }
 
 func (u *ui) syncPasswordField(gtx layout.Context) layout.Dimensions {

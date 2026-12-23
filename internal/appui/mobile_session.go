@@ -244,6 +244,7 @@ func (u *ui) quickLockAction() error {
 }
 
 func (u *ui) prepareLockedUI() {
+	u.resetSyncLocalDocument()
 	quickUnlock := u.quickUnlockAvailable()
 	u.requestMasterPassFocus = !quickUnlock
 	u.requestQuickUnlockFocus = quickUnlock && !u.mobileSession.biometricAvailable && u.quickUnlockSuffixAvailable()

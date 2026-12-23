@@ -3504,11 +3504,10 @@ func TestUIAdvancedSynchronizeFromImportedLocalVaultMergesIntoCurrentVault(t *te
 	u.openAdvancedSyncDialog()
 	u.syncDirection = syncDirectionPull
 	u.syncSourceMode = syncSourceLocal
-	u.syncLocalImportName = "Selected Android vault"
+	u.syncLocalImportName = "bellagio.kdbx"
 	u.syncLocalImportContent = other.Bytes()
-	u.syncLocalPath.SetText("Selected Android vault")
-	if err := u.advancedSyncAction(); err != nil {
-		t.Fatalf("advancedSyncAction() error = %v", err)
+	if err := u.advancedSyncActionForPlatform("android"); err != nil {
+		t.Fatalf("advancedSyncActionForPlatform(android) error = %v", err)
 	}
 
 	var reopened session.Manager

@@ -1,6 +1,7 @@
 package appui
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -480,6 +481,7 @@ func (u *ui) showRemoteConnectionChooser() bool {
 }
 
 func (u *ui) switchToLifecycleSelection(mode string) {
+	u.resetSyncLocalDocument()
 	u.state.Session = &session.Manager{}
 	u.state.CurrentPath = nil
 	u.state.SelectedEntryID = ""
@@ -1588,6 +1590,12 @@ func (u *ui) applyBackgroundResult(result backgroundActionResult) {
 	u.activeBackgroundAction = 0
 	u.loadingMessage = ""
 	u.loadingActionLabel = ""
+	if result.label == syncLocalDocumentPickerAction {
+		u.cancelSyncLocalDocument = nil // The completed worker already released its context.
+		if errors.Is(result.err, context.Canceled) {
+			return
+		}
+	}
 	if errors.Is(result.err, explorer.ErrUserDecline) {
 		return
 	}
