@@ -105,22 +105,8 @@ func (u *ui) handleTemplateClicks(gtx layout.Context) {
 	if b == nil || b != u.templateClicks {
 		return
 	}
-	rows := b.renderedRows
-	b.renderedRows = b.renderedRows[:0]
 	// Apply row changes first. A queued Use click belongs to the old selection.
-	for _, i := range rows {
-		row := &b.rows[i]
-		if !row.click.Clicked(gtx) {
-			continue
-		}
-		if _, ok := u.templateForClick(b, row.id); !ok {
-			continue
-		}
-		transition := entryTransition{kind: entryTransitionSelect, entryID: row.id}
-		if row.id == b.selectedID {
-			transition = entryTransition{kind: entryTransitionDeselect}
-		}
-		u.requestEntryTransition(transition)
+	if u.handleTemplateRowClick(gtx, b) {
 		u.refreshTemplateClickBindings()
 		return
 	}
@@ -154,6 +140,27 @@ func (u *ui) handleTemplateClicks(gtx layout.Context) {
 		u.startTemplateDraft(item)
 		u.refreshTemplateClickBindings()
 	}
+}
+
+func (u *ui) handleTemplateRowClick(gtx layout.Context, b *templateClickBindings) bool {
+	rows := b.renderedRows
+	b.renderedRows = b.renderedRows[:0]
+	for _, i := range rows {
+		row := &b.rows[i]
+		if !row.click.Clicked(gtx) {
+			continue
+		}
+		if _, ok := u.templateForClick(b, row.id); !ok {
+			continue
+		}
+		transition := entryTransition{kind: entryTransitionSelect, entryID: row.id}
+		if row.id == b.selectedID {
+			transition = entryTransition{kind: entryTransitionDeselect}
+		}
+		u.requestEntryTransition(transition)
+		return true
+	}
+	return false
 }
 
 func (u *ui) bindTemplateDetail(item entry) {
