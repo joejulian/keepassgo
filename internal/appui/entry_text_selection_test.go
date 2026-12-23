@@ -34,9 +34,22 @@ func TestEntryEditorsKeepIMEPrivacyAcrossRevealAndReset(t *testing.T) {
 			t.Error("entry editor Sensitive = false, want true")
 		}
 	}
+	for _, editor := range []*widget.Editor{
+		&u.entryTitle, &u.entryUsername, &u.entryURL, &u.entryNotes,
+		&u.entryTags, &u.entryPath, u.customFieldKeys[0], u.customFieldValues[0],
+	} {
+		if !editor.ExplicitSensitivePaste || !editor.Sensitive {
+			t.Error("editable draft must allow explicit toolbar Paste without exposing IME text")
+		}
+	}
+	for _, editor := range append(u.viewSelectionEditors(), &u.entryPassword) {
+		if editor.ExplicitSensitivePaste {
+			t.Error("read-only and password fields must not allow toolbar Paste")
+		}
+	}
 	u.showEntryEditPassword = true
 	u.updateEntrySelectionOptions()
-	if ed := &u.entryPassword; !ed.Sensitive || ed.Mask != 0 || ed.InputHint != key.HintAny || ed.ReadOnly {
+	if ed := &u.entryPassword; !ed.Sensitive || ed.Mask != 0 || ed.InputHint != key.HintAny || ed.ReadOnly || ed.ExplicitSensitivePaste {
 		t.Errorf("revealed draft password: Sensitive=%v Mask=%q InputHint=%v ReadOnly=%v, want true, zero, HintAny, false", ed.Sensitive, ed.Mask, ed.InputHint, ed.ReadOnly)
 	}
 	u.toggleDetailPasswordReveal()
@@ -68,7 +81,7 @@ func TestDesktopTripleClickSelectsEntireEntryFields(t *testing.T) {
 	if !u.entryNotes.SelectAllOnTripleClick || !u.detailNotes.SelectAllOnTripleClick {
 		t.Fatal("desktop Notes must select the whole field on triple-click in both views")
 	}
-	if u.detailNotes.ContextSelection || u.entryNotes.OrderedIME {
+	if u.detailNotes.ContextSelection || u.entryNotes.OrderedIME || u.entryNotes.ExplicitSensitivePaste {
 		t.Fatal("whole-field selection must not enable the Android clipboard or IME paths on desktop")
 	}
 }

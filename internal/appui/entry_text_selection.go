@@ -134,6 +134,9 @@ func (u *ui) configureEntrySelection(editor *widget.Editor) {
 		editor.ContextSelection = true
 		editor.Sensitive = true
 		editor.OrderedIME = !editor.ReadOnly
+		// Only paste on an explicit Android toolbar tap. Keep all entry
+		// contents private from IMEs, including after paste.
+		editor.ExplicitSensitivePaste = !editor.ReadOnly && editor != &u.entryPassword
 	}
 }
 
