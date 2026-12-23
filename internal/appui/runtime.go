@@ -197,6 +197,10 @@ func pickExistingFileWith(run func(string, ...string) (string, error)) (string, 
 }
 
 func runFilePicker(name string, args ...string) (string, error) {
+	return runPathPicker(parsePickedFilePath, name, args...)
+}
+
+func runPathPicker(parse func([]byte) (string, error), name string, args ...string) (string, error) {
 	if _, err := exec.LookPath(name); err != nil {
 		return "", err
 	}
@@ -211,7 +215,7 @@ func runFilePicker(name string, args ...string) (string, error) {
 		}
 		return "", err
 	}
-	return parsePickedFilePath(output)
+	return parse(output)
 }
 
 func isPickerCancelDiagnostic(output []byte) bool {

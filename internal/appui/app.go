@@ -279,7 +279,11 @@ type ui struct {
 	openVault                            widget.Clickable
 	lifecycleRemoteSyncAction            widget.Clickable
 	saveVault                            widget.Clickable
-	saveAsVault                          widget.Clickable
+	saveEncryptedCopy                    widget.Clickable
+	copyDestination                      widget.Editor
+	copyDestinationOpen                  bool
+	confirmEncryptedCopy                 widget.Clickable
+	cancelEncryptedCopy                  widget.Clickable
 	openRemote                           widget.Clickable
 	changeMasterKey                      widget.Clickable
 	synchronizeVault                     widget.Clickable

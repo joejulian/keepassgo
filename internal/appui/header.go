@@ -3,6 +3,7 @@ package appui
 import (
 	"fmt"
 	"image"
+	"runtime"
 
 	"gioui.org/layout"
 	"gioui.org/op"
@@ -310,6 +311,11 @@ func (u *ui) mainMenu(gtx layout.Context) layout.Dimensions {
 		func(gtx layout.Context) layout.Dimensions {
 			return tonedButton(gtx, u.theme, &u.openSecuritySettings, "Settings")
 		},
+	}
+	if u.canSaveEncryptedCopy(runtime.GOOS) {
+		rows = append(rows, func(gtx layout.Context) layout.Dimensions {
+			return tonedButton(gtx, u.theme, &u.saveEncryptedCopy, "Save Encrypted Copy")
+		})
 	}
 	return headerview.MainMenu(gtx, u.theme, rows, compactCard, nil)
 }

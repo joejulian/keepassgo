@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"image"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"time"
@@ -716,7 +717,12 @@ func (u *ui) layout(gtx layout.Context) layout.Dimensions {
 	u.phoneMainMenuCall = op.CallOp{}
 	u.syncHostedAPI()
 	u.filter()
+	copyDialogGTX := gtx
+	u.handleEncryptedCopyDialog(copyDialogGTX)
 	if u.loadingActionLabel == "synchronize vault" {
+		gtx = gtx.Disabled()
+	}
+	if u.copyDestinationOpen {
 		gtx = gtx.Disabled()
 	}
 	selectionCopy := u.handleEntryInputUpdates(gtx)
@@ -745,6 +751,10 @@ func (u *ui) layout(gtx layout.Context) layout.Dimensions {
 		layout.Stacked(u.syncDialogOverlay),
 		layout.Stacked(u.securityDialogOverlay),
 		layout.Stacked(u.remotePrefsDialogOverlay),
+		layout.Stacked(func(gtx layout.Context) layout.Dimensions {
+			gtx.Source = copyDialogGTX.Source
+			return u.encryptedCopyDialog(gtx)
+		}),
 		layout.Stacked(u.approvalDialogOverlay),
 		layout.Expanded(u.phoneHeaderMenus),
 		layout.Stacked(u.statusToast),
@@ -806,8 +816,8 @@ func (u *ui) handleHeaderActionClicks(gtx layout.Context) {
 	for u.saveVault.Clicked(gtx) {
 		u.runAction("save vault", u.saveAction)
 	}
-	for u.saveAsVault.Clicked(gtx) {
-		u.runAction("save-as vault", u.saveAsAction)
+	for u.saveEncryptedCopy.Clicked(gtx) {
+		u.startSaveEncryptedCopy(runtime.GOOS, pickEncryptedCopyDestination)
 	}
 	for u.openRemote.Clicked(gtx) {
 		u.startOpenRemoteAction()

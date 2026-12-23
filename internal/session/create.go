@@ -28,6 +28,24 @@ func StoreImportedVault(path string, content []byte) (string, error) {
 	return publishNewVault(path, content, true, publishStagedVault)
 }
 
+// SaveEncryptedCopy publishes the current unlocked vault as a new KDBX.
+// It preserves vault contents (including remote profiles) without changing the
+// active target, remote binding, or last persisted revision.
+func (m *Manager) SaveEncryptedCopy(path string) error {
+	if m.locked {
+		return ErrLocked
+	}
+	if !m.HasVault() || path == "" {
+		return ErrNoPath
+	}
+	encoded, err := m.persistableBytes()
+	if err != nil {
+		return err
+	}
+	_, err = publishNewVault(path, encoded, false, publishStagedVault)
+	return err
+}
+
 func (m *Manager) createLocal(
 	path string,
 	key vault.MasterKey,
