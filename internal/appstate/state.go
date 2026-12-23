@@ -115,6 +115,7 @@ type WarningSession interface {
 
 type SecurityConfigurableSession interface {
 	ConfigureSecurity(vault.SecuritySettings) error
+	ConfigureSecurityAndSave(vault.SecuritySettings) error
 	SecuritySettings() vault.SecuritySettings
 }
 
@@ -353,6 +354,13 @@ func (s *State) ConfigureSecurity(settings vault.SecuritySettings) error {
 	security, ok := s.Session.(SecurityConfigurableSession)
 	if !ok {
 		return fmt.Errorf("session does not expose security settings")
+	}
+	if s.autoSaveSession() != nil {
+		if err := security.ConfigureSecurityAndSave(settings); err != nil {
+			return err
+		}
+		s.Dirty = false
+		return nil
 	}
 	if err := security.ConfigureSecurity(settings); err != nil {
 		return err
@@ -1237,6 +1245,18 @@ func (s *State) Save() error {
 
 func (s *State) markDirtyAndAutoSave() error {
 	s.Dirty = true
+	session := s.autoSaveSession()
+	if session == nil {
+		return nil
+	}
+	if err := session.Save(); err != nil {
+		return err
+	}
+	s.Dirty = false
+	return nil
+}
+
+func (s *State) autoSaveSession() SaveableSession {
 	session, ok := s.Session.(SaveableSession)
 	if !ok {
 		return nil
@@ -1247,11 +1267,7 @@ func (s *State) markDirtyAndAutoSave() error {
 	if remote, ok := s.Session.(RemoteAwareSession); ok && remote.IsRemote() && !s.AutoSaveRemote {
 		return nil
 	}
-	if err := session.Save(); err != nil {
-		return err
-	}
-	s.Dirty = false
-	return nil
+	return session
 }
 
 func (s *State) Synchronize() error {

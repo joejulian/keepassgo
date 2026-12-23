@@ -8,6 +8,7 @@ import (
 	"io"
 	"maps"
 	"slices"
+	"strings"
 
 	"github.com/tobischo/gokeepasslib/v3"
 	w "github.com/tobischo/gokeepasslib/v3/wrappers"
@@ -16,6 +17,13 @@ import (
 type attachmentProtection struct {
 	stream *w.BoolWrapper // KDBX 3.1
 	memory byte           // KDBX 4
+}
+
+func (p attachmentProtection) memoryFlags() byte {
+	if p.stream != nil && p.stream.Bool {
+		return p.memory | 1
+	}
+	return p.memory
 }
 
 func extractAttachments(db *gokeepasslib.Database, entry gokeepasslib.Entry) (map[string][]byte, map[string]attachmentProtection, error) {
@@ -49,18 +57,31 @@ func extractAttachments(db *gokeepasslib.Database, entry gokeepasslib.Entry) (ma
 }
 
 func readAttachmentContent(binary *gokeepasslib.Binary, kdbx4 bool) ([]byte, error) {
-	// Only unprotected KDBX 3.1 binaries use gzip. Keep the library's
-	// decoding for KDBX 4 and for binaries already unlocked by the library.
-	if kdbx4 || !binary.Compressed.Bool || (binary.Protected != nil && binary.Protected.Bool) {
+	// KDBX 4 holds raw bytes. The library already validates and unlocks
+	// stream-protected 3.1 binaries; their decoded data is not XML input.
+	if kdbx4 || (binary.Protected != nil && binary.Protected.Bool) {
 		return binary.GetContentBytes()
+	}
+	// Plain KDBX 3.1 XML attachments must be base64, not arbitrary fallback
+	// bytes. XML permits these four whitespace characters in base64 text.
+	encoded := strings.Map(func(r rune) rune {
+		switch r {
+		case ' ', '\t', '\n', '\r':
+			return -1
+		default:
+			return r
+		}
+	}, string(binary.Content))
+	content, err := base64.StdEncoding.Strict().DecodeString(encoded)
+	if err != nil {
+		return nil, fmt.Errorf("decode attachment base64: %w", err)
+	}
+	if !binary.Compressed.Bool {
+		return content, nil
 	}
 	// GetContentBytes suppresses unexpected EOF from gzip. Read through the
 	// trailer and propagate any error so partial imports cannot be saved.
-	compressed, err := base64.StdEncoding.DecodeString(string(binary.Content))
-	if err != nil {
-		return nil, fmt.Errorf("decode compressed attachment base64: %w", err)
-	}
-	reader, err := gzip.NewReader(bytes.NewReader(compressed))
+	reader, err := gzip.NewReader(bytes.NewReader(content))
 	if err != nil {
 		return nil, err
 	}
@@ -78,12 +99,9 @@ func marshalAttachment(db *gokeepasslib.Database, name string, data []byte, meta
 	if db.Header.IsKdbx4() {
 		gokeepasslib.WithKDBXv4Binary(&binary)
 		binaries = &db.Content.InnerHeader.Binaries
-		binary.MemoryProtection = protection.memory
 		// An explicit 3.1-to-4 migration moves the protection flag to
 		// the corresponding inner-header binary flag.
-		if protection.stream != nil && protection.stream.Bool {
-			binary.MemoryProtection |= 1
-		}
+		binary.MemoryProtection = protection.memoryFlags()
 		for _, existing := range *binaries {
 			if existing.MemoryProtection == binary.MemoryProtection && bytes.Equal(existing.Content, data) {
 				return existing.CreateReference(name), nil

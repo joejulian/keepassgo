@@ -28,20 +28,21 @@ var (
 )
 
 type Manager struct {
-	model         vault.Model
-	config        *vault.KDBXConfig
-	path          string
-	key           vault.MasterKey
-	vaultRoot     string
-	locked        bool
-	quickLocked   bool
-	encoded       []byte
-	remoteClient  *webdav.Client
-	remotePath    string
-	remoteVersion webdav.Version
-	warning       string
-	syncDraftID   string
-	syncTemplate  bool
+	model          vault.Model
+	config         *vault.KDBXConfig
+	path           string
+	key            vault.MasterKey
+	vaultRoot      string
+	locked         bool
+	lockedSettings vault.SecuritySettings
+	quickLocked    bool
+	encoded        []byte
+	remoteClient   *webdav.Client
+	remotePath     string
+	remoteVersion  webdav.Version
+	warning        string
+	syncDraftID    string
+	syncTemplate   bool
 }
 
 type PreparedLocalOpen struct {
@@ -81,15 +82,75 @@ type PreparedSynchronization struct {
 }
 
 func (m *Manager) SecuritySettings() vault.SecuritySettings {
+	if m.locked {
+		return m.lockedSettings
+	}
 	return vault.DetectSecuritySettings(m.config)
 }
 
 func (m *Manager) ConfigureSecurity(settings vault.SecuritySettings) error {
+	if m.locked {
+		return ErrLocked
+	}
 	config, err := vault.ApplySecuritySettings(configOrCurrent(m.config, nil), settings)
 	if err != nil {
 		return fmt.Errorf("configure security settings: %w", err)
 	}
 	m.config = config
+	return nil
+}
+
+// ConfigureSecurityAndSave installs the changed settings only after their
+// vault image is saved. On failure the caller can retry the same selection.
+func (m *Manager) ConfigureSecurityAndSave(settings vault.SecuritySettings) error {
+	next := *m
+	if err := next.ConfigureSecurity(settings); err != nil {
+		return err
+	}
+	if next.IsRemote() && next.remotePath != "" {
+		if err := next.SaveRemote(); err != nil {
+			return err
+		}
+	} else if err := next.saveLocalSecuritySettings(); err != nil {
+		return err
+	}
+	*m = next
+	return nil
+}
+
+func (m *Manager) saveLocalSecuritySettings() error {
+	if m.path == "" {
+		return ErrNoPath
+	}
+	// Preserve the existing symlink, if any, as for local synchronization.
+	path, err := filepath.EvalSymlinks(m.path)
+	if err != nil {
+		return fmt.Errorf("resolve vault before saving security settings: %w", err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		return fmt.Errorf("inspect settings save target: %w", err)
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("settings save target is not a regular file")
+	}
+	// An atomic rename needs directory access; also honor the same file
+	// write permissions as an ordinary save without truncating the target.
+	file, err := os.OpenFile(path, os.O_WRONLY, 0)
+	if err != nil {
+		return fmt.Errorf("check settings save target is writable: %w", err)
+	}
+	if err := file.Close(); err != nil {
+		return fmt.Errorf("close settings save target: %w", err)
+	}
+	encoded, err := m.persistableBytes()
+	if err != nil {
+		return err
+	}
+	if err := replaceFileAtomically(path, encoded); err != nil {
+		return fmt.Errorf("save vault security settings: %w", err)
+	}
+	m.encoded = encoded
 	return nil
 }
 
@@ -366,6 +427,7 @@ func (m *Manager) ApplyPreparedSynchronization(prepared PreparedSynchronization)
 	if m.locked {
 		m.encoded = prepared.manager.encoded
 		m.remoteVersion = prepared.manager.remoteVersion
+		m.lockedSettings = prepared.manager.SecuritySettings()
 		return
 	}
 	*m = prepared.manager
@@ -421,6 +483,13 @@ func (m *Manager) cloneForBackground() Manager {
 	clone.model = cloneModel(m.model)
 	clone.encoded = slices.Clone(m.encoded)
 	clone.key.KeyFileData = slices.Clone(m.key.KeyFileData)
+	if m.config != nil {
+		// Lock can clear the live passkey vault key while this already
+		// authorized snapshot is still running. Do not share key storage.
+		config := *m.config
+		config.PasskeyVaultKey = slices.Clone(config.PasskeyVaultKey)
+		clone.config = &config
+	}
 	if m.remoteClient != nil {
 		client := *m.remoteClient
 		clone.remoteClient = &client
@@ -584,14 +653,12 @@ func (m *Manager) Lock() error {
 		if m.quickLocked {
 			m.clearQuickUnlockKey()
 		}
-		m.clearPasskeyVaultKey()
 		return nil
 	}
 	if err := m.encodeForLock(); err != nil {
 		return err
 	}
 	m.clearQuickUnlockKey()
-	m.clearPasskeyVaultKey()
 	return nil
 }
 
@@ -617,6 +684,7 @@ func (m *Manager) encodeForLock() error {
 
 	m.encoded = encoded.Bytes()
 	m.model = vault.Model{}
+	m.dropDecodedConfig()
 	m.locked = true
 	return nil
 }
@@ -628,12 +696,12 @@ func (m *Manager) clearQuickUnlockKey() {
 	m.quickLocked = false
 }
 
-func (m *Manager) clearPasskeyVaultKey() {
-	if m.config == nil {
-		return
+func (m *Manager) dropDecodedConfig() {
+	m.lockedSettings = vault.DetectSecuritySettings(m.config)
+	if m.config != nil {
+		clear(m.config.PasskeyVaultKey)
+		m.config = nil
 	}
-	clear(m.config.PasskeyVaultKey)
-	m.config.PasskeyVaultKey = nil
 }
 
 func (m *Manager) Unlock(key vault.MasterKey) error {
@@ -901,7 +969,7 @@ func (m *Manager) ChangeMasterKey(key vault.MasterKey) error {
 	m.encoded = encoded.Bytes()
 	if m.locked {
 		m.clearQuickUnlockKey()
-		m.clearPasskeyVaultKey()
+		m.dropDecodedConfig()
 		return nil
 	}
 	m.model = model
@@ -1039,11 +1107,9 @@ func (m *Manager) synchronizeRemote() error {
 
 func (m *Manager) currentModelForPersistence() (vault.Model, error) {
 	if m.locked {
-		model, err := vault.LoadKDBXWithKey(bytes.NewReader(m.encoded), m.key)
-		if err != nil {
-			return vault.Model{}, err
-		}
-		return normalizeUnderRoot(model, m.vaultRoot), nil
+		// The quick-unlock key is not authorization to reopen the decoded
+		// config implicitly during synchronization.
+		return vault.Model{}, ErrLocked
 	}
 	return normalizeUnderRoot(m.model, m.vaultRoot), nil
 }
@@ -1339,9 +1405,14 @@ func entriesEqual(a, b vault.Entry) bool {
 		a.Notes == b.Notes &&
 		slices.Equal(a.Tags, b.Tags) &&
 		slices.Equal(a.Path, b.Path) &&
-		reflect.DeepEqual(a.History, b.History) &&
+		slices.EqualFunc(a.History, b.History, sameStoredSnapshot) &&
 		reflect.DeepEqual(a.Fields, b.Fields) &&
 		equalAttachments(a.Attachments, b.Attachments)
+}
+
+func sameStoredSnapshot(a, b vault.Entry) bool {
+	return a.ID == b.ID && slices.Equal(a.Path, b.Path) && a.SameHistoricalSnapshot(b) &&
+		slices.EqualFunc(a.History, b.History, sameStoredSnapshot)
 }
 
 func equalAttachments(a, b map[string][]byte) bool {

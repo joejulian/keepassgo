@@ -20,24 +20,34 @@ import (
 	w "github.com/tobischo/gokeepasslib/v3/wrappers"
 )
 
-func TestTruncatedLegacyAttachmentPreventsLocalAndRemoteRewrite(t *testing.T) {
+func TestInvalidLegacyAttachmentPreventsLocalAndRemoteRewrite(t *testing.T) {
 	for _, tc := range []struct {
-		name    string
-		history bool
+		name      string
+		history   bool
+		badBase64 bool
 	}{
-		{name: "live"},
-		{name: "history", history: true},
+		{name: "truncated gzip live"},
+		{name: "truncated gzip history", history: true},
+		{name: "invalid XML base64 live", badBase64: true},
+		{name: "invalid XML base64 history", badBase64: true, history: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			key := vault.MasterKey{Password: "bellagio-rehearsal"}
-			encoded := truncatedLegacyAttachmentVault(t, key, tc.history)
+			encoded := invalidLegacyAttachmentVault(t, key, tc.history, tc.badBase64)
+			wantError := func(err error) bool {
+				if tc.badBase64 {
+					var invalid base64.CorruptInputError
+					return errors.As(err, &invalid)
+				}
+				return errors.Is(err, io.ErrUnexpectedEOF)
+			}
 			path := filepath.Join(t.TempDir(), "legacy-bellagio.kdbx")
 			if err := os.WriteFile(path, encoded, 0o600); err != nil {
 				t.Fatalf("write synthetic legacy vault: %v", err)
 			}
 			var local Manager
-			if err := local.Open(path, key); !errors.Is(err, io.ErrUnexpectedEOF) || local.HasVault() {
-				t.Errorf("Open(truncated attachment) error = %v, has vault = %t; want unexpected EOF and no open vault", err, local.HasVault())
+			if err := local.Open(path, key); !wantError(err) || local.HasVault() {
+				t.Errorf("Open(invalid attachment) error = %v, has vault = %t; want format error and no open vault", err, local.HasVault())
 			}
 			got, err := os.ReadFile(path)
 			if err != nil || !bytes.Equal(got, encoded) {
@@ -60,8 +70,8 @@ func TestTruncatedLegacyAttachmentPreventsLocalAndRemoteRewrite(t *testing.T) {
 			}))
 			t.Cleanup(server.Close)
 			var remote Manager
-			if err := remote.OpenRemote(webdav.Client{BaseURL: server.URL}, "bellagio.kdbx", key); !errors.Is(err, io.ErrUnexpectedEOF) || remote.HasVault() {
-				t.Errorf("OpenRemote(truncated attachment) error = %v, has vault = %t; want unexpected EOF and no open vault", err, remote.HasVault())
+			if err := remote.OpenRemote(webdav.Client{BaseURL: server.URL}, "bellagio.kdbx", key); !wantError(err) || remote.HasVault() {
+				t.Errorf("OpenRemote(invalid attachment) error = %v, has vault = %t; want format error and no open vault", err, remote.HasVault())
 			}
 			if got := gets.Load(); got != 1 {
 				t.Errorf("OpenRemote GETs = %d, want 1", got)
@@ -73,7 +83,7 @@ func TestTruncatedLegacyAttachmentPreventsLocalAndRemoteRewrite(t *testing.T) {
 	}
 }
 
-func truncatedLegacyAttachmentVault(t *testing.T, key vault.MasterKey, history bool) []byte {
+func invalidLegacyAttachmentVault(t *testing.T, key vault.MasterKey, history, badBase64 bool) []byte {
 	t.Helper()
 	db := gokeepasslib.NewDatabase()
 	db.Credentials = gokeepasslib.NewPasswordCredentials(key.Password)
@@ -81,12 +91,17 @@ func truncatedLegacyAttachmentVault(t *testing.T, key vault.MasterKey, history b
 	root.Name, templates.Name = "keepass", "Templates"
 	entry := gokeepasslib.NewEntry()
 	binary := db.AddBinary([]byte("Bellagio loading dock blueprint"))
-	gzipBytes, err := base64.StdEncoding.DecodeString(string(binary.Content))
-	if err != nil || len(gzipBytes) <= 8 {
-		t.Fatalf("fixture gzip payload length = %d, decode error = %v", len(gzipBytes), err)
+	if badBase64 {
+		binary.Compressed = w.NewBoolWrapper(false)
+		binary.Content = []byte("Bellagio blueprint?")
+	} else {
+		gzipBytes, err := base64.StdEncoding.DecodeString(string(binary.Content))
+		if err != nil || len(gzipBytes) <= 8 {
+			t.Fatalf("fixture gzip payload length = %d, decode error = %v", len(gzipBytes), err)
+		}
+		// Simulate an interrupted attachment write that omitted the gzip trailer.
+		binary.Content = []byte(base64.StdEncoding.EncodeToString(gzipBytes[:len(gzipBytes)-8]))
 	}
-	// Simulate an interrupted attachment write that omitted the gzip trailer.
-	binary.Content = []byte(base64.StdEncoding.EncodeToString(gzipBytes[:len(gzipBytes)-8]))
 	refs := []gokeepasslib.BinaryReference{binary.CreateReference("blueprint.txt")}
 	if history {
 		snapshot := gokeepasslib.NewEntry()

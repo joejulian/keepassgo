@@ -49,14 +49,19 @@ func TestManagerPasskeyEnrollmentAndFullUnlock(t *testing.T) {
 	if err := manager.EnrollPasskey(enrollment, prfOutput); err != nil {
 		t.Fatalf("EnrollPasskey() error = %v", err)
 	}
+	worker := manager.SnapshotForSynchronization()
+	workerKey := bytes.Clone(worker.config.PasskeyVaultKey)
 	if err := manager.Lock(); err != nil {
 		t.Fatalf("Lock() error = %v", err)
 	}
 	if !manager.IsLocked() {
 		t.Fatal("IsLocked() = false after Lock()")
 	}
-	if len(manager.config.PasskeyVaultKey) != 0 {
-		t.Fatal("Lock() retained the passkey vault key in memory")
+	if manager.config != nil {
+		t.Error("Lock() retained the decoded vault config in memory")
+	}
+	if !bytes.Equal(worker.config.PasskeyVaultKey, workerKey) {
+		t.Error("locking the live session changed the key of an in-flight snapshot")
 	}
 
 	options, err := manager.PasskeyUnlockOptions()

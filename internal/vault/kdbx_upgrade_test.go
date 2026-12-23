@@ -208,6 +208,21 @@ func TestKDBX31ProtectedAttachmentSurvivesSave(t *testing.T) {
 	}
 }
 
+func TestKDBX31PlainAttachmentAcceptsXMLWhitespace(t *testing.T) {
+	db := newBellagioDatabase(gokeepasslib.WithDatabaseKDBXVersion3())
+	binary := db.AddBinary(nil)
+	binary.Compressed = w.NewBoolWrapper(false)
+	binary.Content = []byte(" \tQUJD\r\nRA== ")
+	db.Content.Root.Groups[0].Entries[0].Binaries = []gokeepasslib.BinaryReference{binary.CreateReference("blueprint.txt")}
+	model, err := LoadKDBXWithKey(bytes.NewReader(encodeBellagioDatabase(t, db)), bellagioKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := string(model.Entries[0].Attachments["blueprint.txt"]); got != "ABCD" {
+		t.Errorf("KDBX 3.1 attachment = %q, want decoded ABCD", got)
+	}
+}
+
 func TestKDBXRejectsIncompleteAttachmentImports(t *testing.T) {
 	t.Run("missing current attachment", func(t *testing.T) {
 		db := newBellagioDatabase(gokeepasslib.WithDatabaseKDBXVersion3())
