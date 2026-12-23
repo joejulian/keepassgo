@@ -98,11 +98,22 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      - name: Checkout patched gogio
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: joejulian/gio-cmd-patched
+          ref: main
+          path: .ci-dependencies/gio-cmd-patched
+          fetch-depth: 0
+          persist-credentials: false
+
       - name: Fetch patched Gio refs
         shell: bash
         run: |
           set -euo pipefail
-          git -C .ci-dependencies/gio-patched fetch --no-tags origin \
+          git -C .ci-dependencies/gio-patched fetch --prune --no-tags origin \
+            '+refs/heads/*:refs/remotes/origin/*'
+          git -C .ci-dependencies/gio-cmd-patched fetch --prune --no-tags origin \
             '+refs/heads/*:refs/remotes/origin/*'
 
       - name: Prepare pinned Gio source
@@ -247,11 +258,22 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      - name: Checkout patched gogio
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: joejulian/gio-cmd-patched
+          ref: main
+          path: .ci-dependencies/gio-cmd-patched
+          fetch-depth: 0
+          persist-credentials: false
+
       - name: Fetch patched Gio refs
         shell: bash
         run: |
           set -euo pipefail
-          git -C .ci-dependencies/gio-patched fetch --no-tags origin \
+          git -C .ci-dependencies/gio-patched fetch --prune --no-tags origin \
+            '+refs/heads/*:refs/remotes/origin/*'
+          git -C .ci-dependencies/gio-cmd-patched fetch --prune --no-tags origin \
             '+refs/heads/*:refs/remotes/origin/*'
 
       - name: Prepare pinned Gio source
