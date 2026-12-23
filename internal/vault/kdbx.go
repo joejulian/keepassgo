@@ -698,7 +698,7 @@ func loadTreeContextForDatabase(db *gokeepasslib.Database) loadTreeContext {
 	}
 
 	if db.Content.Meta != nil {
-		if uuid, ok := parseUUID(db.Content.Meta.EntryTemplatesGroup); ok && !isSoleDatabaseRootUUID(groups, uuid) {
+		if uuid, ok := parseUUID(db.Content.Meta.EntryTemplatesGroup); ok && !isZeroUUID(uuid) && !isSoleDatabaseRootUUID(groups, uuid) {
 			tree.templatesUUID = uuid
 			tree.hasTemplates = true
 		}
