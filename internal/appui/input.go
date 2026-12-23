@@ -96,6 +96,50 @@ func (u *ui) processShortcuts(gtx layout.Context) {
 	}
 }
 
+// Drain focused credential editor events before global shortcuts or layout can
+// consume them. Android's keyboard action is an editor-scoped Enter.
+func (u *ui) handleVaultCredentialSubmit(gtx layout.Context) {
+	if u.loadingMessage != "" || u.pendingEntryTransition.pending() {
+		return
+	}
+	switch {
+	case u.isVaultLocked() && u.quickUnlockSuffixAvailable() && gtx.Focused(&u.quickUnlockSuffix):
+		if credentialEditorSubmitted(gtx, &u.quickUnlockSuffix) {
+			u.noteMobileActivity()
+			u.runAction("quick unlock", u.quickUnlockWithSuffixAction)
+		}
+	case (u.isVaultLocked() || u.shouldShowLifecycleSetup()) && gtx.Focused(&u.masterPassword):
+		if credentialEditorSubmitted(gtx, &u.masterPassword) {
+			u.noteMobileActivity()
+			u.submitMasterPassword()
+		}
+	}
+}
+
+func credentialEditorSubmitted(gtx layout.Context, editor *widget.Editor) bool {
+	submitted := false
+	for {
+		ev, ok := editor.Update(gtx)
+		if !ok {
+			return submitted
+		}
+		if _, ok := ev.(widget.SubmitEvent); ok {
+			submitted = true
+		}
+	}
+}
+
+func (u *ui) submitMasterPassword() {
+	switch {
+	case u.isVaultLocked():
+		u.startUnlockAction()
+	case u.lifecycleMode == "remote":
+		u.startOpenRemoteAction()
+	default:
+		u.startOpenVaultAction()
+	}
+}
+
 func (u *ui) performShortcut(name string) error {
 	switch name {
 	case shortcutSearch:
@@ -141,15 +185,11 @@ func (u *ui) handleKeyPress(name key.Name, modifiers key.Modifiers) bool {
 			u.runAction("quick unlock", u.quickUnlockWithSuffixAction)
 			return true
 		}
-		u.startUnlockAction()
+		u.submitMasterPassword()
 		return true
 	}
 	if u.shouldShowLifecycleSetup() && name == key.NameReturn {
-		if u.lifecycleMode == "remote" {
-			u.startOpenRemoteAction()
-		} else {
-			u.startOpenVaultAction()
-		}
+		u.submitMasterPassword()
 		return true
 	}
 

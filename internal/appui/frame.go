@@ -721,6 +721,7 @@ func (u *ui) layout(gtx layout.Context) layout.Dimensions {
 	}
 	selectionCopy := u.handleEntryInputUpdates(gtx)
 	u.handleCustomFieldClicks(gtx)
+	u.handleVaultCredentialSubmit(gtx)
 	u.processShortcuts(gtx)
 	u.clearPendingFocusIfRequested(gtx)
 	u.handleLifecycleClicks(gtx)
