@@ -147,6 +147,10 @@ jobs:
         shell: bash
         run: python3 -m unittest -v scripts/test_gitea_release.py
 
+      - name: Test checksum signing
+        shell: bash
+        run: python3 -m unittest -v scripts/test_sign_release_checksums.py
+
       - name: Test CI secret boundaries
         shell: bash
         run: |
@@ -565,22 +569,7 @@ jobs:
           COSIGN_PASSWORD: ${{ secrets.COSIGN_PASSWORD }}
         run: |
           set -euo pipefail
-          umask 077
-          signkey_path="$(mktemp)"
-          cleanup_cosign_key() {
-            if [[ -f "${signkey_path}" ]]; then
-              rm -- "${signkey_path}"
-            fi
-          }
-          trap cleanup_cosign_key EXIT
-          printf '%s' "${COSIGN_KEY_B64}" | base64 -d > "${signkey_path}"
-          cosign sign-blob --yes --key="${signkey_path}" \
-            --output-signature="${DIST_DIR}/checksums.txt.sig" \
-            "${DIST_DIR}/checksums.txt"
-          (cd "${DIST_DIR}" && sha256sum -c checksums.txt)
-          cosign verify-blob --key cosign.pub \
-            --signature "${DIST_DIR}/checksums.txt.sig" \
-            "${DIST_DIR}/checksums.txt"
+          scripts/sign_release_checksums.sh "${DIST_DIR}" cosign.pub
           scripts/verify_android_signing_lineage.sh \
             "${DIST_DIR}/keepassgo.apk" \
             "${ORIGINAL_APK_CERT_SHA256}" \
@@ -619,6 +608,7 @@ jobs:
             "${DIST_DIR}/keepassgo_browser-0.8.2.zip"
             "${DIST_DIR}/checksums.txt"
             "${DIST_DIR}/checksums.txt.sig"
+            "${DIST_DIR}/checksums.txt.sigstore.json"
             "${DIST_DIR}/keepassgo-source.spdx.json"
             cosign.pub
           )
@@ -644,6 +634,7 @@ jobs:
             dist/keepassgo_browser-0.8.2.zip
             dist/checksums.txt
             dist/checksums.txt.sig
+            dist/checksums.txt.sigstore.json
             dist/keepassgo-source.spdx.json
             cosign.pub
           if-no-files-found: error

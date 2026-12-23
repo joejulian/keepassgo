@@ -29,6 +29,8 @@ SECRET_REFERENCE = re.compile(r"\$\{\{\s*secrets\.")
 AUTOMATIC_TOKEN_BINDING = "GITEA_TOKEN: ${{ secrets.RELEASE_GITEA_TOKEN }}"
 LEGACY_RELEASE_TOKEN = "KEEPASSGO_RELEASE_TOKEN"
 COSIGN_INSTALL_COMMAND = "scripts/install_cosign.sh /usr/local/bin/cosign"
+COSIGN_SIGN_HELPER = "scripts/sign_release_checksums.sh"
+CHECKSUM_SIGNATURES = ("checksums.txt.sig", "checksums.txt.sigstore.json")
 BUILD_RUNNER_LABEL = "keepassgo-android"
 SIGNING_RUNNER_LABEL = "keepassgo-signing"
 CHECKOUT_NODE24_PIN = "3d3c42e5aac5ba805825da76410c181273ba90b1"
@@ -244,6 +246,45 @@ def assert_historical_gio(workflow: str) -> None:
         raise AssertionError("historical pins must be prepared after verification and before builds")
 
 
+def assert_checksum_signing(workflow: str, path: Path) -> None:
+    job = workflow_jobs(workflow, path)["publish-release"]
+    historical = path == REBUILD_WORKFLOW
+    if historical:
+        sign_step = "Sign and verify rebuilt artifacts"
+        publish_step = "Transactionally replace historical release assets"
+        upload_step = "Upload verified rebuilt CI artifacts"
+        sign_dir, upload_dir = "dist", "release-tools/dist"
+    else:
+        sign_step = "Sign and verify release checksums"
+        publish_step = "Publish release artifacts"
+        upload_step = "Upload verified release artifacts"
+        sign_dir, upload_dir = '"${DIST_DIR}"', "dist"
+    install = step_block(job, "Install cosign")
+    sign = step_block(job, sign_step)
+    publish = step_block(job, publish_step)
+    upload = step_block(job, upload_step)
+    sign_command = f"{COSIGN_SIGN_HELPER} {sign_dir} cosign.pub"
+    if (
+        workflow.count(COSIGN_SIGN_HELPER) != 1
+        or sign_command not in {line.strip() for line in sign.splitlines()}
+        or COSIGN_INSTALL_COMMAND not in install
+        or (historical and "working-directory: release-tools" not in sign)
+    ):
+        raise AssertionError(f"checksum signing must use trusted tooling in {path}")
+    positions = [job.index(step) for step in (install, sign, publish, upload)]
+    if positions != sorted(positions):
+        raise AssertionError(f"checksum signing must precede publication in {path}")
+    publish_dir = sign_dir.strip('"')
+    publish_paths = {line.strip().strip('"') for line in publish.splitlines()}
+    upload_paths = {line.strip() for line in upload.splitlines()}
+    for signature in CHECKSUM_SIGNATURES:
+        if (
+            f"{publish_dir}/{signature}" not in publish_paths
+            or f"{upload_dir}/{signature}" not in upload_paths
+        ):
+            raise AssertionError(f"{signature} is missing from release outputs in {path}")
+
+
 def main() -> None:
     workflow = assert_secret_boundary(
         WORKFLOW,
@@ -310,6 +351,7 @@ def main() -> None:
         (REBUILD_WORKFLOW, 1, 5),
     ):
         contents = path.read_text(encoding="utf-8")
+        assert_checksum_signing(contents, path)
         if contents.count(COSIGN_INSTALL_COMMAND) != 1:
             raise AssertionError(f"{path} does not use the pinned Cosign installer")
         if "sigstore/cosign-installer@" in contents:
@@ -373,9 +415,9 @@ def main() -> None:
 
     installer = Path("scripts/install_cosign.sh").read_text(encoding="utf-8")
     required_cosign_pins = {
-        "cosign_version='v2.6.6'",
-        "cosign_linux_amd64_sha256='5fa3aa8eb78b8bdb29f129ee080a7581b411fa2240e270174f8b0ce18ef78905'",
-        "cosign_linux_arm64_sha256='542d347f063b024a68bdf6f84927f5093b9684c843021a04b0ecdf2fef9e39d7'",
+        "cosign_version='v3.1.7'",
+        "cosign_linux_amd64_sha256='51c91de4d1a42872db0067b48518175e8cb08f6c1d53c21bdc8cb1c552f53afe'",
+        "cosign_linux_arm64_sha256='c84ae4e7cf6e53144927a255cc74f160d737d916332d2e78eec681ec33b90977'",
         "--retry-all-errors",
         "--retry 5",
     }

@@ -12,6 +12,7 @@ import uuid
 
 
 SIGNATURE_ASSET = "checksums.txt.sig"
+BUNDLE_ASSET = "checksums.txt.sigstore.json"
 
 
 class ReleaseTransactionError(RuntimeError):
@@ -336,6 +337,11 @@ def replace_release_assets(
     if len(incoming_names) != len(set(incoming_names)):
         raise ReleaseTransactionError("incoming artifacts have duplicate basenames")
     incoming_name_set = set(incoming_names)
+    signature_assets = {SIGNATURE_ASSET, BUNDLE_ASSET}
+    if not signature_assets <= incoming_name_set:
+        raise ReleaseTransactionError(
+            "incoming artifacts must include the detached signature and Sigstore bundle"
+        )
 
     release, created = _get_or_create_release_with_status(server, repo, token, tag)
     release_id = release.get("id")
@@ -346,7 +352,8 @@ def replace_release_assets(
     old_name_set = set(old_names)
     allowed_existing_names = {
         frozenset(incoming_name_set),
-        frozenset(incoming_name_set - {SIGNATURE_ASSET}),
+        frozenset(incoming_name_set - {BUNDLE_ASSET}),
+        frozenset(incoming_name_set - signature_assets),
     }
     if not (created and not old_assets) and (
         len(old_names) != len(old_name_set)

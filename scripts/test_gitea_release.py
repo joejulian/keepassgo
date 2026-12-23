@@ -43,7 +43,7 @@ class BellagioReleaseState:
             "id": asset["id"],
             "name": asset["name"],
             "browser_download_url": (
-                "https://git.julianfamily.org/danny-ocean/bellagio/releases/"
+                "https://example.invalid/danny-ocean/bellagio/releases/"
                 f"download/v11.0.0/{asset['name']}"
             ),
         }
@@ -235,11 +235,29 @@ class TransactionalReleaseTest(unittest.TestCase):
     repo = "danny-ocean/bellagio"
     token = "heist-movie-test-token"
     tag = "v11.0.0"
+    signature = "checksums.txt.sig"
+    bundle = "checksums.txt.sigstore.json"
+    unsigned_assets = {
+        "bellagio-blueprint.bin": b"Rusty's old blueprint\n",
+        "checksums.txt": b"Linus lists the vault artifacts\n",
+        "cosign.pub": b"Saul's public verification key\n",
+    }
+    detached_assets = {
+        **unsigned_assets,
+        signature: b"Tess's old signature\n",
+    }
+    bundled_assets = {
+        **detached_assets,
+        bundle: b'{"fixture":"Tess logs the old signature"}\n',
+    }
 
     def make_artifacts(self, directory: str) -> tuple[list[pathlib.Path], dict[str, bytes]]:
         payloads = {
             "bellagio-blueprint.bin": b"Linus maps the Bellagio vault\n",
-            "checksums.txt.sig": b"Tess signs the heist manifest\n",
+            "checksums.txt": b"Linus lists the heist artifacts\n",
+            "cosign.pub": self.unsigned_assets["cosign.pub"],
+            self.signature: b"Tess signs the heist manifest\n",
+            self.bundle: b'{"fixture":"Tess logs the new signature"}\n',
         }
         paths = []
         for name, payload in payloads.items():
@@ -253,50 +271,48 @@ class TransactionalReleaseTest(unittest.TestCase):
             server, self.repo, self.token, self.tag, paths
         )
 
-    def test_successfully_swaps_and_verifies_historical_release(self) -> None:
-        old_payloads = {"bellagio-blueprint.bin": b"Rusty's old blueprint\n"}
-        state = BellagioReleaseState(old_payloads)
+    def test_swaps_each_supported_asset_set_and_verifies_the_bundle(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             paths, incoming = self.make_artifacts(directory)
-            with run_bellagio_server(state) as server:
-                self.replace(server, paths)
+            for old_payloads in (
+                self.unsigned_assets, self.detached_assets, self.bundled_assets
+            ):
+                with self.subTest(old_assets=sorted(old_payloads)):
+                    state = BellagioReleaseState(old_payloads)
+                    with run_bellagio_server(state) as server:
+                        self.replace(server, paths)
 
-        self.assertEqual(state.names_and_data(), incoming)
-        operations = [operation for operation, _ in state.operations]
-        upload_names = [
-            name for operation, name in state.operations if operation == "upload"
-        ]
-        self.assertEqual(len(upload_names), len(set(upload_names)))
-        self.assertTrue(all(name.startswith("candidate-") for name in upload_names))
-        self.assertTrue(set(upload_names).isdisjoint(incoming))
-        first_rename = operations.index("rename")
-        self.assertEqual(operations[:first_rename].count("upload"), len(incoming))
-        self.assertEqual(operations[:first_rename].count("download"), len(incoming))
-        self.assertEqual(operations.count("download"), 2 * len(incoming))
-        last_download = max(
-            index
-            for index, operation in enumerate(operations)
-            if operation == "download"
-        )
-        self.assertGreater(operations.index("delete"), last_download)
-        self.assertFalse(
-            any(
-                name.startswith(("candidate-", "rollback-"))
-                for name in state.names_and_data()
-            )
-        )
+                    self.assertEqual(state.names_and_data(), incoming)
+                    self.assertEqual(len(state.assets), len(incoming))
+                    operations = [operation for operation, _ in state.operations]
+                    upload_names = [
+                        name for operation, name in state.operations if operation == "upload"
+                    ]
+                    self.assertEqual(len(upload_names), len(set(upload_names)))
+                    self.assertTrue(all(name.startswith("candidate-") for name in upload_names))
+                    self.assertTrue(set(upload_names).isdisjoint(incoming))
+                    first_rename = operations.index("rename")
+                    self.assertEqual(operations[:first_rename].count("upload"), len(incoming))
+                    self.assertEqual(operations[:first_rename].count("download"), len(incoming))
+                    self.assertEqual(operations.count("download"), 2 * len(incoming))
+                    self.assertIn(("download", self.bundle), state.operations)
+                    last_download = max(
+                        index
+                        for index, operation in enumerate(operations)
+                        if operation == "download"
+                    )
+                    self.assertGreater(operations.index("delete"), last_download)
 
     def test_upload_failure_after_acceptance_leaves_old_release_intact(self) -> None:
-        old_payloads = {
-            "bellagio-blueprint.bin": b"Rusty's guarded blueprint\n",
-            "checksums.txt.sig": b"Tess's guarded signature\n",
-        }
+        old_payloads = self.detached_assets
         state = BellagioReleaseState(old_payloads)
         old_ids = set(state.assets)
-        state.fail_upload_attempt = 2
         state.fail_upload_after_store = True
         with tempfile.TemporaryDirectory() as directory:
             paths, _ = self.make_artifacts(directory)
+            state.fail_upload_attempt = next(
+                index for index, path in enumerate(paths, 1) if path.name == self.bundle
+            )
             with run_bellagio_server(state) as server:
                 with self.assertRaises(urllib.error.HTTPError):
                     self.replace(server, paths)
@@ -305,30 +321,22 @@ class TransactionalReleaseTest(unittest.TestCase):
         self.assertEqual(set(state.assets), old_ids)
         self.assertFalse(any(operation == "rename" for operation, _ in state.operations))
 
-    def test_swap_failure_after_rename_restores_old_release(self) -> None:
-        old_payloads = {
-            "bellagio-blueprint.bin": b"Rusty's rollback blueprint\n",
-            "checksums.txt.sig": b"Tess's rollback signature\n",
-        }
-        state = BellagioReleaseState(old_payloads)
-        old_ids = set(state.assets)
-        state.fail_patch_name = "checksums.txt.sig"
-        state.fail_patch_after_rename = True
+    def test_bundle_rename_failure_restores_old_release(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             paths, _ = self.make_artifacts(directory)
-            with run_bellagio_server(state) as server:
-                with self.assertRaises(urllib.error.HTTPError):
-                    self.replace(server, paths)
+            for old_payloads in (self.detached_assets, self.bundled_assets):
+                with self.subTest(old_assets=sorted(old_payloads)):
+                    state = BellagioReleaseState(old_payloads)
+                    old_ids = set(state.assets)
+                    state.fail_patch_name = self.bundle
+                    state.fail_patch_after_rename = True
+                    with run_bellagio_server(state) as server:
+                        with self.assertRaises(urllib.error.HTTPError):
+                            self.replace(server, paths)
 
-        self.assertEqual(state.names_and_data(), old_payloads)
-        self.assertEqual(set(state.assets), old_ids)
-        self.assertTrue(state.patch_failure_used)
-        self.assertFalse(
-            any(
-                name.startswith(("candidate-", "rollback-"))
-                for name in state.names_and_data()
-            )
-        )
+                    self.assertEqual(state.names_and_data(), old_payloads)
+                    self.assertEqual(set(state.assets), old_ids)
+                    self.assertTrue(state.patch_failure_used)
 
     def test_creates_and_populates_a_new_release(self) -> None:
         state = BellagioReleaseState(None)
@@ -355,19 +363,38 @@ class TransactionalReleaseTest(unittest.TestCase):
         self.assertEqual(state.names_and_data(), {})
         self.assertIn(("delete-release", self.tag), state.operations)
 
-    def test_rejects_an_unexpected_existing_manifest_before_upload(self) -> None:
-        old_payloads = {"benedict-ledger.txt": b"Benedict's guarded ledger\n"}
-        state = BellagioReleaseState(old_payloads)
+    def test_rejects_unexpected_existing_asset_sets_before_upload(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            paths, _ = self.make_artifacts(directory)
+            for old_payloads in (
+                {**self.unsigned_assets, self.bundle: self.bundled_assets[self.bundle]},
+                {name: data for name, data in self.bundled_assets.items() if name != "checksums.txt"},
+                {**self.detached_assets, "benedict-ledger.txt": b"Benedict's guarded ledger\n"},
+            ):
+                with self.subTest(old_assets=sorted(old_payloads)):
+                    state = BellagioReleaseState(old_payloads)
+                    with run_bellagio_server(state) as server:
+                        with self.assertRaisesRegex(
+                            gitea_release.ReleaseTransactionError, "existing asset names"
+                        ):
+                            self.replace(server, paths)
+
+                    self.assertEqual(state.names_and_data(), old_payloads)
+                    self.assertEqual(state.operations, [])
+
+    def test_requires_both_incoming_signatures_before_creating_release(self) -> None:
+        state = BellagioReleaseState(None)
         with tempfile.TemporaryDirectory() as directory:
             paths, _ = self.make_artifacts(directory)
             with run_bellagio_server(state) as server:
-                with self.assertRaisesRegex(
-                    gitea_release.ReleaseTransactionError,
-                    "existing asset names",
-                ):
-                    self.replace(server, paths)
+                for omitted in (self.signature, self.bundle):
+                    with self.subTest(omitted=omitted):
+                        with self.assertRaisesRegex(
+                            gitea_release.ReleaseTransactionError, "incoming artifacts"
+                        ):
+                            self.replace(server, [path for path in paths if path.name != omitted])
 
-        self.assertEqual(state.names_and_data(), old_payloads)
+        self.assertFalse(state.release_exists)
         self.assertEqual(state.operations, [])
 
 

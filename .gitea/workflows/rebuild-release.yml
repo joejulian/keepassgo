@@ -438,22 +438,7 @@ jobs:
           COSIGN_PASSWORD: ${{ secrets.COSIGN_PASSWORD }}
         run: |
           set -euo pipefail
-          umask 077
-          signkey_path="$(mktemp)"
-          cleanup_cosign_key() {
-            if [[ -f "${signkey_path}" ]]; then
-              rm -- "${signkey_path}"
-            fi
-          }
-          trap cleanup_cosign_key EXIT
-          printf '%s' "${COSIGN_KEY_B64}" | base64 -d > "${signkey_path}"
-          cosign sign-blob --yes --key="${signkey_path}" \
-            --output-signature=dist/checksums.txt.sig \
-            dist/checksums.txt
-          (cd dist && sha256sum -c checksums.txt)
-          cosign verify-blob --key cosign.pub \
-            --signature dist/checksums.txt.sig \
-            dist/checksums.txt
+          scripts/sign_release_checksums.sh dist cosign.pub
           scripts/verify_android_signing_lineage.sh \
             dist/keepassgo.apk \
             "${ORIGINAL_APK_CERT_SHA256}" \
@@ -478,6 +463,7 @@ jobs:
             dist/keepassgo_browser-0.8.2.zip
             dist/checksums.txt
             dist/checksums.txt.sig
+            dist/checksums.txt.sigstore.json
             dist/keepassgo-source.spdx.json
             cosign.pub
           )
@@ -503,6 +489,7 @@ jobs:
             release-tools/dist/keepassgo_browser-0.8.2.zip
             release-tools/dist/checksums.txt
             release-tools/dist/checksums.txt.sig
+            release-tools/dist/checksums.txt.sigstore.json
             release-tools/dist/keepassgo-source.spdx.json
             release-tools/cosign.pub
           if-no-files-found: error
