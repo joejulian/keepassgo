@@ -59,6 +59,11 @@ root mapping, and status count in process memory. It retains no decoded vault,
 plaintext bearer, or master key. Detach and shutdown discard the authorization
 view. Attach and unlock publish a fresh view from the new model.
 
+[NewHostedServer](../internal/api/hosted_server.go) provides a separate service
+for status and local open, save, lock, and unlock. The other RPCs and permanent
+approval decisions return `Unimplemented` in this service.
+[StartHost](../internal/api/host.go) continues to use the legacy service.
+
 Use the existing bearer checks for locked status and the existing manage-vault
 policy for locked unlock. Apply expiry, revocation, deny rules, and prompts
 without a locked-state exception. Keep the verifier view out of persistence and
@@ -81,16 +86,16 @@ denial semantics wherever you offer a remembered denial.
 2. In [`api.StartHost`](../internal/api/host.go), replace the captured startup
    lifecycle, `DirtyProvider`, and `lastModel` mirror with a hosted adapter
    to that dispatcher and its snapshots. The current constructor still uses
-   the legacy path. Move all handlers together, including implicit approval-rule
-   writes, status, and clipboard effects. Remove
+   the legacy path. Complete the hosted handler migration, including
+   approval-rule writes and clipboard effects. Remove
    [`syncHostedAPI`](../internal/appui/app.go) and the RPC-to-UI dirty
    callback when this adapter takes over. Hosted reads and authorization must
    start from the same publication. Across prompts or approvals retain the
    version and target, then revalidate before applying a mutation or returning
    sensitive results. Recheck token expiry after a wait. Preserve target
    identity for remembered decisions when an approval-rule write advances the
-   publication. Do not add a hosted constructor until every handler uses the
-   boundary.
+   publication. Switch the runtime only after all UI and RPC paths use the
+   dispatcher.
 3. Wire the prepared local save above and split the remaining lifecycle and
    persistence operations at the [session prepare/apply seam](../internal/session/session.go). From the
    dispatcher, capture the checked version, reserve before starting an unlocked

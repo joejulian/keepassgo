@@ -114,25 +114,29 @@ func (s *Server) GetSessionStatus(ctx context.Context, _ *keepassgov1.GetSession
 		return nil, err
 	}
 	pendingApprovals := s.approvals.Pending()
-	var tokenPending uint32
-	for _, pending := range pendingApprovals {
-		if pending.TokenID == token.ID {
-			tokenPending++
-		}
-	}
 	s.mu.RLock()
 	locked := s.locked
 	dirty := s.dirty
 	entryCount := uint32(len(s.model.Entries))
 	s.mu.RUnlock()
 
+	return sessionStatus(pendingApprovals, token.ID, locked, dirty, entryCount), nil
+}
+
+func sessionStatus(pendingApprovals []apiapproval.Request, tokenID string, locked, dirty bool, entryCount uint32) *keepassgov1.GetSessionStatusResponse {
+	var tokenPending uint32
+	for _, pending := range pendingApprovals {
+		if pending.TokenID == tokenID {
+			tokenPending++
+		}
+	}
 	return &keepassgov1.GetSessionStatusResponse{
 		Locked:                    locked,
 		Dirty:                     dirty,
 		EntryCount:                entryCount,
 		PendingApprovalCount:      uint32(len(pendingApprovals)),
 		TokenPendingApprovalCount: tokenPending,
-	}, nil
+	}
 }
 
 func (s *Server) OpenVault(ctx context.Context, req *keepassgov1.OpenVaultRequest) (*keepassgov1.OpenVaultResponse, error) {
@@ -1259,19 +1263,9 @@ var (
 )
 
 func (s *Server) authenticateRequest(ctx context.Context) (apitokens.Token, error) {
-	md, ok := metadata.FromIncomingContext(ctx)
-	if !ok {
-		return apitokens.Token{}, status.Error(codes.Unauthenticated, "missing metadata")
-	}
-	values := md.Get("authorization")
-	if len(values) == 0 {
-		s.audit.Record(apiaudit.Event{Type: apiaudit.EventAuthRejected, Message: "missing authorization"})
-		return apitokens.Token{}, status.Error(codes.Unauthenticated, "missing authorization")
-	}
-	const prefix = "Bearer "
-	if !strings.HasPrefix(values[0], prefix) {
-		s.audit.Record(apiaudit.Event{Type: apiaudit.EventAuthRejected, Message: "invalid bearer token"})
-		return apitokens.Token{}, status.Error(codes.Unauthenticated, "invalid bearer token")
+	bearer, err := requestBearer(ctx, s.audit)
+	if err != nil {
+		return apitokens.Token{}, err
 	}
 	s.mu.RLock()
 	tokens, err := apitokens.Entries(s.model)
@@ -1279,17 +1273,38 @@ func (s *Server) authenticateRequest(ctx context.Context) (apitokens.Token, erro
 	if err != nil {
 		return apitokens.Token{}, status.Errorf(codes.Internal, "load api tokens: %v", err)
 	}
-	token, err := apitokens.Authenticate(tokens, strings.TrimSpace(strings.TrimPrefix(values[0], prefix)), timeNow())
-	if err != nil {
-		switch err {
-		case apitokens.ErrInvalidToken, apitokens.ErrExpiredToken, apitokens.ErrDisabledToken:
-			s.audit.Record(apiaudit.Event{Type: apiaudit.EventAuthRejected, Message: err.Error()})
-			return apitokens.Token{}, status.Error(codes.Unauthenticated, err.Error())
-		default:
-			return apitokens.Token{}, status.Errorf(codes.Internal, "authenticate api token: %v", err)
-		}
+	token, err := apitokens.Authenticate(tokens, bearer, timeNow())
+	return token, mapAuthenticationError(s.audit, err)
+}
+
+func requestBearer(ctx context.Context, audit *apiaudit.Log) (string, error) {
+	md, ok := metadata.FromIncomingContext(ctx)
+	if !ok {
+		return "", status.Error(codes.Unauthenticated, "missing metadata")
 	}
-	return token, nil
+	values := md.Get("authorization")
+	if len(values) == 0 {
+		audit.Record(apiaudit.Event{Type: apiaudit.EventAuthRejected, Message: "missing authorization"})
+		return "", status.Error(codes.Unauthenticated, "missing authorization")
+	}
+	const prefix = "Bearer "
+	if !strings.HasPrefix(values[0], prefix) {
+		audit.Record(apiaudit.Event{Type: apiaudit.EventAuthRejected, Message: "invalid bearer token"})
+		return "", status.Error(codes.Unauthenticated, "invalid bearer token")
+	}
+	return strings.TrimSpace(strings.TrimPrefix(values[0], prefix)), nil
+}
+
+func mapAuthenticationError(audit *apiaudit.Log, err error) error {
+	switch err {
+	case nil:
+		return nil
+	case apitokens.ErrInvalidToken, apitokens.ErrExpiredToken, apitokens.ErrDisabledToken:
+		audit.Record(apiaudit.Event{Type: apiaudit.EventAuthRejected, Message: err.Error()})
+		return status.Error(codes.Unauthenticated, err.Error())
+	default:
+		return status.Error(codes.Internal, "authenticate api token")
+	}
 }
 
 func (s *Server) authorizePathRequest(ctx context.Context, op apitokens.Operation, path []string) (apitokens.Token, error) {
@@ -1391,76 +1406,71 @@ func (s *Server) authorizeResourceRequestWithDetails(
 	model, _ := s.snapshotModel()
 	displayResource := displayAuthorizationResource(model, resource)
 	displayDetails := displayAuthorizationDetails(displayResource, details)
-	switch evaluateAuthorization(model, token, op, resource) {
+	return authorizeDecision(ctx, s.approvals, s.audit, token, op, displayResource, displayDetails,
+		evaluateAuthorization(model, token, op, resource),
+		func(rule apitokens.PolicyRule) error {
+			if err := s.persistApprovalRule(token.ID, rule); err != nil {
+				return status.Errorf(codes.Internal, "persist approval decision: %v", err)
+			}
+			return nil
+		})
+}
+
+// authorizeDecision handles prompting and audits without selecting a vault backend.
+func authorizeDecision(
+	ctx context.Context,
+	approvals *apiapproval.Broker,
+	audit *apiaudit.Log,
+	token apitokens.Token,
+	op apitokens.Operation,
+	resource apitokens.Resource,
+	details apiapproval.Details,
+	decision apitokens.Decision,
+	persist func(apitokens.PolicyRule) error,
+) (apitokens.Token, error) {
+	switch decision {
 	case apitokens.DecisionAllow:
 		return token, nil
-	case apitokens.DecisionDeny:
-		return apitokens.Token{}, status.Error(codes.PermissionDenied, "access is not allowed for this token")
 	case apitokens.DecisionPrompt:
-		s.audit.Record(apiaudit.Event{
-			Type:       apiaudit.EventApprovalRequested,
-			TokenID:    token.ID,
-			TokenName:  token.Name,
-			ClientName: token.ClientName,
-			Operation:  op,
-			Resource:   displayResource,
-		})
-		result, err := s.approvals.RequestWithDetails(ctx, token, op, displayResource, displayDetails)
-		if result.Rule != nil {
-			if persistErr := s.persistApprovalRule(token.ID, *result.Rule); persistErr != nil {
-				return apitokens.Token{}, status.Errorf(codes.Internal, "persist approval decision: %v", persistErr)
-			}
-		}
-		switch {
-		case err == nil:
-			s.audit.Record(apiaudit.Event{
-				Type:       apiaudit.EventApprovalAllowed,
-				TokenID:    token.ID,
-				TokenName:  token.Name,
-				ClientName: token.ClientName,
-				Operation:  op,
-				Resource:   displayResource,
-			})
-			return token, nil
-		case errors.Is(err, apiapproval.ErrRequestDenied):
-			s.audit.Record(apiaudit.Event{
-				Type:       apiaudit.EventApprovalDenied,
-				TokenID:    token.ID,
-				TokenName:  token.Name,
-				ClientName: token.ClientName,
-				Operation:  op,
-				Resource:   displayResource,
-			})
-			return apitokens.Token{}, status.Error(codes.PermissionDenied, "access denied by user approval")
-		case errors.Is(err, apiapproval.ErrRequestCanceled):
-			s.audit.Record(apiaudit.Event{
-				Type:       apiaudit.EventApprovalCanceled,
-				TokenID:    token.ID,
-				TokenName:  token.Name,
-				ClientName: token.ClientName,
-				Operation:  op,
-				Resource:   displayResource,
-			})
-			return apitokens.Token{}, status.Error(codes.Unauthenticated, "authorization request canceled")
-		case errors.Is(err, apiapproval.ErrRequestTimedOut):
-			s.audit.Record(apiaudit.Event{
-				Type:       apiaudit.EventApprovalTimedOut,
-				TokenID:    token.ID,
-				TokenName:  token.Name,
-				ClientName: token.ClientName,
-				Operation:  op,
-				Resource:   displayResource,
-			})
-			return apitokens.Token{}, status.Error(codes.DeadlineExceeded, "authorization request timed out")
-		case errors.Is(err, context.Canceled):
-			return apitokens.Token{}, status.Error(codes.Canceled, "authorization request canceled")
-		case errors.Is(err, context.DeadlineExceeded):
-			return apitokens.Token{}, status.Error(codes.DeadlineExceeded, "authorization request timed out")
-		default:
-			return apitokens.Token{}, status.Errorf(codes.Internal, "await authorization request: %v", err)
-		}
 	default:
 		return apitokens.Token{}, status.Error(codes.PermissionDenied, "access is not allowed for this token")
+	}
+
+	record := func(eventType apiaudit.EventType) {
+		audit.Record(apiaudit.Event{
+			Type: eventType, TokenID: token.ID, TokenName: token.Name, ClientName: token.ClientName,
+			Operation: op, Resource: resource,
+		})
+	}
+	record(apiaudit.EventApprovalRequested)
+	result, err := approvals.RequestWithDetails(ctx, token, op, resource, details)
+	if result.Rule != nil {
+		if persist == nil {
+			return apitokens.Token{}, status.Error(codes.Unimplemented, "permanent approvals are not supported by the hosted API")
+		}
+		if persistErr := persist(*result.Rule); persistErr != nil {
+			return apitokens.Token{}, persistErr
+		}
+	}
+	switch {
+	case err == nil:
+		record(apiaudit.EventApprovalAllowed)
+		return token, nil
+	case errors.Is(err, apiapproval.ErrRequestDenied):
+		record(apiaudit.EventApprovalDenied)
+		return apitokens.Token{}, status.Error(codes.PermissionDenied, "access denied by user approval")
+	case errors.Is(err, apiapproval.ErrRequestCanceled):
+		record(apiaudit.EventApprovalCanceled)
+		return apitokens.Token{}, status.Error(codes.Unauthenticated, "authorization request canceled")
+	case errors.Is(err, apiapproval.ErrRequestTimedOut):
+		record(apiaudit.EventApprovalTimedOut)
+		return apitokens.Token{}, status.Error(codes.DeadlineExceeded, "authorization request timed out")
+	case errors.Is(err, context.Canceled):
+		return apitokens.Token{}, status.Error(codes.Canceled, "authorization request canceled")
+	case errors.Is(err, context.DeadlineExceeded):
+		return apitokens.Token{}, status.Error(codes.DeadlineExceeded, "authorization request timed out")
+	default:
+		return apitokens.Token{}, status.Errorf(codes.Internal, "await authorization request: %v", err)
 	}
 }
 
