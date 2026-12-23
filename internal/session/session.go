@@ -28,6 +28,7 @@ var (
 )
 
 type Manager struct {
+	copyEpoch      *byte
 	model          vault.Model
 	config         *vault.KDBXConfig
 	path           string
@@ -253,6 +254,7 @@ func (m *Manager) Create(model vault.Model, key vault.MasterKey) error {
 	m.baseline = nil
 	m.lastRemotePush = nil
 	m.locked = false
+	m.copyEpoch = new(byte)
 	m.warning = ""
 	return nil
 }
@@ -472,7 +474,13 @@ func (m *Manager) ApplyPreparedSynchronization(prepared PreparedSynchronization)
 		m.lockedSettings = prepared.manager.SecuritySettings()
 		return
 	}
+	copyEpoch := prepared.manager.copyEpoch
+	if copyEpoch != m.copyEpoch {
+		// Never revive a copy ticket from an older session snapshot.
+		copyEpoch = new(byte)
+	}
 	*m = prepared.manager
+	m.copyEpoch = copyEpoch
 	m.syncDraftID = ""
 	m.syncTemplate = false
 }
@@ -667,6 +675,7 @@ func (m *Manager) AdoptRemoteTarget(client webdav.Client, path string) error {
 	m.path = ""
 	m.baseline = pushed.image
 	m.lastRemotePush = nil
+	m.copyEpoch = new(byte)
 	return nil
 }
 
@@ -675,7 +684,10 @@ func (m *Manager) SaveAs(path string) error {
 		return err
 	}
 
-	m.path = path
+	if m.path != path {
+		m.copyEpoch = new(byte)
+		m.path = path
+	}
 	return nil
 }
 
@@ -744,6 +756,7 @@ func (m *Manager) encodeForLock() error {
 	m.model = vault.Model{}
 	m.dropDecodedConfig()
 	m.locked = true
+	m.copyEpoch = new(byte)
 	return nil
 }
 
@@ -958,6 +971,7 @@ func PreparePasskeyUnlock(encoded, credentialID, prfOutput []byte) (PreparedUnlo
 }
 
 func (m *Manager) ApplyPreparedLocalOpen(prepared PreparedLocalOpen) {
+	m.copyEpoch = new(byte)
 	m.model = prepared.Model
 	m.config = prepared.Config
 	m.path = prepared.Path
@@ -975,6 +989,7 @@ func (m *Manager) ApplyPreparedLocalOpen(prepared PreparedLocalOpen) {
 }
 
 func (m *Manager) ApplyPreparedRemoteOpen(prepared PreparedRemoteOpen) {
+	m.copyEpoch = new(byte)
 	m.model = prepared.Model
 	m.config = prepared.Config
 	m.key = cloneMasterKey(prepared.Key)
@@ -992,6 +1007,7 @@ func (m *Manager) ApplyPreparedRemoteOpen(prepared PreparedRemoteOpen) {
 }
 
 func (m *Manager) ApplyPreparedUnlock(prepared PreparedUnlock) {
+	m.copyEpoch = new(byte)
 	m.model = prepared.Model
 	m.config = prepared.Config
 	m.key = cloneMasterKey(prepared.Key)
@@ -1816,19 +1832,26 @@ func stageVaultFile(path string, content []byte) (_ string, returnErr error) {
 			_ = os.Remove(temporary.Name())
 		}
 	}()
-	if err := temporary.Chmod(0o600); err != nil {
-		return "", fmt.Errorf("secure temporary vault file: %w", err)
-	}
-	if _, err := temporary.Write(content); err != nil {
-		return "", fmt.Errorf("write temporary vault file: %w", err)
-	}
-	if err := temporary.Sync(); err != nil {
-		return "", fmt.Errorf("sync temporary vault file: %w", err)
-	}
-	if err := temporary.Close(); err != nil {
-		return "", fmt.Errorf("close temporary vault file: %w", err)
+	if err := writeStagedVault(temporary, content); err != nil {
+		return "", err
 	}
 	return temporary.Name(), nil
+}
+
+func writeStagedVault(temporary *os.File, content []byte) error {
+	if err := temporary.Chmod(0o600); err != nil {
+		return fmt.Errorf("secure temporary vault file: %w", err)
+	}
+	if _, err := temporary.Write(content); err != nil {
+		return fmt.Errorf("write temporary vault file: %w", err)
+	}
+	if err := temporary.Sync(); err != nil {
+		return fmt.Errorf("sync temporary vault file: %w", err)
+	}
+	if err := temporary.Close(); err != nil {
+		return fmt.Errorf("close temporary vault file: %w", err)
+	}
+	return nil
 }
 
 func vaultRootForModel(model vault.Model) string {

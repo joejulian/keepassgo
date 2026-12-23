@@ -1445,15 +1445,6 @@ func (s *State) SaveAs(path string) error {
 	return nil
 }
 
-// SaveEncryptedCopy writes a snapshot without marking the active vault saved.
-func (s *State) SaveEncryptedCopy(path string) error {
-	session, ok := s.Session.(interface{ SaveEncryptedCopy(string) error })
-	if !ok {
-		return fmt.Errorf("session cannot save an encrypted copy")
-	}
-	return session.SaveEncryptedCopy(path)
-}
-
 func (s *State) OpenRemoteVault(client webdav.Client, path string, key vault.MasterKey) error {
 	session, ok := s.Session.(RemoteOpenableSession)
 	if !ok {

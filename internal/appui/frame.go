@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"image"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 	"time"
@@ -718,15 +717,18 @@ func (u *ui) layout(gtx layout.Context) layout.Dimensions {
 	u.syncHostedAPI()
 	u.filter()
 	copyDialogGTX := gtx
-	u.handleEncryptedCopyDialog(copyDialogGTX)
+	copyBlocked := u.updateEncryptedCopyFrame(copyDialogGTX)
 	if u.loadingActionLabel == "synchronize vault" {
 		gtx = gtx.Disabled()
 	}
-	if u.copyDestinationOpen {
+	if copyBlocked {
 		gtx = gtx.Disabled()
 	}
 	selectionCopy := u.handleEntryInputUpdates(gtx)
 	u.handleCustomFieldClicks(gtx)
+	if !copyBlocked && u.maybeOpenEncryptedCopy(gtx) {
+		gtx = gtx.Disabled()
+	}
 	u.processShortcuts(gtx)
 	u.clearPendingFocusIfRequested(gtx)
 	u.handleLifecycleClicks(gtx)
@@ -815,9 +817,6 @@ func (u *ui) handleHeaderAndDialogClicks(gtx layout.Context) {
 func (u *ui) handleHeaderActionClicks(gtx layout.Context) {
 	for u.saveVault.Clicked(gtx) {
 		u.runAction("save vault", u.saveAction)
-	}
-	for u.saveEncryptedCopy.Clicked(gtx) {
-		u.startSaveEncryptedCopy(runtime.GOOS, pickEncryptedCopyDestination)
 	}
 	for u.openRemote.Clicked(gtx) {
 		u.startOpenRemoteAction()

@@ -10,10 +10,13 @@ import (
 	"runtime"
 	"strings"
 
+	"gioui.org/io/key"
 	"gioui.org/layout"
+	"gioui.org/op"
 	"gioui.org/op/clip"
 	"gioui.org/op/paint"
 	"gioui.org/unit"
+	"gioui.org/widget"
 	"gioui.org/widget/material"
 	"gioui.org/x/explorer"
 	"git.julianfamily.org/keepassgo/internal/session"
@@ -21,8 +24,24 @@ import (
 
 var errNoCopyPicker = errors.New("no desktop save picker available")
 
+// Only the central vault owner (#134) may wire this adapter. Begin captures
+// source identity, not vault contents; finish must revalidate it and publish
+// under that same owner. Neither operation may hold ownership across the picker.
+type beginEncryptedCopy func() (finishEncryptedCopy, error)
+
+// The validated directory is borrowed for this synchronous call only.
+type finishEncryptedCopy func(parent *os.Root, name string) error
+
+type encryptedCopyForm struct {
+	destination widget.Editor
+	confirm     widget.Clickable
+	cancel      widget.Clickable
+	finish      finishEncryptedCopy
+}
+
 func (u *ui) canSaveEncryptedCopy(goos string) bool {
-	return (goos == "linux" || goos == "windows") && u.hasOpenVault() && !u.isVaultLocked()
+	// Windows needs a separately reviewed private staging and ACL design.
+	return goos == "linux" && u.beginEncryptedCopy != nil && u.hasOpenVault() && !u.isVaultLocked()
 }
 
 func pickEncryptedCopyDestination(goos string) (string, error) {
@@ -60,27 +79,44 @@ func parseCopyPickerPath(output []byte) (string, error) {
 }
 
 func (u *ui) startSaveEncryptedCopy(goos string, pick func(string) (string, error)) {
-	if !u.canSaveEncryptedCopy(goos) || u.loadingMessage != "" {
+	if !u.canSaveEncryptedCopy(goos) || u.loadingMessage != "" || u.copyDialog != nil {
 		return
 	}
 	u.mainMenuOpen = false
-	u.runAction("save encrypted copy", func() error {
-		if err := u.checkEncryptedCopySource(); err != nil {
-			return err
-		}
-		path, err := pick(goos)
-		if errors.Is(err, errNoCopyPicker) {
-			u.copyDestination.SingleLine = true
-			u.copyDestination.SetText("")
-			u.copyDestinationOpen = true
-			// Opening the manual destination form is not a successful save.
-			return explorer.ErrUserDecline
-		}
-		if err != nil {
-			return err
-		}
-		return u.saveEncryptedCopyTo(path)
-	})
+	u.state.ErrorMessage = ""
+	if err := u.checkEncryptedCopySource(); err != nil {
+		u.reportEncryptedCopy(err)
+		return
+	}
+	finish, err := u.beginEncryptedCopy()
+	if err != nil {
+		u.reportEncryptedCopy(err)
+		return
+	}
+	if finish == nil {
+		u.reportEncryptedCopy(errors.New("encrypted copy owner did not authorize a source"))
+		return
+	}
+	path, err := pick(goos)
+	if errors.Is(err, errNoCopyPicker) {
+		u.copyDialog = &encryptedCopyForm{finish: finish}
+		u.copyDialog.destination.SingleLine = true
+		return
+	}
+	if err == nil {
+		err = u.saveEncryptedCopyTo(path, finish)
+	}
+	u.reportEncryptedCopy(err)
+}
+
+func (u *ui) reportEncryptedCopy(err error) {
+	switch {
+	case err == nil:
+		u.state.ErrorMessage = ""
+		u.showStatusMessage("save encrypted copy complete")
+	case !errors.Is(err, explorer.ErrUserDecline):
+		u.state.ErrorMessage = err.Error()
+	}
 }
 
 func (u *ui) checkEncryptedCopySource() error {
@@ -96,76 +132,99 @@ func (u *ui) checkEncryptedCopySource() error {
 	return nil
 }
 
-func (u *ui) saveEncryptedCopyTo(path string) error {
+func (u *ui) saveEncryptedCopyTo(path string, finish finishEncryptedCopy) error {
 	if err := u.checkEncryptedCopySource(); err != nil {
 		return err
 	}
 	if !filepath.IsAbs(path) || !strings.EqualFold(filepath.Ext(path), ".kdbx") {
 		return errors.New("choose an absolute destination path ending in .kdbx")
 	}
-	volume := filepath.VolumeName(path)
-	if runtime.GOOS == "windows" && (len(volume) != 2 || strings.Contains(path[len(volume):], ":")) {
-		return errors.New("choose a local Windows drive and a .kdbx filename")
-	}
-	dir, err := os.Stat(filepath.Dir(path))
+	// Split without cleaning: symlink/.. must resolve the way the OS sees it.
+	// Hold that directory open so validation and publication cannot be split
+	// by replacing or retargeting a component of the path.
+	parentPath, name := filepath.Split(path)
+	parent, err := os.OpenRoot(parentPath)
 	if err != nil {
 		return fmt.Errorf("open destination folder: %w", err)
 	}
-	if !dir.IsDir() {
-		return errors.New("the destination folder is not a directory")
+	defer parent.Close()
+	dir, err := parent.Stat(".")
+	if err != nil {
+		return fmt.Errorf("open destination folder: %w", err)
 	}
 	// A missing file can still have a device-local association. Don't
 	// publish a copy where it could inherit a previous vault's binding.
 	for _, record := range u.recentRemotes {
-		if sameCopyTarget(path, dir, record.LocalVaultPath) {
+		if sameCopyTarget(name, dir, record.LocalVaultPath) {
 			return errors.New("choose a destination without an existing remote sync association")
 		}
 	}
-	if sameCopyTarget(path, dir, u.vaultPath.Text()) {
+	if sameCopyTarget(name, dir, u.vaultPath.Text()) {
 		return errors.New("choose a destination other than the active vault")
 	}
-	err = u.state.SaveEncryptedCopy(path)
+	err = finish(parent, name)
 	if errors.Is(err, os.ErrExist) {
 		return fmt.Errorf("destination already exists; choose a new filename: %w", err)
 	}
 	return err
 }
 
-func sameCopyTarget(path string, dir os.FileInfo, boundPath string) bool {
-	boundPath = strings.TrimSpace(boundPath)
-	if boundPath == "" || !strings.EqualFold(filepath.Base(boundPath), filepath.Base(path)) {
+func sameCopyTarget(name string, dir os.FileInfo, boundPath string) bool {
+	boundParent, boundName := filepath.Split(strings.TrimSpace(boundPath))
+	if !strings.EqualFold(boundName, name) {
 		return false
 	}
-	boundDir, err := os.Stat(filepath.Dir(boundPath))
+	if boundParent == "" {
+		boundParent = "."
+	}
+	boundDir, err := os.Stat(boundParent)
 	return err == nil && os.SameFile(dir, boundDir)
 }
 
-func (u *ui) handleEncryptedCopyDialog(gtx layout.Context) {
-	if !u.copyDestinationOpen {
-		return
+// Evaluate before background input. A dialog present at frame start owns the
+// entire frame, even when it closes; the next frame restores background input.
+func (u *ui) updateEncryptedCopyFrame(gtx layout.Context) bool {
+	if u.copyDialog != nil {
+		u.handleEncryptedCopyDialog(gtx)
+		if u.copyDialog == nil {
+			gtx.Execute(key.FocusCmd{})
+			gtx.Execute(op.InvalidateCmd{})
+		}
+		return true
 	}
-	if u.isVaultLocked() || u.cancelEncryptedCopy.Clicked(gtx) {
-		u.closeEncryptedCopyDialog()
-		return
-	}
-	if u.confirmEncryptedCopy.Clicked(gtx) {
-		u.runAction("save encrypted copy", func() error {
-			if err := u.saveEncryptedCopyTo(u.copyDestination.Text()); err != nil {
-				return err
-			}
-			u.closeEncryptedCopyDialog()
-			return nil
-		})
-	}
+	return false
 }
 
-func (u *ui) closeEncryptedCopyDialog() {
-	u.copyDestinationOpen = false
-	u.copyDestination.SetText("")
+func (u *ui) maybeOpenEncryptedCopy(gtx layout.Context) bool {
+	if u.loadingMessage == "" && u.saveEncryptedCopy.Clicked(gtx) {
+		u.startSaveEncryptedCopy(runtime.GOOS, pickEncryptedCopyDestination)
+		if u.copyDialog != nil {
+			gtx.Execute(key.FocusCmd{Tag: &u.copyDialog.destination})
+			gtx.Execute(op.InvalidateCmd{})
+			return true
+		}
+	}
+	return false
+}
+
+func (u *ui) handleEncryptedCopyDialog(gtx layout.Context) {
+	form := u.copyDialog
+	if u.isVaultLocked() || !u.hasOpenVault() || form.cancel.Clicked(gtx) {
+		u.copyDialog = nil
+		return
+	}
+	if form.confirm.Clicked(gtx) && u.loadingMessage == "" {
+		err := u.saveEncryptedCopyTo(form.destination.Text(), form.finish)
+		u.reportEncryptedCopy(err)
+		if err == nil || errors.Is(err, session.ErrStaleEncryptedCopySource) ||
+			errors.Is(err, session.ErrLocked) || errors.Is(err, explorer.ErrUserDecline) {
+			u.copyDialog = nil
+		}
+	}
 }
 
 func (u *ui) encryptedCopyDialog(gtx layout.Context) layout.Dimensions {
-	if !u.copyDestinationOpen {
+	if u.copyDialog == nil {
 		return layout.Dimensions{}
 	}
 	return layout.Stack{}.Layout(gtx,
@@ -184,16 +243,17 @@ func (u *ui) encryptedCopyDialog(gtx layout.Context) layout.Dimensions {
 }
 
 func (u *ui) encryptedCopyDialogContent(gtx layout.Context) layout.Dimensions {
+	form := u.copyDialog
 	return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 		layout.Rigid(material.H6(u.theme, "Save Encrypted Copy").Layout),
 		layout.Rigid(material.Body1(u.theme, "Enter a full path to a new .kdbx file. The copy includes saved remote profiles, but is not linked to automatic sync.").Layout),
-		layout.Rigid(material.Editor(u.theme, &u.copyDestination, "Destination path").Layout),
+		layout.Rigid(material.Editor(u.theme, &form.destination, "Destination path").Layout),
 		layout.Rigid(material.Body2(u.theme, u.state.ErrorMessage).Layout),
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 			return layout.Flex{}.Layout(gtx,
-				layout.Rigid(material.Button(u.theme, &u.cancelEncryptedCopy, "Cancel").Layout),
+				layout.Rigid(material.Button(u.theme, &form.cancel, "Cancel").Layout),
 				layout.Rigid(layout.Spacer{Width: unit.Dp(8)}.Layout),
-				layout.Rigid(material.Button(u.theme, &u.confirmEncryptedCopy, "Save Copy").Layout),
+				layout.Rigid(material.Button(u.theme, &form.confirm, "Save Copy").Layout),
 			)
 		}),
 	)

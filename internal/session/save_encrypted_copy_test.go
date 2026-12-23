@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"testing"
 
 	"git.julianfamily.org/keepassgo/internal/vault"
@@ -21,11 +22,23 @@ func (r rejectCopyNetwork) RoundTrip(*http.Request) (*http.Response, error) {
 }
 
 func TestSaveEncryptedCopyPreservesActiveRevision(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("encrypted-copy publication is Linux only")
+	}
 	dir := t.TempDir()
 	active, copyPath := filepath.Join(dir, "bellagio.kdbx"), filepath.Join(dir, "mirage.kdbx")
 	key := vault.MasterKey{Password: "ocean-rehearsal"}
 	var manager Manager
 	if _, err := manager.CreateLocal(active, key, vault.SecuritySettings{KDF: vault.KDFAES}, false); err != nil {
+		t.Fatal(err)
+	}
+	parent, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = parent.Close() })
+	source, err := manager.EncryptedCopySource()
+	if err != nil {
 		t.Fatal(err)
 	}
 	manager.remoteClient = &webdav.Client{
@@ -52,18 +65,21 @@ func TestSaveEncryptedCopyPreservesActiveRevision(t *testing.T) {
 	if err := os.WriteFile(copyPath, []byte("Reuben's existing vault"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := manager.SaveEncryptedCopy(copyPath); !errors.Is(err, os.ErrExist) {
+	if err := manager.SaveEncryptedCopy(source, parent, filepath.Base(copyPath)); !errors.Is(err, os.ErrExist) {
 		t.Errorf("SaveEncryptedCopy(existing) = %v, want file exists", err)
 	}
 	if got, err := os.ReadFile(copyPath); err != nil || string(got) != "Reuben's existing vault" {
 		t.Errorf("existing target changed (read error %v)", err)
 	}
 	newPath := filepath.Join(dir, "desert-inn.kdbx")
-	if err := manager.SaveEncryptedCopy(newPath); err != nil {
+	if err := manager.SaveEncryptedCopy(source, parent, filepath.Base(newPath)); err != nil {
 		t.Fatal(err)
 	}
 	if !reflect.DeepEqual(manager, before) {
 		t.Error("SaveEncryptedCopy changed the active manager or its revision")
+	}
+	if info, err := os.Stat(newPath); err != nil || info.Mode().Perm() != 0o600 {
+		t.Errorf("SaveEncryptedCopy did not publish a 0600 file on Linux: %v", err)
 	}
 	if got, err := os.ReadFile(active); err != nil || !bytes.Equal(got, before.baseline) {
 		t.Errorf("active vault changed (read error %v)", err)
@@ -86,7 +102,16 @@ func TestSaveEncryptedCopyPreservesActiveRevision(t *testing.T) {
 	if err := manager.Lock(); err != nil {
 		t.Fatal(err)
 	}
-	if err := manager.SaveEncryptedCopy(filepath.Join(dir, "locked.kdbx")); !errors.Is(err, ErrLocked) {
+	if err := manager.SaveEncryptedCopy(source, parent, "locked.kdbx"); !errors.Is(err, ErrLocked) {
 		t.Errorf("SaveEncryptedCopy(locked) = %v, want ErrLocked", err)
+	}
+	if err := manager.Unlock(key); err != nil {
+		t.Fatal(err)
+	}
+	if err := manager.SaveEncryptedCopy(source, parent, "locked.kdbx"); !errors.Is(err, ErrStaleEncryptedCopySource) {
+		t.Errorf("SaveEncryptedCopy(after unlock) = %v, want stale source", err)
+	}
+	if _, err := parent.Stat("locked.kdbx"); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("denied or stale copy published a file: %v", err)
 	}
 }

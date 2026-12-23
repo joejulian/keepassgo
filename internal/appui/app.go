@@ -280,10 +280,8 @@ type ui struct {
 	lifecycleRemoteSyncAction            widget.Clickable
 	saveVault                            widget.Clickable
 	saveEncryptedCopy                    widget.Clickable
-	copyDestination                      widget.Editor
-	copyDestinationOpen                  bool
-	confirmEncryptedCopy                 widget.Clickable
-	cancelEncryptedCopy                  widget.Clickable
+	beginEncryptedCopy                   beginEncryptedCopy
+	copyDialog                           *encryptedCopyForm
 	openRemote                           widget.Clickable
 	changeMasterKey                      widget.Clickable
 	synchronizeVault                     widget.Clickable
