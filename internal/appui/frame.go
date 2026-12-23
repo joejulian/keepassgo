@@ -721,6 +721,10 @@ func (u *ui) layout(gtx layout.Context) layout.Dimensions {
 	}
 	selectionCopy := u.handleEntryInputUpdates(gtx)
 	u.handleCustomFieldClicks(gtx)
+	// Apply visibility changes before the credential editor drains this frame's input.
+	for u.toggleMasterPassword.Clicked(gtx) {
+		u.setMasterPasswordRevealed(!u.showMasterPassword)
+	}
 	u.handleVaultCredentialSubmit(gtx)
 	u.processShortcuts(gtx)
 	u.clearPendingFocusIfRequested(gtx)
@@ -1452,9 +1456,6 @@ func (u *ui) handleInputUpdates(gtx layout.Context) {
 		if _, changed := u.autofillPackageRules.Update(gtx); changed {
 			u.saveUIPreferences()
 		}
-	}
-	for u.togglePassword.Clicked(gtx) {
-		u.toggleDetailPasswordReveal()
 	}
 	for u.togglePasswordInline.Clicked(gtx) {
 		u.toggleDetailPasswordReveal()

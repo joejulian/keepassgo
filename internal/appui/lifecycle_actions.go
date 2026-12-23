@@ -447,6 +447,7 @@ func (u *ui) consumeSessionWarning() {
 }
 
 func (u *ui) clearMasterPassword() {
+	u.setMasterPasswordRevealed(false)
 	u.masterPassword.SetText("")
 }
 

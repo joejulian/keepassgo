@@ -107,9 +107,44 @@ func (u *ui) handleVaultCredentialSubmit(gtx layout.Context) {
 			u.runAction("quick unlock", u.quickUnlockWithSuffixAction)
 		}
 	case (u.isVaultLocked() || u.shouldShowLifecycleSetup()) && gtx.Focused(&u.masterPassword):
+		u.prepareMasterPasswordInput(gtx)
 		if credentialEditorSubmitted(gtx, &u.masterPassword) && !busy {
 			u.noteMobileActivity()
 			u.submitMasterPassword()
+		}
+	}
+}
+
+func (u *ui) setMasterPasswordRevealed(revealed bool) {
+	u.showMasterPassword = revealed
+	u.syncMasterPasswordEditor()
+}
+
+func (u *ui) syncMasterPasswordEditor() {
+	ed := &u.masterPassword
+	ed.SingleLine = true
+	ed.Submit = true
+	ed.Sensitive = true
+	ed.InputHint = key.HintPassword
+	// Editor.Update can shape text before Layout. Keep the mask installed
+	// between frames, including when starting from a zero-value editor.
+	ed.Mask = '•'
+	if u.showMasterPassword {
+		ed.Mask = 0
+	}
+}
+
+func (u *ui) prepareMasterPasswordInput(gtx layout.Context) {
+	u.syncMasterPasswordEditor()
+	// Gio's Sensitive flag does not block desktop clipboard shortcuts on a
+	// revealed editor. Master password reveal is visual only.
+	for {
+		_, ok := gtx.Event(
+			key.Filter{Focus: &u.masterPassword, Name: "C", Required: key.ModShortcut},
+			key.Filter{Focus: &u.masterPassword, Name: "X", Required: key.ModShortcut},
+		)
+		if !ok {
+			return
 		}
 	}
 }

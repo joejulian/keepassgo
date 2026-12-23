@@ -412,9 +412,10 @@ type ui struct {
 	syncedPath                           []string
 	selectedHistoryIndex                 int
 	showPassword                         bool
+	showMasterPassword                   bool
 	showEntryEditPassword                bool
 	generatedPasswordDraft               bool
-	togglePassword                       widget.Clickable
+	toggleMasterPassword                 widget.Clickable
 	copyAPITokenSecret                   widget.Clickable
 	issueAPIToken                        widget.Clickable
 	saveAPIToken                         widget.Clickable
@@ -611,7 +612,6 @@ func newUIWithState(mode string, sess appstate.CurrentSession, paths statePaths)
 		syncRemotePath:           widget.Editor{SingleLine: true, InputHint: key.HintURL},
 		syncRemoteUsername:       widget.Editor{SingleLine: true, Submit: false},
 		syncRemotePassword:       widget.Editor{SingleLine: true, Submit: false, Mask: '•', InputHint: key.HintPassword},
-		masterPassword:           widget.Editor{SingleLine: true, Submit: true, Sensitive: true, InputHint: key.HintPassword},
 		quickUnlockSuffix:        widget.Editor{SingleLine: true, Submit: true, Sensitive: true, Mask: '•', InputHint: key.HintPassword, MaxLen: 3},
 		passkeyLabel:             widget.Editor{SingleLine: true, Submit: false},
 		keyFilePath:              widget.Editor{SingleLine: true, Submit: false},
@@ -708,6 +708,7 @@ func newUIWithState(mode string, sess appstate.CurrentSession, paths statePaths)
 		phoneGroupBrowserExpanded: true,
 		selectedAPIPolicyIndex:    -1,
 	}
+	u.syncMasterPasswordEditor()
 	if bridge, ok := any(mobileBridge).(passkeyPlatform); ok {
 		u.passkeyBridge = bridge
 	}
@@ -978,6 +979,7 @@ func (u *ui) handlePhoneBack() bool {
 func (u *ui) resetPasswordPeek() {
 	u.entrySelectionRevision++
 	u.showPassword = false
+	u.setMasterPasswordRevealed(false)
 	u.showEntryEditPassword = false
 	u.updateEntryPasswordPresentation()
 	u.revealedCustomFields = map[string]bool{}

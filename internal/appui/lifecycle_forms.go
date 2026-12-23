@@ -1391,13 +1391,12 @@ func (u *ui) quickUnlockPanel(gtx layout.Context) layout.Dimensions {
 }
 
 func (u *ui) masterPasswordField(gtx layout.Context, help string) layout.Dimensions {
+	u.prepareMasterPasswordInput(gtx)
 	icon := u.eyeIcon
 	desc := "Show master password"
-	mask := rune('•')
-	if u.showPassword {
+	if u.showMasterPassword {
 		icon = u.eyeOffIcon
 		desc = "Hide master password"
-		mask = 0
 	}
 	return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
@@ -1410,9 +1409,6 @@ func (u *ui) masterPasswordField(gtx layout.Context, help string) layout.Dimensi
 				return layout.UniformInset(unit.Dp(8)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 					return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
 						layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
-							restore := u.masterPassword.Mask
-							u.masterPassword.Mask = mask
-							defer func() { u.masterPassword.Mask = restore }()
 							gtx.Constraints.Min.X = gtx.Constraints.Max.X
 							ed := material.Editor(u.theme, &u.masterPassword, "Master Password")
 							dims := ed.Layout(gtx)
@@ -1421,7 +1417,7 @@ func (u *ui) masterPasswordField(gtx layout.Context, help string) layout.Dimensi
 						}),
 						layout.Rigid(layout.Spacer{Width: unit.Dp(6)}.Layout),
 						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-							btn := material.IconButton(u.theme, &u.togglePassword, icon, desc)
+							btn := material.IconButton(u.theme, &u.toggleMasterPassword, icon, desc)
 							btn.Background = color.NRGBA{R: 239, G: 236, B: 229, A: 255}
 							btn.Color = accentColor
 							btn.Size = unit.Dp(18)
