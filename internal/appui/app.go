@@ -396,6 +396,7 @@ type ui struct {
 	clearAPIAuditFilters                 widget.Clickable
 	historyClicks                        []widget.Clickable
 	attachmentClicks                     []widget.Clickable
+	attachmentPickerEnabled              bool
 	breadcrumbs                          []widget.Clickable
 	groupClicks                          []widget.Clickable
 	recentVaultClicks                    []widget.Clickable
@@ -624,6 +625,7 @@ func newUIWithState(mode string, sess appstate.CurrentSession, paths statePaths)
 		securityCipher:           widget.Editor{SingleLine: true, Submit: false},
 		securityKDF:              widget.Editor{SingleLine: true, Submit: false},
 		entryEditors:             newEntryEditors(),
+		attachmentPickerEnabled:  usesAttachmentDocumentPicker(),
 		nativeEntrySelection:     runtime.GOOS == "android",
 		groupName:                widget.Editor{SingleLine: true, Submit: false},
 		groupParentPath:          widget.Editor{SingleLine: true, Submit: false},
@@ -3015,14 +3017,14 @@ func (u *ui) attachmentSummaryPanel(gtx layout.Context) layout.Dimensions {
 				return layout.Inset{Top: unit.Dp(8)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 					return layout.Flex{Axis: layout.Vertical}.Layout(gtx, func() []layout.FlexChild {
 						children := make([]layout.FlexChild, 0, len(items)*2)
-						selectedName := strings.TrimSpace(u.attachmentName.Text())
+						key, hasKey := u.attachmentActionKey()
 						for i, item := range items {
 							index := i
 							name := item.Name
-							selected := selectedName == name
+							selected := hasKey && key == name
 							children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 								for u.attachmentClicks[index].Clicked(gtx) {
-									u.attachmentName.SetText(name)
+									u.selectAttachmentRow(name)
 								}
 								return u.attachmentClicks[index].Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 									return layout.Stack{}.Layout(gtx,
@@ -3048,7 +3050,7 @@ func (u *ui) attachmentSummaryPanel(gtx layout.Context) layout.Dimensions {
 											return layout.UniformInset(unit.Dp(10)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 												return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 													layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-														lbl := material.Label(u.theme, unit.Sp(12), name)
+														lbl := material.Label(u.theme, unit.Sp(12), u.attachmentRowLabel(name))
 														lbl.Color = accentColor
 														return lbl.Layout(gtx)
 													}),

@@ -25,7 +25,10 @@ type attachmentImportAction string
 // every non-nil stream returned; the transport owns anything not transferred.
 type attachmentDocumentPicker func(context.Context) (io.ReadCloser, error)
 
-var errAttachmentImportAbandoned = errors.New("attachment import abandoned")
+var (
+	errAttachmentImportAbandoned = errors.New("attachment import abandoned")
+	errSelectAttachmentRow       = errors.New("select an attachment row above")
+)
 
 const (
 	addAttachmentFromFile     attachmentImportAction = "add attachment from file"
@@ -54,8 +57,8 @@ type attachmentImportTarget struct {
 	original [sha256.Size]byte
 }
 
-// attachmentImportSelection preserves the exact map key independently of the
-// single-line editor, which can display two distinct keys as the same text.
+// attachmentImportSelection preserves the exact row key for selected actions.
+// The single-line editor can display two distinct keys as the same text.
 type attachmentImportSelection struct {
 	key, displayed string
 	valid          bool
@@ -66,13 +69,50 @@ func (u *ui) selectEditorAttachment(name string) {
 	u.attachmentImportSelection = attachmentImportSelection{key: name, displayed: u.attachmentName.Text(), valid: true}
 }
 
-func (u *ui) attachmentImportName(action attachmentImportAction) (string, bool) {
-	text := u.attachmentName.Text()
-	if action == replaceAttachmentFromFile {
-		row := u.attachmentImportSelection
-		return row.key, row.valid && row.displayed == text
+func (u *ui) selectAttachmentRow(name string) {
+	if !u.attachmentPickerEnabled {
+		u.attachmentName.SetText(name)
+		return
 	}
-	return strings.TrimSpace(text), true
+	u.selectEditorAttachment(name)
+	if u.invalidate != nil {
+		u.invalidate()
+	}
+}
+
+func (u *ui) selectedAttachmentRowKey() (string, bool) {
+	row := u.attachmentImportSelection
+	if !row.valid {
+		return "", false
+	}
+	if row.displayed != u.attachmentName.Text() {
+		// An edit supplies a name for Add, not a selection for Replace,
+		// Export, or Remove. Only picking a row can reestablish it.
+		u.attachmentImportSelection = attachmentImportSelection{}
+		return "", false
+	}
+	return row.key, true
+}
+
+func (u *ui) attachmentActionKey() (string, bool) {
+	if u.attachmentPickerEnabled {
+		return u.selectedAttachmentRowKey()
+	}
+	return strings.TrimSpace(u.attachmentName.Text()), true
+}
+
+func (u *ui) attachmentRowLabel(name string) string {
+	if u.attachmentPickerEnabled {
+		return fmt.Sprintf("%q", name)
+	}
+	return name
+}
+
+func (u *ui) attachmentImportName(action attachmentImportAction) (string, bool) {
+	if action == replaceAttachmentFromFile {
+		return u.selectedAttachmentRowKey()
+	}
+	return strings.TrimSpace(u.attachmentName.Text()), true
 }
 
 func usesAttachmentDocumentPicker() bool {
@@ -80,7 +120,7 @@ func usesAttachmentDocumentPicker() bool {
 }
 
 func (u *ui) startAttachmentAction(action attachmentImportAction) {
-	if usesAttachmentDocumentPicker() {
+	if u.attachmentPickerEnabled {
 		// Do not fall back to the vault explorer or a raw path. Neither is a
 		// one-shot Android attachment transport.
 		u.startAttachmentImport(action, func(ctx context.Context) (io.ReadCloser, error) {
@@ -192,7 +232,7 @@ func (u *ui) captureAttachmentImportTarget(action attachmentImportAction) (attac
 	}
 	name, ok := u.attachmentImportName(action)
 	if !ok {
-		return attachmentImportTarget{}, appstate.ErrAttachmentNotFound
+		return attachmentImportTarget{}, errSelectAttachmentRow
 	}
 	target := attachmentImportTarget{
 		session: u.state.Session, editors: u.entryEditors, entryID: entry.ID,

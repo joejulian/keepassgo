@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"image"
 	"io"
 	"net/http"
 	"os"
@@ -13,6 +14,8 @@ import (
 	"testing"
 	"time"
 
+	"gioui.org/layout"
+	"gioui.org/op"
 	"git.julianfamily.org/keepassgo/internal/appstate"
 	"git.julianfamily.org/keepassgo/internal/appui/platform"
 	"git.julianfamily.org/keepassgo/internal/session"
@@ -382,6 +385,110 @@ func TestAttachmentImportReplaceUsesExactRowKey(t *testing.T) {
 		string(got[spacedName]) != "Danny's final route" || string(got[multilineName]) != "Danny's final route" {
 		t.Errorf("Replace exact selected row: files = %v, want only the whitespace and multiline names changed", got)
 	}
+}
+
+func TestAndroidSelectedAttachmentSummaryExportAndRemove(t *testing.T) {
+	for _, tc := range []struct {
+		name, selected, other string
+	}{
+		{name: "distinct names", selected: bellagioPlan, other: "mirage-plan.txt"},
+		{name: "trimmed alias", selected: " " + bellagioPlan + " ", other: bellagioPlan},
+		{name: "single-line alias", selected: "bellagio\nplan.txt", other: "bellagio plan.txt"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			u, sess := newAttachmentImportTestUI(t)
+			u.attachmentPickerEnabled = true
+			const selectedContent, otherContent = "Rusty's route", "Linus's route"
+			sess.model.Entries[0].Attachments = map[string][]byte{
+				tc.selected: []byte(selectedContent), tc.other: []byte(otherContent),
+			}
+			u.filter()
+			clickAttachmentEditorRow(t, u, tc.selected)
+			if got, want := u.attachmentActionSummary(), fmt.Sprintf("Selected attachment %q.", tc.selected); !strings.HasPrefix(got, want) {
+				t.Errorf("attachmentActionSummary() after selecting %q = %q, want prefix %q", tc.selected, got, want)
+			}
+			path := filepath.Join(t.TempDir(), "rusty-route.txt")
+			u.exportAttachmentPath.SetText(path)
+			if err := u.exportAttachmentAction(); err != nil {
+				t.Errorf("exportAttachmentAction() after selecting %q = %v, want nil", tc.selected, err)
+			}
+			if got, err := os.ReadFile(path); err != nil || string(got) != selectedContent {
+				t.Errorf("exported %q = (%q, %v), want (%q, nil)", tc.selected, got, err, selectedContent)
+			}
+			if err := u.removeAttachmentAction(); err != nil {
+				t.Errorf("removeAttachmentAction() after selecting %q = %v, want nil", tc.selected, err)
+			}
+			files := sess.model.Entries[0].Attachments
+			if len(files) != 1 || string(files[tc.other]) != otherContent {
+				t.Errorf("attachments after removing %q = %q, want only %q with %q", tc.selected, files, tc.other, otherContent)
+			}
+		})
+	}
+}
+
+func TestAndroidSelectedAttachmentRejectsTypedAlias(t *testing.T) {
+	u, sess := newAttachmentImportTestUI(t)
+	u.attachmentPickerEnabled = true
+	const alias = "mirage-plan.txt"
+	const aliasContent = "Linus's route"
+	sess.model.Entries[0].Attachments[alias] = []byte(aliasContent)
+	u.filter()
+
+	clickAttachmentEditorRow(t, u, bellagioPlan)
+	u.attachmentName.SetText(alias)
+	path := filepath.Join(t.TempDir(), "linus-route.txt")
+	u.exportAttachmentPath.SetText(path)
+	if err := u.exportAttachmentAction(); err == nil {
+		t.Errorf("exportAttachmentAction() after typing %q = nil, want a selection error", alias)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Errorf("export file after typing %q: stat error = %v, want file not found", alias, err)
+	}
+
+	clickAttachmentEditorRow(t, u, bellagioPlan)
+	u.attachmentName.SetText(alias)
+	if err := u.removeAttachmentAction(); err == nil {
+		t.Errorf("removeAttachmentAction() after typing %q = nil, want a selection error", alias)
+	}
+	files := sess.model.Entries[0].Attachments
+	if len(files) != 2 || string(files[bellagioPlan]) != originalPlan || string(files[alias]) != aliasContent {
+		t.Fatalf("attachments after typing %q = %q, want both original files", alias, files)
+	}
+
+	clickAttachmentEditorRow(t, u, bellagioPlan)
+	for _, typed := range []string{alias, bellagioPlan} {
+		u.attachmentName.SetText(typed)
+		if got, want := u.attachmentActionSummary(), "Select an attachment above"; !strings.Contains(got, want) {
+			t.Errorf("attachmentActionSummary() after typing %q = %q, want %q", typed, got, want)
+		}
+	}
+
+	clickAttachmentEditorRow(t, u, alias)
+	if err := u.exportAttachmentAction(); err != nil {
+		t.Errorf("exportAttachmentAction() after clicking %q = %v, want nil", alias, err)
+	}
+	if got, err := os.ReadFile(path); err != nil || string(got) != aliasContent {
+		t.Errorf("exported %q after clicking its row = (%q, %v), want (%q, nil)", alias, got, err, aliasContent)
+	}
+	if err := u.removeAttachmentAction(); err != nil {
+		t.Errorf("removeAttachmentAction() after clicking %q = %v, want nil", alias, err)
+	}
+	files = sess.model.Entries[0].Attachments
+	if len(files) != 1 || string(files[bellagioPlan]) != originalPlan {
+		t.Errorf("attachments after removing %q = %q, want only %q with %q", alias, files, bellagioPlan, originalPlan)
+	}
+}
+
+func clickAttachmentEditorRow(t *testing.T, u *ui, name string) {
+	t.Helper()
+	index := slices.Index(u.selectedAttachmentNames(), name)
+	if index < 0 {
+		t.Fatalf("selectedAttachmentNames() = %q, want a row for %q", u.selectedAttachmentNames(), name)
+	}
+	u.attachmentClicks[index].Click()
+	u.attachmentList(layout.Context{
+		Ops: &op.Ops{}, Constraints: layout.Exact(image.Pt(400, 300)),
+	})
 }
 
 func (s *attachmentImportTestSession) Save() error {

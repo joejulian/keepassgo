@@ -418,7 +418,10 @@ func (u *ui) exportAttachmentAction() error {
 		return fmt.Errorf("no entry selected")
 	}
 
-	name := strings.TrimSpace(u.attachmentName.Text())
+	name, ok := u.attachmentActionKey()
+	if !ok {
+		return errSelectAttachmentRow
+	}
 	content, ok := item.Attachments[name]
 	if !ok {
 		return fmt.Errorf("attachment not found")
@@ -438,8 +441,11 @@ func (u *ui) removeAttachmentAction() error {
 	if u.hasUnsavedEntryChanges() {
 		return fmt.Errorf("save or cancel the entry draft before removing an attachment")
 	}
-	name := strings.TrimSpace(u.attachmentName.Text())
-	if name == "" {
+	name, ok := u.attachmentActionKey()
+	if !ok {
+		return errSelectAttachmentRow
+	}
+	if !u.attachmentPickerEnabled && name == "" {
 		return fmt.Errorf("attachment name is required")
 	}
 
@@ -598,9 +604,10 @@ func (u *ui) attachmentActionSummary() string {
 		return "No attachments yet. Add one below to store a file with this entry."
 	}
 
-	name := strings.TrimSpace(u.attachmentName.Text())
-	if name == "" {
-		return "Select an attachment above, then replace it, export it, or remove it below."
+	const prompt = "Select an attachment above, then replace it, export it, or remove it below."
+	name, ok := u.attachmentActionKey()
+	if !ok || (!u.attachmentPickerEnabled && name == "") {
+		return prompt
 	}
 
 	for _, item := range items {
@@ -609,5 +616,8 @@ func (u *ui) attachmentActionSummary() string {
 		}
 	}
 
+	if u.attachmentPickerEnabled {
+		return prompt
+	}
 	return fmt.Sprintf("Attachment %q is not on this entry yet. Add it as new, or select an existing attachment above.", name)
 }

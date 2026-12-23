@@ -624,21 +624,14 @@ func (u *ui) attachmentList(gtx layout.Context) layout.Dimensions {
 
 	return layout.Flex{Axis: layout.Vertical}.Layout(gtx, func() []layout.FlexChild {
 		children := make([]layout.FlexChild, 0, len(items)*2)
+		key, hasKey := u.attachmentActionKey()
 		for i, item := range items {
 			index := i
 			itemName := item.Name
-			selected := strings.TrimSpace(u.attachmentName.Text()) == itemName
-			if usesAttachmentDocumentPicker() {
-				key, ok := u.attachmentImportName(replaceAttachmentFromFile)
-				selected = ok && key == itemName
-			}
+			selected := hasKey && key == itemName
 			children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 				for u.attachmentClicks[index].Clicked(gtx) {
-					if usesAttachmentDocumentPicker() {
-						u.selectEditorAttachment(itemName)
-					} else {
-						u.attachmentName.SetText(itemName)
-					}
+					u.selectAttachmentRow(itemName)
 				}
 				return u.attachmentClicks[index].Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 					return layout.Stack{}.Layout(gtx,
@@ -664,7 +657,7 @@ func (u *ui) attachmentList(gtx layout.Context) layout.Dimensions {
 							return layout.UniformInset(unit.Dp(10)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 								return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 									layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-										lbl := material.Label(u.theme, unit.Sp(13), itemName)
+										lbl := material.Label(u.theme, unit.Sp(13), u.attachmentRowLabel(itemName))
 										lbl.Color = accentColor
 										return lbl.Layout(gtx)
 									}),
@@ -1088,11 +1081,11 @@ func (u *ui) entryEditorPanel(gtx layout.Context) layout.Dimensions {
 }
 
 func (u *ui) attachmentImportInput(gtx layout.Context) layout.Dimensions {
-	if !usesAttachmentDocumentPicker() {
+	if !u.attachmentPickerEnabled {
 		return labeledEditor(u.theme, "Attachment Path", &u.attachmentPath, false)(gtx)
 	}
 	message := "Add and Replace open the system file picker. Leave Attachment Name blank to use the filename for Add. " +
-		"Select an attachment above to replace it without renaming it."
+		"Select a row above to replace, export, or remove that exact attachment."
 	label := material.Label(u.theme, unit.Sp(11), message)
 	label.Color = mutedColor
 	return label.Layout(gtx)
