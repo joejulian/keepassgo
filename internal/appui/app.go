@@ -596,8 +596,8 @@ func newUIWithState(mode string, sess appstate.CurrentSession, paths statePaths)
 		logoHorizontal: paint.NewImageOp(keepassassets.MustPNG("keepassgo-logo-horizontal.png")),
 		splashSquare:   paint.NewImageOp(keepassassets.MustPNG("keepassgo-splash-square.png")),
 		search: widget.Editor{
-			SingleLine: true,
-			Submit:     false,
+			SingleLine:   true,
+			ContextPaste: runtime.GOOS == "android",
 		},
 		vaultPath:                widget.Editor{SingleLine: true, Submit: false},
 		saveAsPath:               widget.Editor{SingleLine: true, Submit: false},
