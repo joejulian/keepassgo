@@ -70,8 +70,12 @@ func TestLocalSaveRetainsGroupIdentityAcrossRenameMoveAndRecreate(t *testing.T) 
 	if err := edited.MoveGroup([]string{"keepass", "Team"}, []string{"keepass", "Staging"}); err != nil {
 		t.Fatalf("move through normalized root alias: %v", err)
 	}
-	if err := edited.RenameGroup([]string{"Bellagio", "Staging", "Team", "Rehearsals", "Blueprint"}, "Runbook"); err != nil {
-		t.Fatalf("rename template child through its persisted path: %v", err)
+	physicalTemplate := []string{"Bellagio", "Staging", "Team", "Rehearsals", "Blueprint"}
+	if err := edited.RenameGroup(physicalTemplate, "Runbook"); !errors.Is(err, vault.ErrReservedGroupPath) {
+		t.Fatalf("RenameGroup(%q, Runbook) = %v, want reserved path error", physicalTemplate, err)
+	}
+	if err := edited.RenameGroup([]string{"Templates", "Blueprint"}, "Runbook"); err != nil {
+		t.Fatalf("rename template child through its explicit section path: %v", err)
 	}
 	if err := edited.RenameGroup([]string{"Recycle Bin", "Old Plans"}, "Retired Plans"); err != nil {
 		t.Fatalf("rename through synthetic recycle path: %v", err)

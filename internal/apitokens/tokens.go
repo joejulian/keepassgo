@@ -214,13 +214,14 @@ func Find(model vault.Model, id string) (Token, error) {
 }
 
 func Upsert(model *vault.Model, token Token) error {
-	if err := model.ValidateEntryPath(EntryPath); err != nil {
+	path := model.NormalizeEntryPath(EntryPath)
+	if err := model.ValidateEntryPath(path); err != nil {
 		return err
 	}
-	if err := model.CreateGroup([]string{"Root"}, "API Tokens"); err != nil {
+	if err := model.CreateGroup(path[:len(path)-1], path[len(path)-1]); err != nil {
 		return err
 	}
-	model.UpsertEntry(token.Entry(EntryPath))
+	model.UpsertEntry(token.Entry(path))
 	return nil
 }
 

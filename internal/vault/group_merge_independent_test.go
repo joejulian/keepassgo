@@ -6,6 +6,8 @@ import (
 	"slices"
 	"testing"
 	"time"
+
+	"github.com/tobischo/gokeepasslib/v3"
 )
 
 func TestIndependentGroupMergeKeepsPeerIDsAcrossNestedMerge(t *testing.T) {
@@ -14,6 +16,10 @@ func TestIndependentGroupMergeKeepsPeerIDsAcrossNestedMerge(t *testing.T) {
 	peerRecord := peer.groupRecords[key]
 	peerRecord.location = time.Date(2025, 1, 2, 3, 4, 5, 0, time.UTC)
 	peer.groupRecords[key] = peerRecord
+	deleted := gokeepasslib.NewUUID()
+	local.deletedObjects = map[gokeepasslib.UUID]time.Time{deleted: peerRecord.location}
+	latestDeletion := peerRecord.location.Add(time.Hour)
+	peer.deletedObjects = map[gokeepasslib.UUID]time.Time{deleted: latestDeletion}
 	entry := local.Entries[0]
 	oldID := local.groupRecords[key].uuid
 	entry.kdbxMetadata = &entryKDBXMetadata{previousParentGroup: &oldID}
@@ -37,6 +43,9 @@ func TestIndependentGroupMergeKeepsPeerIDsAcrossNestedMerge(t *testing.T) {
 		if !slices.Contains(merged.ChildGroups([]string{keepassRoot, "Crew", "Loading Dock"}), "Lookouts") {
 			t.Error("merged Loading Dock has no Lookouts child")
 		}
+		if got := merged.deletedObjects[deleted]; !got.Equal(latestDeletion) {
+			t.Errorf("merged deletion time for %x = %v, want %v", deleted, got, latestDeletion)
+		}
 	}
 	mergedEntry := tree.Local.Entries[0]
 	for _, snapshot := range []Entry{mergedEntry, mergedEntry.History[0]} {
@@ -54,6 +63,9 @@ func TestIndependentGroupMergeKeepsPeerIDsAcrossNestedMerge(t *testing.T) {
 	reopened, err := LoadKDBX(&encoded, "Bellagio rehearsal")
 	if err != nil {
 		t.Fatal(err)
+	}
+	if got := reopened.deletedObjects[deleted]; !got.Equal(latestDeletion) {
+		t.Errorf("reopened deletion time for %x = %v, want %v", deleted, got, latestDeletion)
 	}
 	for _, pair := range [][2]Model{{tree.Local, tree.Peer}, {reopened, peer}} {
 		again, err := ReconcileGroupTrees(Model{}, pair[0], pair[1], false)
@@ -88,11 +100,11 @@ func TestIndependentGroupMergeRejectsKnownReplacement(t *testing.T) {
 		t.Fatalf("ReconcileGroupTrees(known replaced group across roots) = %v, want identity conflict", err)
 	}
 
-	local.deletedObjectIDs = map[[16]byte]bool{peer.groupRecords[key].uuid: true}
+	local.deletedObjects = map[gokeepasslib.UUID]time.Time{peer.groupRecords[key].uuid: time.Now()}
 	if _, err := ReconcileGroupTrees(Model{}, local, peer, false); !errors.Is(err, ErrGroupIdentityConflict) {
 		t.Fatalf("ReconcileGroupTrees(deletion marker across roots) = %v, want identity conflict", err)
 	}
-	local.deletedObjectIDs = nil
+	local.deletedObjects = nil
 
 	peer.groupRecords[""] = local.groupRecords[""]
 	if _, err := ReconcileGroupTrees(Model{}, local, peer, false); !errors.Is(err, ErrGroupIdentityConflict) {

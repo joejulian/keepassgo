@@ -15,7 +15,7 @@ func TestAPIRejectsOrdinaryWritesUnderHiddenGroupAnchors(t *testing.T) {
 	root := apitokens.Resource{Kind: apitokens.ResourceGroup, Path: []string{"Root"}}
 	initial := vault.Model{
 		RootGroupName:  "Root",
-		Groups:         [][]string{{"Root"}, {"Root", "Crew"}},
+		Groups:         [][]string{{"Root"}, {"Root", "Crew"}, {"Templates", "Staging"}, {"Recycle Bin", "Staging"}},
 		TemplatesPath:  []string{"Root", "Crew", "Rehearsal Templates"},
 		RecycleBinPath: []string{"Root", "Crew", "Discarded Plans"},
 		Entries: []vault.Entry{testAPITokenEntry(t,
@@ -32,6 +32,12 @@ func TestAPIRejectsOrdinaryWritesUnderHiddenGroupAnchors(t *testing.T) {
 		path := []string{"Crew", anchor, "Staging"}
 		if _, err := client.CreateGroup(ctx, &keepassgov1.CreateGroupRequest{ParentPath: path, Name: "Decoys"}); status.Code(err) != codes.FailedPrecondition {
 			t.Errorf("CreateGroup(%q, Decoys) = %v, want failed precondition", path, err)
+		}
+		if _, err := client.DeleteGroup(ctx, &keepassgov1.DeleteGroupRequest{Path: path}); status.Code(err) != codes.FailedPrecondition {
+			t.Errorf("DeleteGroup(%q) = %v, want failed precondition", path, err)
+		}
+		if _, err := client.RenameGroup(ctx, &keepassgov1.RenameGroupRequest{Path: path, NewName: "Decoys"}); status.Code(err) != codes.FailedPrecondition {
+			t.Errorf("RenameGroup(%q, Decoys) = %v, want failed precondition", path, err)
 		}
 		if _, err := client.UpsertEntry(ctx, &keepassgov1.UpsertEntryRequest{
 			Entry: &keepassgov1.Entry{Id: "linus-lookout", Path: path},

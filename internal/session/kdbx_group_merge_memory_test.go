@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
+	"path/filepath"
 	"slices"
 	"testing"
 	"time"
@@ -263,6 +265,71 @@ func TestDurableGroupRecreatedAfterDeletionGetsNewUUID(t *testing.T) {
 	after := decodeSessionKDBX(t, rehearsalSessionImage(t, local), key.Password)
 	if kdbxGroupAt(t, after, rehearsalLocalRoot, "Temporary").UUID == old {
 		t.Fatal("a group created after deletion and reopen reused the deleted UUID")
+	}
+}
+
+func TestDurableGroupReplacementConflictsWithStaleDistinctRootPeer(t *testing.T) {
+	key := vault.MasterKey{Password: "bellagio-rehearsal"}
+	db := gokeepasslib.NewDatabase(gokeepasslib.WithDatabaseKDBXVersion40())
+	root, _ := rehearsalRoot(db, key)
+	root.Name = rehearsalLocalRoot
+	original := gokeepasslib.NewGroup()
+	original.Name = "Lookouts"
+	root.Groups = []gokeepasslib.Group{original}
+	db.Content.Root.Groups = []gokeepasslib.Group{root}
+	local := reopenRehearsal(t, encodeRehearsal(t, db), key)
+
+	root.Name, root.UUID = rehearsalPeerRoot, gokeepasslib.NewUUID()
+	db.Content.Root.Groups[0] = root
+	peer := &rehearsalMemoryPeer{image: encodeRehearsal(t, db)}
+
+	model, err := local.Current()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := model.DeleteGroup([]string{"keepass", "Lookouts"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := model.CreateGroup([]string{"keepass"}, "Lookouts"); err != nil {
+		t.Fatal(err)
+	}
+	local.Replace(model)
+	checkGroupPushConflict(t, local, peer)
+
+	path := filepath.Join(t.TempDir(), "bellagio.kdbx")
+	if err := local.SaveAs(path); err != nil {
+		t.Fatal(err)
+	}
+	var reopened Manager
+	if err := reopened.Open(path, key); err != nil {
+		t.Fatal(err)
+	}
+	checkGroupPushConflict(t, &reopened, peer)
+	before := reopened.EncodedBytes()
+	if err := reopened.SynchronizeFromLocalBytes("italian-job.kdbx", peer.image); !errors.Is(err, vault.ErrGroupIdentityConflict) {
+		t.Errorf("pull from stale distinct-root Lookouts = %v, want group identity conflict", err)
+	}
+	after, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(after, before) {
+		t.Error("conflicting pull rewrote the local vault")
+	}
+
+	// Save again from the decoded model to check retention of imported
+	// deletion evidence, not just the initial emission by DeleteGroup.
+	if err := reopened.Save(); err != nil {
+		t.Fatal(err)
+	}
+	saved := decodeSessionKDBX(t, reopened.EncodedBytes(), key.Password)
+	if got := kdbxGroupAt(t, saved, rehearsalLocalRoot, "Lookouts").UUID; got == original.UUID {
+		t.Errorf("reopened Lookouts UUID = %x, want a different UUID from the deleted group", got)
+	}
+	deleted := saved.Content.Root.DeletedObjects
+	if len(deleted) != 1 || deleted[0].UUID != original.UUID ||
+		deleted[0].DeletionTime == nil || deleted[0].DeletionTime.Time.IsZero() {
+		t.Errorf("reopened vault has %v deletion markers, want one dated marker for Lookouts UUID %x", deleted, original.UUID)
 	}
 }
 

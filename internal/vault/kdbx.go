@@ -91,7 +91,7 @@ func SaveKDBXWithConfigAndKey(wr io.Writer, model Model, key MasterKey, config *
 		db.Content.Meta.RecycleBinEnabled = w.NewBoolWrapper(true)
 		db.Content.Meta.RecycleBinUUID = tree.recycleBinUUID
 	}
-	db.Content.Root.DeletedObjects = nil
+	db.Content.Root.DeletedObjects = marshalDeletedObjects(model.deletedObjects, tree.root)
 
 	if err := db.LockProtectedEntries(); err != nil {
 		return fmt.Errorf("lock protected entries: %w", err)
@@ -613,11 +613,8 @@ func LoadKDBXWithConfig(r io.Reader, key MasterKey) (Model, *KDBXConfig, error) 
 	invalidRecycleRootTree := repairInvalidRecycleRootTree(db)
 	tree := loadTreeContextForDatabase(db)
 	model := Model{RootGroupName: tree.rootName, groupRecords: make(map[string]groupRecord)}
-	if deleted := db.Content.Root.DeletedObjects; len(deleted) != 0 {
-		model.deletedObjectIDs = make(map[[16]byte]bool, len(deleted))
-		for _, object := range deleted {
-			model.deletedObjectIDs[object.UUID] = true
-		}
+	for _, object := range db.Content.Root.DeletedObjects {
+		model.deletedObjects = rememberDeletion(model.deletedObjects, object.UUID, wrappedTime(object.DeletionTime))
 	}
 	for _, group := range db.Content.Root.Groups {
 		if err := appendGroupEntries(&model, db, group, nil, nil, nil, groupCollectionEntries, &tree); err != nil {

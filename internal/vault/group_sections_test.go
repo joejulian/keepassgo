@@ -40,6 +40,36 @@ func TestSaveRejectsEntriesInHiddenGroupSections(t *testing.T) {
 	}
 }
 
+func TestGroupSourceIsCheckedBeforeResolvingHiddenAliases(t *testing.T) {
+	for _, section := range []struct{ anchor, alias string }{
+		{anchor: "Rehearsal Templates", alias: templatesRoot},
+		{anchor: "Discarded Plans", alias: recycleBinRoot},
+	} {
+		t.Run(section.anchor, func(t *testing.T) {
+			model := modelWithNestedGroupAnchors()
+			if err := model.CreateGroup([]string{section.alias}, "Staging"); err != nil {
+				t.Fatal(err)
+			}
+			source := []string{"keepass", "Bellagio", section.anchor, "Staging"}
+			if err := model.MoveGroup(source, []string{"keepass", "Lookouts"}); !errors.Is(err, ErrReservedGroupPath) {
+				t.Errorf("MoveGroup(%q, Lookouts) = %v, want reserved path error", source, err)
+			}
+			if err := model.RenameGroup(source, "Decoys"); !errors.Is(err, ErrReservedGroupPath) {
+				t.Errorf("RenameGroup(%q, Decoys) = %v, want reserved path error", source, err)
+			}
+			if err := model.DeleteGroup(source); !errors.Is(err, ErrReservedGroupPath) {
+				t.Errorf("DeleteGroup(%q) = %v, want reserved path error", source, err)
+			}
+			if err := model.RenameGroup([]string{section.alias, "Staging"}, "Decoys"); err != nil {
+				t.Fatalf("RenameGroup(%q, Decoys) using the section path = %v, want success", section.alias, err)
+			}
+			if err := model.DeleteGroup([]string{section.alias, "Decoys"}); err != nil {
+				t.Errorf("DeleteGroup(%q/Decoys) using the section path = %v, want success", section.alias, err)
+			}
+		})
+	}
+}
+
 func modelWithNestedGroupAnchors() Model {
 	return Model{
 		RootGroupName:  "Root",

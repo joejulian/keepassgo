@@ -227,6 +227,7 @@ func (m Model) WithGroupRecordsFrom(previous Model) Model {
 	retained := m.groupRecords
 	if retained == nil && m.RootGroupName == previous.RootGroupName {
 		retained = previous.groupRecords
+		m.deletedObjects = mergeDeletedObjects(m.deletedObjects, previous.deletedObjects)
 	}
 	m = m.withSpecialGroupPaths(m.RootGroupName)
 	m.groupRecords = make(map[string]groupRecord, len(retained))
