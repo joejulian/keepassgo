@@ -291,6 +291,7 @@ func (u *ui) restoreSelectedRecycleEntryAction() error {
 	if err := u.state.RestoreEntry(id); err != nil {
 		return err
 	}
+	u.applyEntryTransition(entryTransition{kind: entryTransitionDeselect})
 	u.filter()
 	return nil
 }
