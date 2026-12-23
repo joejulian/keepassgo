@@ -614,7 +614,8 @@ func filterEntries(entries []vault.Entry, query string) []vault.Entry {
 			entry.Title + " " +
 				entry.Username + " " +
 				entry.URL + " " +
-				strings.Join(entry.Path, " "),
+				strings.Join(entry.Path, " ") + " " +
+				strings.Join(entry.Tags, " "),
 		)
 		if !strings.Contains(haystack, query) {
 			continue

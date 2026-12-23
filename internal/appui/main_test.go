@@ -9819,7 +9819,7 @@ func TestUIListEmptyStateProvidesSectionSpecificGuidance(t *testing.T) {
 		got := u.listEmptyState()
 		want := emptyState{
 			Title: "No matching deleted entries",
-			Body:  `No recycle-bin entries match "orphaned". Clear or refine Search vault to look across deleted titles, usernames, URLs, and paths.`,
+			Body:  `No recycle-bin entries match "orphaned". Clear or refine Search recycle bin to look across deleted titles, usernames, URLs, paths, and tags.`,
 		}
 		if got != want {
 			t.Fatalf("listEmptyState() = %#v, want %#v", got, want)

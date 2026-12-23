@@ -484,7 +484,7 @@ func (u *ui) listEmptyState() emptyState {
 		case appstate.SectionRecycleBin:
 			return emptyState{
 				Title: "No matching deleted entries",
-				Body:  fmt.Sprintf("No recycle-bin entries match %q. Clear or refine Search vault to look across deleted titles, usernames, URLs, and paths.", query),
+				Body:  fmt.Sprintf("No recycle-bin entries match %q. Clear or refine Search recycle bin to look across deleted titles, usernames, URLs, paths, and tags.", query),
 			}
 		default:
 			return emptyState{

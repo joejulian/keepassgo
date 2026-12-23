@@ -363,6 +363,29 @@ func TestVisibleEntriesUsesGlobalSearchWhenQueryPresent(t *testing.T) {
 	}
 }
 
+func TestVisibleEntriesSearchesTagsWithoutSearchingSecrets(t *testing.T) {
+	t.Parallel()
+
+	tagged := vault.Entry{ID: "tagged", Title: "Network console", Tags: []string{"Access Review", "Fixture-Audit-Tag"}}
+	unrelated := vault.Entry{ID: "unrelated", Title: "Different console", Password: "fixture-audit-tag", Notes: "fixture-audit-tag"}
+	for _, section := range []Section{SectionEntries, SectionRecycleBin} {
+		state := State{
+			Section: section,
+			Session: stubSession{model: vault.Model{
+				Entries: []vault.Entry{tagged, unrelated}, RecycleBin: []vault.Entry{tagged, unrelated},
+			}},
+			SearchQuery: "  FIXTURE-audit-tag ",
+		}
+		got, err := state.VisibleEntries()
+		if err != nil {
+			t.Fatalf("%s: VisibleEntries() error = %v", section, err)
+		}
+		if len(got) != 1 || got[0].ID != tagged.ID {
+			t.Fatalf("%s: expected only the tagged entry, got %d matches", section, len(got))
+		}
+	}
+}
+
 func TestVisibleEntriesReturnsDescendantsAfterClearingSearch(t *testing.T) {
 	t.Parallel()
 
