@@ -37,24 +37,29 @@ func (m *Manager) createLocal(
 		return "", err
 	}
 
-	path, err := publishNewVault(path, next.encoded, useAvailableName, publish)
+	path, target, err := publishNewVault(path, next.encoded, useAvailableName, publish)
 	if err != nil {
 		return "", err
 	}
 	next.path = path
 	next.setPersistedBytes(next.encoded)
+	next.localCacheRevision = localVaultRevision{target: target, image: next.encoded}
 	*m = next
 	return path, nil
 }
 
-func publishNewVault(path string, content []byte, useAvailableName bool, publish func(staged, destination string) error) (string, error) {
+func publishNewVault(path string, content []byte, useAvailableName bool, publish func(staged, destination string) error) (candidate, target string, err error) {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return "", fmt.Errorf("create parent directory for new vault: %w", err)
+		return "", "", fmt.Errorf("create parent directory for new vault: %w", err)
 	}
-	staged, err := stageVaultFile(path, content)
+	dir, err = resolveLocalVaultTarget(dir)
 	if err != nil {
-		return "", err
+		return "", "", fmt.Errorf("resolve parent directory for new vault: %w", err)
+	}
+	staged, err := stageVaultFile(filepath.Join(dir, filepath.Base(path)), content)
+	if err != nil {
+		return "", "", err
 	}
 	published := false
 	defer func() {
@@ -64,21 +69,22 @@ func publishNewVault(path string, content []byte, useAvailableName bool, publish
 	}()
 	ext := filepath.Ext(path)
 	stem := strings.TrimSuffix(path, ext)
-	candidate := path
+	candidate = path
 	for suffix := 2; ; suffix++ {
 		// The publisher consumes the stage on success without replacing
 		// any existing directory entry, including a dangling symlink.
-		err := publish(staged, candidate)
+		target := filepath.Join(dir, filepath.Base(candidate))
+		err := publish(staged, target)
 		if err == nil {
 			published = true
 			syncPublishedVaultDirectory(dir)
-			return candidate, nil
+			return candidate, target, nil
 		}
 		if !errors.Is(err, os.ErrExist) {
-			return "", fmt.Errorf("publish new vault: %w", err)
+			return "", "", fmt.Errorf("publish new vault: %w", err)
 		}
 		if !useAvailableName {
-			return "", fmt.Errorf("create new vault at %q: %w", candidate, os.ErrExist)
+			return "", "", fmt.Errorf("create new vault at %q: %w", candidate, os.ErrExist)
 		}
 		candidate = fmt.Sprintf("%s-%d%s", stem, suffix, ext)
 	}
@@ -91,22 +97,28 @@ func removeStagedVault(path string) {
 }
 
 func syncPublishedVaultDirectory(path string) {
+	// A sync failure after publication is not a create failure.
+	if err := syncVaultDirectory(path); err != nil {
+		slog.Warn("could not sync published vault directory")
+	}
+}
+
+func syncVaultDirectory(path string) (returnErr error) {
 	// os.File.Sync cannot flush a directory handle on Windows.
 	if runtime.GOOS == "windows" {
-		return
+		return nil
 	}
 	dir, err := os.Open(path)
 	if err != nil {
-		slog.Warn("could not open published vault directory for sync")
-		return
+		return fmt.Errorf("open vault directory for sync: %w", err)
 	}
 	defer func() {
-		if err := dir.Close(); err != nil {
-			slog.Warn("could not close published vault directory")
+		if err := dir.Close(); err != nil && returnErr == nil {
+			returnErr = fmt.Errorf("close vault directory: %w", err)
 		}
 	}()
-	// The vault is already visible; a sync failure is not a create failure.
 	if err := dir.Sync(); err != nil {
-		slog.Warn("could not sync published vault directory")
+		return fmt.Errorf("sync vault directory: %w", err)
 	}
+	return nil
 }

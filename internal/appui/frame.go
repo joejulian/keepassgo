@@ -861,13 +861,22 @@ func (u *ui) handleDialogControlClicks(gtx layout.Context) {
 		u.remotePrefsDialogOpen = false
 	}
 	for u.runAdvancedSync.Clicked(gtx) {
-		if !u.syncDialogOpen {
+		if !u.syncDialogOpen || (u.syncDialogPurpose == syncDialogPurposeRemoteSetup && u.syncSetupRemoteWritten) {
 			continue
 		}
 		if u.syncDialogPurpose == syncDialogPurposeRemoteSetup {
 			u.runActionWithErrorMessage("set up remote sync", u.advancedSyncAction, &u.syncDialogError)
 		} else {
 			u.runAction("advanced synchronize vault", u.advancedSyncAction)
+		}
+	}
+	for u.toggleSyncPassword != nil && u.toggleSyncPassword.Clicked(gtx) {
+		if u.syncDialogOpen && u.syncSourceMode == syncSourceRemote {
+			if u.syncRemotePassword.Mask == 0 {
+				u.syncRemotePassword.Mask = '•'
+			} else {
+				u.syncRemotePassword.Mask = 0
+			}
 		}
 	}
 	for u.saveSecuritySettings.Clicked(gtx) {
@@ -1469,14 +1478,6 @@ func (u *ui) handleInputUpdates(gtx layout.Context) {
 		u.showEntryEditPassword = !u.showEntryEditPassword
 		u.entrySelectionRevision++
 		u.updateEntrySelectionOptions()
-	}
-	for u.toggleSyncPassword.Clicked(gtx) {
-		u.showSyncPassword = !u.showSyncPassword
-		if u.showSyncPassword {
-			u.syncRemotePassword.Mask = 0
-		} else {
-			u.syncRemotePassword.Mask = '•'
-		}
 	}
 	if _, changed := u.search.Update(gtx); changed {
 		u.noteMobileActivity()

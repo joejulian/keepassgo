@@ -209,6 +209,9 @@ func (u *ui) syncDialogActions(gtx layout.Context) layout.Dimensions {
 			return layout.Inset{Bottom: unit.Dp(6)}.Layout(gtx, lbl.Layout)
 		}),
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+			if u.syncSetupRemoteWritten {
+				return tonedButton(gtx, u.theme, &u.closeAdvancedSync, "Close")
+			}
 			return layout.Flex{Spacing: layout.SpaceStart}.Layout(gtx,
 				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 					return tonedButton(gtx, u.theme, &u.runAdvancedSync, u.syncDialogConfirmButtonLabel())
@@ -220,6 +223,13 @@ func (u *ui) syncDialogActions(gtx layout.Context) layout.Dimensions {
 			)
 		}),
 	)
+}
+
+func (u *ui) maskSyncPassword() {
+	u.syncRemotePassword.Mask = '•'
+	// Use a fresh event tag so a reveal queued for the old sheet cannot
+	// unmask a new sheet, even when its field texts are preserved.
+	u.toggleSyncPassword = new(widget.Clickable)
 }
 
 func (u *ui) syncPasswordField(gtx layout.Context) layout.Dimensions {
@@ -243,7 +253,7 @@ func (u *ui) syncPasswordField(gtx layout.Context) layout.Dimensions {
 				}),
 				layout.Rigid(layout.Spacer{Width: unit.Dp(8)}.Layout),
 				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-					return u.inlinePasswordToggle(gtx, &u.toggleSyncPassword, u.showSyncPassword)
+					return u.inlinePasswordToggle(gtx, u.toggleSyncPassword, u.syncRemotePassword.Mask == 0)
 				}),
 			)
 		}),

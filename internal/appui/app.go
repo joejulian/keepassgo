@@ -345,7 +345,7 @@ type ui struct {
 	toggleLifecycleAdvanced              widget.Clickable
 	toggleHistory                        widget.Clickable
 	togglePasswordInline                 widget.Clickable
-	toggleSyncPassword                   widget.Clickable
+	toggleSyncPassword                   *widget.Clickable
 	setStatusBannerShort                 widget.Clickable
 	setStatusBannerStandard              widget.Clickable
 	setStatusBannerLong                  widget.Clickable
@@ -464,6 +464,7 @@ type ui struct {
 	syncDialogPurpose                    syncDialogPurpose
 	syncDialogOpen                       bool
 	syncDialogError                      string
+	syncSetupRemoteWritten               bool
 	syncMenuOpen                         bool
 	mainMenuOpen                         bool
 	selectedRemoteConnection             bool
@@ -473,7 +474,6 @@ type ui struct {
 	selectedVaultRemoteSyncMode          appstate.SyncMode
 	securityDialogOpen                   bool
 	remotePrefsDialogOpen                bool
-	showSyncPassword                     bool
 	keyboardFocus                        focusID
 	pendingFocusEditor                   *widget.Editor
 	clearPendingFocus                    bool
@@ -611,6 +611,7 @@ func newUIWithState(mode string, sess appstate.CurrentSession, paths statePaths)
 		syncRemotePath:           widget.Editor{SingleLine: true, InputHint: key.HintURL},
 		syncRemoteUsername:       widget.Editor{SingleLine: true, Submit: false},
 		syncRemotePassword:       widget.Editor{SingleLine: true, Submit: false, Mask: '•', InputHint: key.HintPassword},
+		toggleSyncPassword:       new(widget.Clickable),
 		masterPassword:           widget.Editor{SingleLine: true, Submit: false, InputHint: key.HintPassword},
 		quickUnlockSuffix:        widget.Editor{SingleLine: true, Submit: false, Mask: '•', InputHint: key.HintPassword, MaxLen: 3},
 		passkeyLabel:             widget.Editor{SingleLine: true, Submit: false},

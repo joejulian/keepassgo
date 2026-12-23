@@ -3,6 +3,7 @@ package appui
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"image"
 	"io"
 	"net/http"
@@ -24,6 +25,7 @@ import (
 	"git.julianfamily.org/keepassgo/internal/appstate"
 	"git.julianfamily.org/keepassgo/internal/session"
 	"git.julianfamily.org/keepassgo/internal/vault"
+	"git.julianfamily.org/keepassgo/internal/webdav"
 )
 
 const (
@@ -33,17 +35,31 @@ const (
 )
 
 type setupMemoryPeer struct {
-	methods  []string
-	image    []byte
-	requests []*http.Request
-	err      error
+	methods     []string
+	image       []byte
+	requests    []*http.Request
+	err         error
+	routes      map[string]*setupMemoryPeer
+	etag        string
+	revision    int
+	afterPut    func()
+	getETagOnly bool
 }
 
 func (p *setupMemoryPeer) RoundTrip(req *http.Request) (*http.Response, error) {
 	p.methods = append(p.methods, req.Method)
 	p.requests = append(p.requests, req)
+	if p.routes != nil {
+		if target := p.routes[req.URL.Path]; target != nil {
+			return target.RoundTrip(req)
+		}
+		return nil, errors.New("unexpected test destination")
+	}
 	if p.err != nil {
 		return nil, p.err
+	}
+	if p.etag == "" {
+		p.etag = `"Bellagio"`
 	}
 	response := &http.Response{Header: make(http.Header), Body: http.NoBody}
 	switch req.Method {
@@ -51,18 +67,29 @@ func (p *setupMemoryPeer) RoundTrip(req *http.Request) (*http.Response, error) {
 		response.StatusCode = http.StatusNotFound
 		if len(p.image) != 0 {
 			response.StatusCode = http.StatusOK
-			response.Header.Set("ETag", `"Bellagio"`)
+			response.Header.Set("ETag", p.etag)
 			response.Body = io.NopCloser(bytes.NewReader(p.image))
 		}
 	case http.MethodPut:
 		defer req.Body.Close()
+		if len(p.image) != 0 && req.Header.Get("If-Match") != p.etag {
+			response.StatusCode = http.StatusPreconditionFailed
+			return response, nil
+		}
 		payload, err := io.ReadAll(req.Body)
 		if err != nil {
 			return nil, err
 		}
 		p.image = payload
+		p.revision++
+		p.etag = fmt.Sprintf(`"Bellagio-%d"`, p.revision)
 		response.StatusCode = http.StatusNoContent
-		response.Header.Set("ETag", `"Bellagio"`)
+		if !p.getETagOnly {
+			response.Header.Set("ETag", p.etag)
+		}
+		if p.afterPut != nil {
+			p.afterPut()
+		}
 	default:
 		response.StatusCode = http.StatusMethodNotAllowed
 	}
@@ -319,6 +346,12 @@ func TestRemoteSetupValidBindingPersistsAndExistingSyncRewrites(t *testing.T) {
 		t.Fatalf("Open(Bellagio cache before settings change) = %v, want success", err)
 	}
 	u.openRemoteSyncSetupDialog()
+	u.toggleSyncPassword.Click()
+	u.handleDialogControlClicks(layout.Context{})
+	u.openRemoteSyncSetupDialog()
+	if u.syncRemotePassword.Mask == 0 || u.syncRemotePassword.Text() != setupTestSecret {
+		t.Error("reopen(Bellagio setup) did not mask the saved sign-in prefill")
+	}
 	const revisedToken = "  The Bellagio job, take two  "
 	u.syncRemotePassword.SetText(revisedToken)
 	u.syncSetupAutomatic.Value = true
@@ -388,6 +421,238 @@ func TestRemoteSetupPreflightDoesNotChangeAdvancedPushOrPull(t *testing.T) {
 	}
 	if !slices.Equal(peer.methods, []string{http.MethodGet, http.MethodPut, http.MethodGet}) || manager.IsRemote() || len(u.recentRemotes) != 0 {
 		t.Errorf("advancedSyncAction(Bellagio push then pull) sent %v, want GET/PUT/GET and no binding", peer.methods)
+	}
+}
+
+func TestRemoteSetupChangesDirectTargetWithoutWritingToOldTarget(t *testing.T) {
+	router := newSetupMemoryPeer(t)
+	u, _, key, path := newRemoteSetupTestUI(t, "desktop")
+	const miragePath = "/vaults/Mirage.kdbx"
+	bellagio, mirage := new(setupMemoryPeer), &setupMemoryPeer{getETagOnly: true}
+	router.routes = map[string]*setupMemoryPeer{"/Bellagio" + setupTestPath: bellagio, "/Bellagio" + miragePath: mirage}
+	if err := u.remoteSyncSetupAction(); err != nil {
+		t.Fatalf("setup(Bellagio) = %v, want success", err)
+	}
+	// Open the direct session through the saved cache, as on a later launch.
+	u.switchToLifecycleSelection("remote")
+	u.setSelectedVaultPath(path)
+	u.masterPassword.SetText(key.Password)
+	u.startOpenRemoteAction()
+	u.applyBackgroundResult(waitForBackgroundResult(t, u))
+	manager := u.state.Session.(*session.Manager)
+	if !manager.IsRemote() || manager.LocalVaultPath() != path {
+		t.Fatal("open(Bellagio saved remote) did not activate a direct session with its cache")
+	}
+	oldImage := bytes.Clone(bellagio.image)
+	oldRequests := len(bellagio.requests)
+	mirage.image = bytes.Clone(oldImage)
+	mirage.etag = `"Mirage-existing"`
+	u.openRemoteSyncSetupDialog()
+	u.syncRemotePath.SetText(miragePath)
+	const mirageToken = "Mirage recon pass"
+	u.syncRemotePassword.SetText(mirageToken)
+	if err := u.remoteSyncSetupAction(); err != nil {
+		t.Fatalf("setup(Bellagio to Mirage) = %v, want success", err)
+	}
+	if got := mirage.methods; !slices.Equal(got, []string{http.MethodGet, http.MethodPut}) {
+		t.Fatalf("setup(Bellagio to Mirage) sent %v to Mirage, want GET/PUT only", got)
+	}
+	if got := mirage.requests[1].Header.Get("If-Match"); got != `"Mirage-existing"` {
+		t.Errorf("setup(Bellagio to Mirage) If-Match = %q, want Mirage's GET revision", got)
+	}
+	for _, req := range mirage.requests {
+		if user, pass, ok := req.BasicAuth(); !ok || user != "linus" || pass != mirageToken {
+			t.Errorf("%s(Mirage) did not use the submitted sign-in", req.Method)
+		}
+	}
+	verifyRemoteSetupCache(t, u, key, path, miragePath, mirageToken)
+	writtenETag := mirage.etag
+	if err := u.state.Save(); err != nil {
+		t.Fatalf("Save(adopted Mirage) = %v, want success", err)
+	}
+	if got := mirage.methods[2:]; !slices.Equal(got, []string{http.MethodGet, http.MethodPut}) {
+		t.Errorf("Save(adopted Mirage) sent %v, want a GET to verify the exact pushed image before PUT", got)
+	}
+	if got := mirage.requests[len(mirage.requests)-1].Header.Get("If-Match"); got != writtenETag {
+		t.Errorf("Save(adopted Mirage) If-Match = %q, want %q", got, writtenETag)
+	}
+	if len(bellagio.requests) != oldRequests || !bytes.Equal(bellagio.image, oldImage) {
+		t.Error("setup(Bellagio to Mirage) or following Save touched the previous Bellagio target")
+	}
+}
+
+func TestRemoteSetupRotatesDirectCredentialsAcrossETags(t *testing.T) {
+	peer := newSetupMemoryPeer(t)
+	u, _, key, path := newRemoteSetupTestUI(t, "desktop")
+	if err := u.remoteSyncSetupAction(); err != nil {
+		t.Fatalf("setup(Bellagio) = %v, want success", err)
+	}
+	// The peer advances after the session first adopted it.
+	peer.etag = `"Bellagio-rusty"`
+	u.openRemoteSyncSetupDialog()
+	const revisedToken = "  Bellagio second take  "
+	u.syncRemotePassword.SetText(revisedToken)
+	if err := u.remoteSyncSetupAction(); err != nil {
+		t.Fatalf("setup(Bellagio revised sign-in) = %v, want success", err)
+	}
+	if got := peer.methods[2:]; !slices.Equal(got, []string{http.MethodGet, http.MethodPut}) {
+		t.Fatalf("setup(Bellagio revised sign-in) sent %v, want exact GET/PUT", got)
+	}
+	if got := peer.requests[3].Header.Get("If-Match"); got != `"Bellagio-rusty"` {
+		t.Errorf("setup(Bellagio revised sign-in) If-Match = %q, want latest GET revision", got)
+	}
+	verifyRemoteSetupCache(t, u, key, path, setupTestPath, revisedToken)
+	writtenETag := peer.etag
+	if err := u.state.Save(); err != nil {
+		t.Fatalf("Save(revised Bellagio) = %v, want success", err)
+	}
+	if got := peer.requests[4].Header.Get("If-Match"); got != writtenETag {
+		t.Errorf("Save(revised Bellagio) If-Match = %q, want exact PUT revision %q", got, writtenETag)
+	}
+	for _, req := range peer.requests[2:] {
+		if user, pass, ok := req.BasicAuth(); !ok || user != "linus" || pass != revisedToken {
+			t.Errorf("%s(Bellagio after credential rotation) did not use the submitted sign-in", req.Method)
+		}
+	}
+}
+
+func TestRemoteSetupRejectsUnverifiedDirectCache(t *testing.T) {
+	peer := newSetupMemoryPeer(t)
+	u, manager, key, path := newRemoteSetupTestUI(t, "desktop")
+	peer.image = readRemoteSetupTestFile(t, path)
+	client := webdav.Client{BaseURL: setupTestBaseURL}
+	if err := manager.OpenRemote(client, setupTestPath, key); err != nil {
+		t.Fatalf("OpenRemote(Bellagio without cache) = %v, want success", err)
+	}
+	// Save As produces a copy, not proof of an original cache association.
+	if err := manager.SaveAs(path); err != nil {
+		t.Fatalf("SaveAs(Bellagio copy) = %v, want success", err)
+	}
+	before := readRemoteSetupTestFile(t, path)
+	if err := u.remoteSyncSetupAction(); err == nil || !strings.Contains(err.Error(), "verified local vault") {
+		t.Error("setup(Bellagio copy) did not require opening a verified local vault")
+	}
+	if len(peer.methods) != 1 || !bytes.Equal(readRemoteSetupTestFile(t, path), before) {
+		t.Error("setup(Bellagio copy) contacted WebDAV or rewrote an unverified local vault")
+	}
+}
+
+func TestRemoteSetupAcknowledgesRemoteWriteIfCacheChangesAndDoesNotReplay(t *testing.T) {
+	router := newSetupMemoryPeer(t)
+	u, manager, key, path := newRemoteSetupTestUI(t, "phone")
+	const miragePath = "/vaults/Mirage.kdbx"
+	bellagio, mirage := new(setupMemoryPeer), new(setupMemoryPeer)
+	router.routes = map[string]*setupMemoryPeer{"/Bellagio" + setupTestPath: bellagio, "/Bellagio" + miragePath: mirage}
+	if err := u.remoteSyncSetupAction(); err != nil {
+		t.Fatalf("setup(Bellagio) = %v, want success", err)
+	}
+	external := filepath.Join(t.TempDir(), "Mirage-alternate.kdbx")
+	writeKDBXMainTestFile(t, external, vault.Model{Entries: []vault.Entry{{ID: "basher", Title: "Basher's diversion"}}}, key)
+	replacement := readRemoteSetupTestFile(t, external)
+	var replaceErr error
+	mirage.afterPut = func() { replaceErr = os.WriteFile(path, replacement, 0o600) }
+	before, err := manager.Current()
+	if err != nil {
+		t.Fatal(err)
+	}
+	before = before.Clone()
+	bindingBefore, _ := u.selectedVaultRemoteBinding()
+	recentsBefore := readRemoteSetupTestFile(t, u.recentRemotesPath)
+	u.openRemoteSyncSetupDialog()
+	u.syncRemotePath.SetText(miragePath)
+	u.syncRemotePassword.SetText("Mirage recon pass")
+	u.runAdvancedSync.Click()
+	u.handleDialogControlClicks(layout.Context{})
+	u.runAdvancedSync.Click()
+	u.handleDialogControlClicks(layout.Context{})
+	if replaceErr != nil {
+		t.Fatalf("replace Bellagio test cache during PUT = %v", replaceErr)
+	}
+	if !u.syncDialogOpen || !strings.Contains(u.syncDialogError, "remote vault was updated") ||
+		!strings.Contains(u.syncDialogError, "local cache") {
+		t.Error("setup(Bellagio to Mirage) did not explain the confirmed remote write and failed local update")
+	}
+	if !slices.Equal(mirage.methods, []string{http.MethodGet, http.MethodPut}) || len(bellagio.methods) != 2 {
+		t.Errorf("setup(Bellagio to Mirage) contacted Bellagio %v and Mirage %v, want one Mirage GET/PUT and no replay", bellagio.methods, mirage.methods)
+	}
+	model, err := manager.Current()
+	binding, _ := u.selectedVaultRemoteBinding()
+	if err != nil || !reflect.DeepEqual(model, before) || binding != bindingBefore || u.state.Dirty ||
+		!bytes.Equal(readRemoteSetupTestFile(t, path), replacement) ||
+		!bytes.Equal(readRemoteSetupTestFile(t, u.recentRemotesPath), recentsBefore) {
+		t.Error("setup(Bellagio to Mirage) changed the live model, binding, recents, or newer cache after local failure")
+	}
+	u.closeSyncDialog()
+	u.openRemoteSyncSetupDialog()
+	u.syncRemotePath.SetText(miragePath)
+	u.syncRemotePassword.SetText("Mirage recon pass")
+	if err := u.remoteSyncSetupAction(); !errors.Is(err, session.ErrRemoteSetupReopenRequired) {
+		t.Errorf("setup(Mirage after reopening only the dialog) = %v, want vault reopen required", err)
+	}
+	if len(bellagio.methods) != 2 || len(mirage.methods) != 2 {
+		t.Errorf("setup(Mirage after reopening only the dialog) replayed WebDAV requests: A=%v B=%v", bellagio.methods, mirage.methods)
+	}
+}
+
+func verifyRemoteSetupCache(t *testing.T, u *ui, key vault.MasterKey, path, remotePath, token string) {
+	t.Helper()
+	cache, err := vault.LoadKDBXWithKey(bytes.NewReader(readRemoteSetupTestFile(t, path)), key)
+	if err != nil {
+		t.Fatalf("LoadKDBXWithKey(Bellagio cache) = %v, want success", err)
+	}
+	binding, ok := u.selectedVaultRemoteBinding()
+	resolved, err := binding.Resolve(cache)
+	if !ok || err != nil || binding.LocalVaultPath != path ||
+		resolved.Profile.Path != remotePath || resolved.Credentials.Password != token {
+		t.Error("reopen(Bellagio cache) did not resolve the submitted binding")
+	}
+}
+
+func TestSyncSheetsMaskPreservedPasswordAfterCloseAndBack(t *testing.T) {
+	u, _, _, _ := newRemoteSetupTestUI(t, "phone")
+	u.syncDefaultSourceMode = syncSourceRemote
+	for _, open := range []struct {
+		name string
+		show func()
+	}{
+		{name: "remote setup", show: u.openRemoteSyncSetupDialog},
+		{name: "advanced sync", show: u.openAdvancedSyncDialog},
+	} {
+		t.Run(open.name, func(t *testing.T) {
+			const token = "  Livingston's decoy token  "
+			open.show()
+			u.syncRemotePassword.SetText(token)
+			for _, dismiss := range []struct {
+				name  string
+				close func()
+			}{
+				{name: "Close", close: func() {
+					u.closeAdvancedSync.Click()
+					u.handleDialogControlClicks(layout.Context{})
+				}},
+				{name: "Back", close: func() {
+					if !u.handlePhoneBack() {
+						t.Error("Back(sync sheet) was not handled")
+					}
+				}},
+			} {
+				u.toggleSyncPassword.Click()
+				u.handleDialogControlClicks(layout.Context{})
+				if u.syncRemotePassword.Mask != 0 {
+					t.Fatalf("Reveal(%s) did not unmask the visible editor", open.name)
+				}
+				dismiss.close()
+				if u.syncDialogOpen || u.syncRemotePassword.Mask == 0 {
+					t.Errorf("%s(%s) left the password editor unmasked or the sheet open", dismiss.name, open.name)
+				}
+				u.toggleSyncPassword.Click() // A queued reveal for the closed sheet.
+				open.show()
+				u.handleDialogControlClicks(layout.Context{})
+				if !u.syncDialogOpen || u.syncRemotePassword.Mask == 0 || u.syncRemotePassword.Text() != token {
+					t.Errorf("reopen(%s) after %s did not preserve and mask the typed password", open.name, dismiss.name)
+				}
+			}
+		})
 	}
 }
 

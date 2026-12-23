@@ -587,7 +587,7 @@ func (u *ui) openAdvancedSyncDialog() {
 	u.syncDialogOpen = true
 	u.syncDialogError = ""
 	u.syncMenuOpen = false
-	u.showSyncPassword = false
+	u.maskSyncPassword()
 	u.syncDialogList.Position = layout.Position{}
 	u.syncDialogPurpose = syncDialogPurposeAdvanced
 	u.syncSourceMode = u.syncDefaultSourceMode
@@ -603,7 +603,8 @@ func (u *ui) openRemoteSyncSetupDialog() {
 	u.syncDialogOpen = true
 	u.syncDialogError = ""
 	u.syncMenuOpen = false
-	u.showSyncPassword = false
+	u.maskSyncPassword()
+	u.syncSetupRemoteWritten = false
 	u.syncDialogList.Position = layout.Position{}
 	u.syncDialogPurpose = syncDialogPurposeRemoteSetup
 	u.syncSourceMode = syncSourceRemote
@@ -622,7 +623,7 @@ func (u *ui) openRemoteSyncSetupDialog() {
 func (u *ui) closeSyncDialog() {
 	u.syncDialogOpen = false
 	u.syncDialogError = ""
-	u.showSyncPassword = false
+	u.maskSyncPassword()
 }
 
 func (u *ui) clearSyncLocalImport() {
@@ -831,6 +832,10 @@ func (u *ui) advancedSyncToAction() error {
 }
 
 func (u *ui) remoteSyncSetupAction() error {
+	const cacheSaveMessage = "the remote vault was updated, but the local cache could not be saved; the previous session is still active. Reopen the local vault before trying again"
+	if u.syncSetupRemoteWritten {
+		return session.ErrRemoteSetupReopenRequired
+	}
 	input := u.syncDialogRemoteBindingInput()
 	manager, ok := u.state.Session.(*session.Manager)
 	if !ok || !manager.HasVault() || manager.IsLocked() {
@@ -851,18 +856,40 @@ func (u *ui) remoteSyncSetupAction() error {
 		return err
 	}
 
-	if err := u.state.SynchronizeToRemote(client, input.RemotePath); err != nil {
-		if errors.Is(err, webdav.ErrConflict) {
+	var binding appstate.RemoteBinding
+	err = manager.SetupRemoteBinding(input.LocalVaultPath, client, input.RemotePath, func(model *vault.Model) error {
+		var err error
+		binding, err = appstate.ConfigureRemoteBinding(model, input)
+		return err
+	})
+	cacheDurabilityUnverified := errors.Is(err, session.ErrRemoteSetupCacheDurability)
+	if err != nil && !cacheDurabilityUnverified {
+		switch {
+		case errors.Is(err, session.ErrRemoteSetupCacheSave):
+			u.syncSetupRemoteWritten = true
+			u.maskSyncPassword()
+			return errors.New(cacheSaveMessage)
+		case errors.Is(err, session.ErrRemoteSetupReopenRequired):
+			u.syncSetupRemoteWritten = true
+			u.maskSyncPassword()
+			return session.ErrRemoteSetupReopenRequired
+		case errors.Is(err, session.ErrUnverifiedLocalVault):
+			return errors.New("remote setup requires a verified local vault; open the local vault directly before trying again")
+		case errors.Is(err, webdav.ErrConflict):
 			return errors.New("the remote vault changed during setup; check the WebDAV target before retrying")
+		default:
+			// Transport errors can contain the submitted URL, path, or server data.
+			return errors.New("could not synchronize the WebDAV vault; check the target and sign-in details")
 		}
-		// Transport errors can contain the submitted URL, path, or server data.
-		return errors.New("could not synchronize the WebDAV vault; check the target and sign-in details")
 	}
-	if err := u.persistSyncDialogRemoteBinding(input); err != nil {
-		return errors.New("the remote vault was updated, but the binding could not be saved")
-	}
-	if err := u.state.AdoptRemoteTarget(client, input.RemotePath); err != nil {
-		return errors.New("the remote vault was updated, but it could not be activated for this session")
+	u.state.CurrentPath = nil
+	u.state.Dirty = false
+	u.selectSyncDialogRemoteBinding(binding, input)
+	if cacheDurabilityUnverified {
+		u.syncSetupRemoteWritten = true
+		u.maskSyncPassword()
+		u.filter()
+		return errors.New("the remote vault and local cache were updated, but the local cache change could not be confirmed durable; the new binding is active. Reopen the local vault before trying setup again")
 	}
 	u.showStatusMessage("Remote sync is set up for this vault.")
 	u.closeSyncDialog()
@@ -894,14 +921,7 @@ func (u *ui) syncDialogRemoteBindingInput() appstate.RemoteBindingInput {
 	}
 }
 
-func (u *ui) persistSyncDialogRemoteBinding(input appstate.RemoteBindingInput) error {
-	binding, err := u.state.ConfigureRemoteBinding(input)
-	if err != nil {
-		return err
-	}
-	if err := u.state.Save(); err != nil {
-		return err
-	}
+func (u *ui) selectSyncDialogRemoteBinding(binding appstate.RemoteBinding, input appstate.RemoteBindingInput) {
 	u.selectedVaultRemoteProfileID = binding.RemoteProfileID
 	u.selectedVaultRemoteCredentialEntryID = binding.CredentialEntryID
 	u.selectedVaultRemoteSyncMode = binding.SyncMode
@@ -910,7 +930,6 @@ func (u *ui) persistSyncDialogRemoteBinding(input appstate.RemoteBindingInput) e
 	u.remoteUsername.SetText(input.Username)
 	u.remotePassword.SetText(input.Password)
 	u.noteRecentRemote(input.BaseURL, input.RemotePath)
-	return nil
 }
 
 func (u *ui) saveAsTargetPath() string {
