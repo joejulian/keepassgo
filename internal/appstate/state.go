@@ -12,6 +12,7 @@ import (
 	"git.julianfamily.org/keepassgo/internal/apiaudit"
 	"git.julianfamily.org/keepassgo/internal/apitokens"
 	"git.julianfamily.org/keepassgo/internal/passkey"
+	"git.julianfamily.org/keepassgo/internal/session"
 	"git.julianfamily.org/keepassgo/internal/vault"
 	"git.julianfamily.org/keepassgo/internal/vaultview"
 	"git.julianfamily.org/keepassgo/internal/webdav"
@@ -121,6 +122,11 @@ type SecurityConfigurableSession interface {
 	ConfigureSecurity(vault.SecuritySettings) error
 	ConfigureSecurityAndSave(vault.SecuritySettings) error
 	SecuritySettings() vault.SecuritySettings
+}
+
+type securitySettingsDraftSession interface {
+	SecuritySettingsSnapshot() (vault.SecuritySettings, session.VaultSelection)
+	SaveSecuritySettings(session.VaultSelection, vault.SecuritySettings, bool) (session.SecuritySettingsChange, error)
 }
 
 type PasskeySession interface {
@@ -353,6 +359,35 @@ func (s *State) SecuritySettings() (vault.SecuritySettings, error) {
 		return vault.SecuritySettings{}, fmt.Errorf("session does not expose security settings")
 	}
 	return security.SecuritySettings(), nil
+}
+
+// SecuritySettingsSnapshot reads the settings and selection for a new draft.
+// A session that does not expose security settings returns zero values.
+func (s *State) SecuritySettingsSnapshot() (vault.SecuritySettings, session.VaultSelection) {
+	if security, ok := s.Session.(securitySettingsDraftSession); ok {
+		return security.SecuritySettingsSnapshot()
+	}
+	return vault.SecuritySettings{}, session.VaultSelection{}
+}
+
+// SaveSecuritySettings applies a draft to its original selection and updates
+// Dirty only when the manager reports a change.
+func (s *State) SaveSecuritySettings(selection session.VaultSelection, settings vault.SecuritySettings) error {
+	security, ok := s.Session.(securitySettingsDraftSession)
+	if !ok {
+		return fmt.Errorf("session does not expose security settings")
+	}
+	change, err := security.SaveSecuritySettings(selection, settings, s.AutoSaveRemote)
+	if err != nil {
+		return err
+	}
+	switch change {
+	case session.SecuritySettingsModified:
+		s.Dirty = true
+	case session.SecuritySettingsPersisted:
+		s.Dirty = false
+	}
+	return nil
 }
 
 func (s *State) ConfigureSecurity(settings vault.SecuritySettings) error {

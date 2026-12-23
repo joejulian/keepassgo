@@ -107,6 +107,9 @@ func TestMobileSwitchFromQuickLockKeepsVaultChooserOpen(t *testing.T) {
 	u.mobileSession.token = "outgoing fixture session"
 	u.mobileSession.lastActivity = u.now().Add(-mobileInactivityTimeout)
 	u.mobileSession.biometricPending = true
+	u.quickUnlockSuffix.SetText("gio")
+	outgoingSuffixEditor := u.quickUnlockSuffix
+	u.requestQuickUnlockFocus = true
 	u.securityDialogOpen = true
 	u.settingsCipher.SetText("fixture-staged-cipher")
 	generation := u.vaultSelectionGeneration
@@ -122,11 +125,66 @@ func TestMobileSwitchFromQuickLockKeepsVaultChooserOpen(t *testing.T) {
 	if !bridge.stopped || u.mobileSessionActive() || u.mobileSession.biometricPending {
 		t.Fatal("switching vaults retained the outgoing Android session")
 	}
+	if u.quickUnlockSuffix == outgoingSuffixEditor || u.quickUnlockSuffix.Text() != "" || u.requestQuickUnlockFocus {
+		t.Error("switching vaults retained unsubmitted Quick Unlock input, undo history, or focus")
+	}
 	if !u.shouldShowLifecycleSetup() || u.isVaultLocked() || !u.hasSelectedVaultPath() {
 		t.Fatal("outgoing inactivity timer replaced the new vault's open form")
 	}
 	if u.state.ErrorMessage != "" {
 		t.Fatalf("unexpected chooser error: %s", u.state.ErrorMessage)
+	}
+}
+
+func TestMobileSwitchIgnoresPendingPasswordUnlock(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		password string
+	}{
+		{name: "successful decode", password: "danny-ocean-bellagio"},
+		{name: "failed decode", password: "mirage-rehearsal"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			u, bellagio, bridge := newMobileSessionTestUI(t)
+			u.beginMobileSession()
+			if err := u.quickLockAction(); err != nil {
+				t.Fatal(err)
+			}
+			u.masterPassword.SetText(tc.password)
+			u.startUnlockAction()
+			miragePath := filepath.Join(t.TempDir(), "mirage.kdbx")
+			u.clearVaultSelection.Click()
+			u.handleClearSelectionClicks(layout.Context{})
+			u.setSelectedVaultPath(miragePath)
+			u.masterPassword.SetText("linus-mirage-rehearsal")
+			u.loadSettingsDraft()
+			u.securityDialogOpen = true
+			u.settingsCipher.SetText(vault.CipherAES256)
+			u.settingsAutoSaveRemote.Value = true
+			current, generation := u.state.Session, u.vaultSelectionGeneration
+			now := u.now()
+
+			result := waitForBackgroundResult(t, u)
+			if wantErr := tc.name == "failed decode"; (result.err != nil) != wantErr {
+				t.Fatalf("Bellagio unlock preparation error = %v, want error=%t", result.err, wantErr)
+			}
+			u.applyBackgroundResult(result)
+			u.now = func() time.Time { return now.Add(mobileInactivityTimeout) }
+			u.processMobileSession(layout.Context{Ops: new(op.Ops)})
+
+			if !bellagio.IsLocked() || u.state.Session != current || !u.shouldShowLifecycleSetup() || u.isVaultLocked() || !u.hasSelectedVaultPath() || u.vaultPath.Text() != miragePath {
+				t.Error("late Bellagio unlock changed the outgoing vault or replaced the Mirage open form")
+			}
+			if !bridge.stopped || len(bridge.startedTokens) != 1 || u.mobileSessionActive() || !u.mobileSession.lastActivity.IsZero() || bridge.autofillUnlockCompletions != 0 {
+				t.Error("late Bellagio unlock rearmed the Android session, timer or Autofill")
+			}
+			if u.vaultSelectionGeneration != generation || !u.securityDialogOpen || u.settingsCipher.Text() != vault.CipherAES256 || !u.settingsAutoSaveRemote.Value || u.masterPassword.Text() != "linus-mirage-rehearsal" {
+				t.Error("late Bellagio unlock discarded Mirage input or invalidated its Settings draft")
+			}
+			if u.state.ErrorMessage != "" || u.state.StatusMessage != "" {
+				t.Errorf("late Bellagio unlock changed Mirage banners: error=%q status=%q", u.state.ErrorMessage, u.state.StatusMessage)
+			}
+		})
 	}
 }
 

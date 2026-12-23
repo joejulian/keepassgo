@@ -10,10 +10,12 @@ import (
 	"time"
 
 	"gioui.org/io/event"
+	"gioui.org/io/key"
 	"gioui.org/io/pointer"
 	"gioui.org/layout"
 	"gioui.org/op"
 	"gioui.org/op/clip"
+	"gioui.org/widget"
 	"git.julianfamily.org/keepassgo/internal/appstate"
 	"git.julianfamily.org/keepassgo/internal/session"
 )
@@ -91,6 +93,7 @@ func newMobileSessionToken() (string, error) {
 }
 
 func (u *ui) stopMobileSession() {
+	u.resetQuickUnlockInput()
 	if u.mobileSession.bridge != nil {
 		_ = u.mobileSession.bridge.Stop()
 	}
@@ -98,6 +101,16 @@ func (u *ui) stopMobileSession() {
 	u.mobileSession.lastActivity = time.Time{}
 	u.mobileSession.biometricAvailable = false
 	u.mobileSession.biometricPending = false
+}
+
+func newQuickUnlockSuffixEditor() *widget.Editor {
+	return &widget.Editor{SingleLine: true, Mask: '•', InputHint: key.HintPassword, MaxLen: 3}
+}
+
+func (u *ui) resetQuickUnlockInput() {
+	// Retire the editor itself so Undo and queued input cannot restore the suffix.
+	u.quickUnlockSuffix = newQuickUnlockSuffixEditor()
+	u.requestQuickUnlockFocus = false
 }
 
 func (u *ui) noteMobileActivity() {
@@ -261,12 +274,11 @@ func (u *ui) quickUnlockWithSuffixAction() error {
 		return session.ErrQuickUnlockUnavailable
 	}
 	suffix := u.quickUnlockSuffix.Text()
-	u.quickUnlockSuffix.SetText("")
+	u.resetQuickUnlockInput()
 	if err := quickSession.QuickUnlockWithSuffix(suffix); err != nil {
 		if errors.Is(err, session.ErrQuickUnlockFailed) {
 			u.stopMobileSession()
 			u.requestMasterPassFocus = true
-			u.requestQuickUnlockFocus = false
 		}
 		return err
 	}
@@ -346,7 +358,6 @@ func (u *ui) invalidateQuickUnlock(message string) {
 func (u *ui) finishQuickUnlock() error {
 	u.settingsVaultSelectionChanged()
 	u.mobileSession.biometricPending = false
-	u.quickUnlockSuffix.SetText("")
 	if err := u.finishOpeningVault(); err != nil {
 		return err
 	}

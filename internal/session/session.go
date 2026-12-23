@@ -13,6 +13,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 
 	"git.julianfamily.org/keepassgo/internal/passkey"
 	"git.julianfamily.org/keepassgo/internal/vault"
@@ -25,9 +26,21 @@ var (
 	ErrNoPath                 = errors.New("no vault path configured")
 	ErrQuickUnlockUnavailable = errors.New("quick unlock is unavailable")
 	ErrQuickUnlockFailed      = errors.New("quick unlock failed; full master key required")
+	// ErrVaultSelectionChanged means a Settings draft no longer targets the active vault.
+	ErrVaultSelectionChanged = errors.New("vault selection changed")
 )
 
+// Manager owns the active vault shared by UI and hosted lifecycle calls.
+// Its zero value is ready to use. A Manager must not be copied after first use.
 type Manager struct {
+	mu              sync.Mutex
+	vaultGeneration uint64
+	managerState
+}
+
+// Keep the mutex and selection generation on the live manager when installing
+// a staged state or cloning a snapshot for background work.
+type managerState struct {
 	model          vault.Model
 	config         *vault.KDBXConfig
 	path           string
@@ -93,17 +106,90 @@ type PreparedUnlock struct {
 // PreparedSynchronization holds a completed session snapshot that can be
 // transferred back to the UI thread after background synchronization.
 type PreparedSynchronization struct {
-	manager Manager
+	state managerState
 }
 
+// VaultSelection identifies the active vault at the time an operation started.
+type VaultSelection struct {
+	manager    *Manager
+	generation uint64
+}
+
+// SecuritySettingsChange describes what a successful Settings save changed.
+type SecuritySettingsChange uint8
+
+const (
+	// SecuritySettingsUnchanged means no vault change was needed.
+	SecuritySettingsUnchanged SecuritySettingsChange = iota
+	// SecuritySettingsModified means the session changed without writing its vault.
+	SecuritySettingsModified
+	// SecuritySettingsPersisted means the changed vault was saved.
+	SecuritySettingsPersisted
+)
+
 func (m *Manager) SecuritySettings() vault.SecuritySettings {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.securitySettings()
+}
+
+func (m *managerState) securitySettings() vault.SecuritySettings {
 	if m.locked {
 		return m.lockedSettings
 	}
 	return vault.DetectSecuritySettings(m.config)
 }
 
+// SecuritySettingsSnapshot captures the displayed settings and their selection together.
+func (m *Manager) SecuritySettingsSnapshot() (vault.SecuritySettings, VaultSelection) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.securitySettings(), m.vaultSelection()
+}
+
+func (m *Manager) vaultSelection() VaultSelection {
+	return VaultSelection{manager: m, generation: m.vaultGeneration}
+}
+
+// SaveSecuritySettings only applies a draft to the selection it was read from.
+// The comparison, save-policy decision, mutation and persistence are serialized
+// with attachment changes. Blank fields leave their current values unchanged.
+// If the selection is stale, it returns ErrVaultSelectionChanged without writing.
+func (m *Manager) SaveSecuritySettings(selection VaultSelection, settings vault.SecuritySettings, autoSaveRemote bool) (SecuritySettingsChange, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if selection != m.vaultSelection() {
+		return SecuritySettingsUnchanged, ErrVaultSelectionChanged
+	}
+	current := m.securitySettings()
+	if settings.Cipher == "" {
+		settings.Cipher = current.Cipher
+	}
+	if settings.KDF == "" {
+		settings.KDF = current.KDF
+	}
+	if settings == current {
+		return SecuritySettingsUnchanged, nil
+	}
+	if m.hasSaveTarget() && (!m.isRemote() || autoSaveRemote) {
+		if err := m.configureSecurityAndSave(settings); err != nil {
+			return SecuritySettingsUnchanged, err
+		}
+		return SecuritySettingsPersisted, nil
+	}
+	if err := m.configureSecurity(settings); err != nil {
+		return SecuritySettingsUnchanged, err
+	}
+	return SecuritySettingsModified, nil
+}
+
 func (m *Manager) ConfigureSecurity(settings vault.SecuritySettings) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.configureSecurity(settings)
+}
+
+func (m *managerState) configureSecurity(settings vault.SecuritySettings) error {
 	if m.locked {
 		return ErrLocked
 	}
@@ -118,18 +204,24 @@ func (m *Manager) ConfigureSecurity(settings vault.SecuritySettings) error {
 // ConfigureSecurityAndSave installs the changed settings only after their
 // vault image is saved. On failure the caller can retry the same selection.
 func (m *Manager) ConfigureSecurityAndSave(settings vault.SecuritySettings) error {
-	next := *m
-	if err := next.ConfigureSecurity(settings); err != nil {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.configureSecurityAndSave(settings)
+}
+
+func (m *Manager) configureSecurityAndSave(settings vault.SecuritySettings) error {
+	next := Manager{managerState: m.managerState}
+	if err := next.configureSecurity(settings); err != nil {
 		return err
 	}
-	if next.IsRemote() && next.remotePath != "" {
-		if err := next.SaveRemote(); err != nil {
+	if next.isRemote() {
+		if err := next.saveRemote(); err != nil {
 			return err
 		}
 	} else if err := next.saveLocalSecuritySettings(); err != nil {
 		return err
 	}
-	*m = next
+	m.managerState = next.managerState
 	return nil
 }
 
@@ -172,10 +264,12 @@ func (m *Manager) saveLocalSecuritySettings() error {
 // EnrollPasskey adds an OS-managed passkey or FIDO2 security key to the
 // current vault configuration. The normal save or lock path persists it.
 func (m *Manager) EnrollPasskey(enrollment passkey.Enrollment, prfOutput []byte) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	if m.locked {
 		return ErrLocked
 	}
-	if !m.HasVault() {
+	if !m.hasVault() {
 		return fmt.Errorf("no vault is open")
 	}
 
@@ -198,11 +292,15 @@ func (m *Manager) EnrollPasskey(enrollment passkey.Enrollment, prfOutput []byte)
 // PasskeyAuthenticators returns the authenticators enrolled for the current
 // vault while it is unlocked.
 func (m *Manager) PasskeyAuthenticators() []passkey.Enrollment {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	return vault.PasskeyUnlockAuthenticators(m.config)
 }
 
 // RemovePasskey revokes an authenticator from the current vault.
 func (m *Manager) RemovePasskey(credentialID []byte) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	if m.locked {
 		return ErrLocked
 	}
@@ -217,12 +315,16 @@ func (m *Manager) RemovePasskey(credentialID []byte) error {
 // PasskeyUnlockOptions reads the options that can unlock the current KDBX
 // image without exposing encrypted vault contents.
 func (m *Manager) PasskeyUnlockOptions() ([]passkey.Enrollment, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	return vault.PasskeyUnlockOptions(bytes.NewReader(m.encoded))
 }
 
 // UnlockWithPasskey performs a full unlock without retaining a process-local
 // master key from an earlier session.
 func (m *Manager) UnlockWithPasskey(credentialID, prfOutput []byte) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	if !m.locked {
 		return nil
 	}
@@ -230,11 +332,13 @@ func (m *Manager) UnlockWithPasskey(credentialID, prfOutput []byte) error {
 	if err != nil {
 		return err
 	}
-	m.ApplyPreparedUnlock(prepared)
+	m.applyPreparedUnlock(prepared)
 	return nil
 }
 
 func (m *Manager) Create(model vault.Model, key vault.MasterKey) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	storageRoot := vaultRootForModel(model)
 	if !model.HasGroupRoot() {
 		model.RootGroupName = storageRoot
@@ -254,59 +358,100 @@ func (m *Manager) Create(model vault.Model, key vault.MasterKey) error {
 	m.lastRemotePush = nil
 	m.locked = false
 	m.warning = ""
+	m.vaultGeneration++
 	return nil
 }
 
 func (m *Manager) HasVault() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.hasVault()
+}
+
+func (m *managerState) hasVault() bool {
 	return len(m.encoded) > 0 || m.path != "" || m.remotePath != ""
 }
 
 func (m *Manager) HasSaveTarget() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.hasSaveTarget()
+}
+
+func (m *managerState) hasSaveTarget() bool {
 	return m.path != "" || (m.remoteClient != nil && m.remotePath != "")
 }
 
 func (m *Manager) EncodedBytes() []byte {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	return append([]byte(nil), m.encoded...)
 }
 
 func (m *Manager) IsLocked() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	return m.locked
 }
 
 // QuickUnlockAvailable reports whether the vault was locked automatically and
 // can still be unlocked with process-local key material.
 func (m *Manager) QuickUnlockAvailable() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.quickUnlockAvailable()
+}
+
+func (m *managerState) quickUnlockAvailable() bool {
 	return m.locked && m.quickLocked
 }
 
 // QuickUnlockSuffixAvailable reports whether the current quick-lock session
 // has a password with at least three characters.
 func (m *Manager) QuickUnlockSuffixAvailable() bool {
-	return m.QuickUnlockAvailable() && len([]rune(m.key.Password)) >= 3
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.quickUnlockSuffixAvailable()
+}
+
+func (m *managerState) quickUnlockSuffixAvailable() bool {
+	return m.quickUnlockAvailable() && len([]rune(m.key.Password)) >= 3
 }
 
 func (m *Manager) IsRemote() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.isRemote()
+}
+
+func (m *managerState) isRemote() bool {
 	return m.remoteClient != nil && m.remotePath != ""
 }
 
 func (m *Manager) Open(path string, key vault.MasterKey) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	prepared, err := PrepareLocalOpen(path, key)
 	if err != nil {
 		return err
 	}
-	m.ApplyPreparedLocalOpen(prepared)
+	m.applyPreparedLocalOpen(prepared)
 	return nil
 }
 
 func (m *Manager) ConsumeWarning() string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	warning := strings.TrimSpace(m.warning)
 	m.warning = ""
 	return warning
 }
 
 func (m *Manager) Save() error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	if m.remoteClient != nil && m.remotePath != "" {
-		return m.SaveRemote()
+		return m.saveRemote()
 	}
 
 	if m.path == "" {
@@ -317,15 +462,23 @@ func (m *Manager) Save() error {
 }
 
 func (m *Manager) OpenRemote(client webdav.Client, path string, key vault.MasterKey) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	prepared, err := PrepareRemoteOpen(client, path, key)
 	if err != nil {
 		return err
 	}
-	m.ApplyPreparedRemoteOpen(prepared)
+	m.applyPreparedRemoteOpen(prepared)
 	return nil
 }
 
 func (m *Manager) SaveRemote() error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.saveRemote()
+}
+
+func (m *Manager) saveRemote() error {
 	if m.remoteClient == nil || m.remotePath == "" {
 		return ErrNoPath
 	}
@@ -366,6 +519,8 @@ func (m *Manager) expectedRemoteWriteVersion() (webdav.Version, error) {
 }
 
 func (m *Manager) Synchronize() error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	switch {
 	case m.remoteClient != nil && m.remotePath != "":
 		return m.synchronizeRemote()
@@ -387,7 +542,7 @@ func PrepareSynchronization(current *Manager) (PreparedSynchronization, error) {
 	if err := prepared.Synchronize(); err != nil {
 		return PreparedSynchronization{}, err
 	}
-	return PreparedSynchronization{manager: prepared}, nil
+	return PreparedSynchronization{state: prepared.managerState}, nil
 }
 
 // PrepareRemoteBindingSynchronization merges a single WebDAV revision and
@@ -404,7 +559,7 @@ func PrepareRemoteBindingSynchronization(
 	if err := prepared.synchronizeRemoteBinding(client, path); err != nil {
 		return PreparedSynchronization{}, err
 	}
-	return PreparedSynchronization{manager: prepared}, nil
+	return PreparedSynchronization{state: prepared.managerState}, nil
 }
 
 func (m *Manager) synchronizeRemoteBinding(client webdav.Client, path string) error {
@@ -465,14 +620,16 @@ func isStrongWebDAVETag(tag string) bool {
 // ApplyPreparedSynchronization transfers a completed synchronization result
 // to the live session. Callers must invoke it on the UI thread.
 func (m *Manager) ApplyPreparedSynchronization(prepared PreparedSynchronization) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	if m.locked {
-		m.encoded = prepared.manager.encoded
-		m.baseline = prepared.manager.baseline
-		m.remoteVersion = prepared.manager.remoteVersion
-		m.lockedSettings = prepared.manager.SecuritySettings()
+		m.encoded = prepared.state.encoded
+		m.baseline = prepared.state.baseline
+		m.remoteVersion = prepared.state.remoteVersion
+		m.lockedSettings = prepared.state.securitySettings()
 		return
 	}
-	*m = prepared.manager
+	m.managerState = prepared.state
 	m.syncDraftID = ""
 	m.syncTemplate = false
 }
@@ -480,13 +637,14 @@ func (m *Manager) ApplyPreparedSynchronization(prepared PreparedSynchronization)
 // SnapshotForSynchronization creates an isolated session on which callers
 // can stage edits without changing the live model or its merge baseline.
 func (m *Manager) SnapshotForSynchronization() *Manager {
-	snapshot := m.cloneForBackground()
-	return &snapshot
+	return m.cloneForBackground()
 }
 
 // ProtectSynchronizationDraft requires the edited item to survive the merge.
 // Use it on a snapshot created for a single synchronization.
 func (m *Manager) ProtectSynchronizationDraft(id string, template bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	m.syncDraftID = id
 	m.syncTemplate = template
 }
@@ -520,8 +678,10 @@ func (m *Manager) checkSynchronizationDraft(merged vault.Model) error {
 	return errors.New("another client removed the entry; the draft is still open")
 }
 
-func (m *Manager) cloneForBackground() Manager {
-	clone := *m
+func (m *Manager) cloneForBackground() *Manager {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	clone := &Manager{managerState: m.managerState}
 	clone.model = cloneModel(m.model)
 	clone.encoded = slices.Clone(m.encoded)
 	clone.key.KeyFileData = slices.Clone(m.key.KeyFileData)
@@ -540,6 +700,8 @@ func (m *Manager) cloneForBackground() Manager {
 }
 
 func (m *Manager) SynchronizeFromLocal(path string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	other, _, err := loadLocalSource(path, m.key)
 	if err != nil {
 		return err
@@ -552,6 +714,8 @@ func (m *Manager) SynchronizeFromLocal(path string) error {
 }
 
 func (m *Manager) SynchronizeFromLocalBytes(name string, content []byte) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	other, _, err := loadLocalSourceBytes(name, content, m.key)
 	if err != nil {
 		return err
@@ -564,6 +728,8 @@ func (m *Manager) SynchronizeFromLocalBytes(name string, content []byte) error {
 }
 
 func (m *Manager) SynchronizeToLocal(path string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	other, config, err := loadLocalSourceOrEmpty(path, m.key)
 	if err != nil {
 		return err
@@ -587,6 +753,8 @@ func (m *Manager) SynchronizeToLocal(path string) error {
 }
 
 func (m *Manager) SynchronizeFromRemote(client webdav.Client, path string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	slog.Info("vault synchronization started", "operation", "pull", "source", "webdav")
 	other, config, version, err := loadRemoteSource(client, path, m.key)
 	if err != nil {
@@ -615,6 +783,8 @@ func (m *Manager) SynchronizeFromRemote(client webdav.Client, path string) error
 }
 
 func (m *Manager) SynchronizeToRemote(client webdav.Client, path string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	slog.Info("vault synchronization started", "operation", "push", "source", "webdav")
 	other, config, version, err := loadRemoteSourceOrEmpty(client, path, m.key)
 	if err != nil {
@@ -653,6 +823,8 @@ func (m *Manager) SynchronizeToRemote(client webdav.Client, path string) error {
 // AdoptRemoteTarget binds to the revision actually written by the preceding
 // push. A newer peer revision must be merged, never adopted as the baseline.
 func (m *Manager) AdoptRemoteTarget(client webdav.Client, path string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	if m.locked {
 		return ErrLocked
 	}
@@ -667,19 +839,27 @@ func (m *Manager) AdoptRemoteTarget(client webdav.Client, path string) error {
 	m.path = ""
 	m.baseline = pushed.image
 	m.lastRemotePush = nil
+	m.vaultGeneration++
 	return nil
 }
 
 func (m *Manager) SaveAs(path string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	if err := m.saveToPath(path); err != nil {
 		return err
 	}
 
-	m.path = path
+	if m.path != path {
+		m.path = path
+		m.vaultGeneration++
+	}
 	return nil
 }
 
 func (m *Manager) Replace(model vault.Model) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	root := m.vaultRoot
 	if root == "" {
 		root = vaultview.KeepassRoot
@@ -699,6 +879,8 @@ func (m *Manager) Replace(model vault.Model) {
 }
 
 func (m *Manager) Current() (vault.Model, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	if m.locked {
 		return vault.Model{}, ErrLocked
 	}
@@ -707,6 +889,8 @@ func (m *Manager) Current() (vault.Model, error) {
 }
 
 func (m *Manager) Lock() error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	if m.locked {
 		if m.quickLocked {
 			m.clearQuickUnlockKey()
@@ -723,6 +907,8 @@ func (m *Manager) Lock() error {
 // QuickLock encrypts and removes the live vault model while retaining its
 // master key only in this process for an explicitly requested quick unlock.
 func (m *Manager) QuickLock() error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	if m.locked {
 		return nil
 	}
@@ -744,6 +930,7 @@ func (m *Manager) encodeForLock() error {
 	m.model = vault.Model{}
 	m.dropDecodedConfig()
 	m.locked = true
+	m.vaultGeneration++
 	return nil
 }
 
@@ -763,18 +950,26 @@ func (m *Manager) dropDecodedConfig() {
 }
 
 func (m *Manager) Unlock(key vault.MasterKey) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	prepared, err := PrepareUnlock(m.encoded, key)
 	if err != nil {
 		return err
 	}
-	m.ApplyPreparedUnlock(prepared)
+	m.applyPreparedUnlock(prepared)
 	return nil
 }
 
 // QuickUnlock unlocks a quick-locked vault with the master key retained only
 // by the current process.
 func (m *Manager) QuickUnlock() error {
-	if !m.QuickUnlockAvailable() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.quickUnlock()
+}
+
+func (m *Manager) quickUnlock() error {
+	if !m.quickUnlockAvailable() {
 		return ErrQuickUnlockUnavailable
 	}
 	prepared, err := PrepareUnlock(m.encoded, m.key)
@@ -782,7 +977,7 @@ func (m *Manager) QuickUnlock() error {
 		m.clearQuickUnlockKey()
 		return fmt.Errorf("quick unlock vault: %w", err)
 	}
-	m.ApplyPreparedUnlock(prepared)
+	m.applyPreparedUnlock(prepared)
 	return nil
 }
 
@@ -790,7 +985,9 @@ func (m *Manager) QuickUnlock() error {
 // characters. A mismatch destroys the retained key so another quick-unlock
 // attempt cannot be made.
 func (m *Manager) QuickUnlockWithSuffix(suffix string) error {
-	if !m.QuickUnlockSuffixAvailable() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if !m.quickUnlockSuffixAvailable() {
 		return ErrQuickUnlockUnavailable
 	}
 	passwordRunes := []rune(m.key.Password)
@@ -799,7 +996,7 @@ func (m *Manager) QuickUnlockWithSuffix(suffix string) error {
 		m.clearQuickUnlockKey()
 		return ErrQuickUnlockFailed
 	}
-	return m.QuickUnlock()
+	return m.quickUnlock()
 }
 
 func PrepareLocalOpen(path string, key vault.MasterKey) (PreparedLocalOpen, error) {
@@ -958,6 +1155,12 @@ func PreparePasskeyUnlock(encoded, credentialID, prfOutput []byte) (PreparedUnlo
 }
 
 func (m *Manager) ApplyPreparedLocalOpen(prepared PreparedLocalOpen) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.applyPreparedLocalOpen(prepared)
+}
+
+func (m *Manager) applyPreparedLocalOpen(prepared PreparedLocalOpen) {
 	m.model = prepared.Model
 	m.config = prepared.Config
 	m.path = prepared.Path
@@ -972,9 +1175,16 @@ func (m *Manager) ApplyPreparedLocalOpen(prepared PreparedLocalOpen) {
 	m.requireRemoteETag = false
 	m.lastRemotePush = nil
 	m.warning = prepared.Warning
+	m.vaultGeneration++
 }
 
 func (m *Manager) ApplyPreparedRemoteOpen(prepared PreparedRemoteOpen) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.applyPreparedRemoteOpen(prepared)
+}
+
+func (m *Manager) applyPreparedRemoteOpen(prepared PreparedRemoteOpen) {
 	m.model = prepared.Model
 	m.config = prepared.Config
 	m.key = cloneMasterKey(prepared.Key)
@@ -989,9 +1199,36 @@ func (m *Manager) ApplyPreparedRemoteOpen(prepared PreparedRemoteOpen) {
 	m.lastRemotePush = nil
 	m.path = ""
 	m.warning = prepared.Warning
+	m.vaultGeneration++
+}
+
+// PasswordUnlockSnapshot returns an isolated encrypted image along with the
+// selection against which its background decode may be installed.
+func (m *Manager) PasswordUnlockSnapshot() ([]byte, VaultSelection) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return slices.Clone(m.encoded), m.vaultSelection()
+}
+
+// ApplyPreparedPasswordUnlock installs the result only if the same locked
+// vault still holds the image used for the decode.
+func (m *Manager) ApplyPreparedPasswordUnlock(selection VaultSelection, encoded []byte, prepared PreparedUnlock) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if !m.locked || selection != m.vaultSelection() || !bytes.Equal(encoded, m.encoded) {
+		return false
+	}
+	m.applyPreparedUnlock(prepared)
+	return true
 }
 
 func (m *Manager) ApplyPreparedUnlock(prepared PreparedUnlock) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.applyPreparedUnlock(prepared)
+}
+
+func (m *Manager) applyPreparedUnlock(prepared PreparedUnlock) {
 	m.model = prepared.Model
 	m.config = prepared.Config
 	m.key = cloneMasterKey(prepared.Key)
@@ -999,9 +1236,12 @@ func (m *Manager) ApplyPreparedUnlock(prepared PreparedUnlock) {
 	m.locked = false
 	m.quickLocked = false
 	m.warning = prepared.Warning
+	m.vaultGeneration++
 }
 
 func (m *Manager) ChangeMasterKey(key vault.MasterKey) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	var (
 		model  vault.Model
 		config *vault.KDBXConfig
@@ -1054,7 +1294,7 @@ func (m *Manager) saveToPath(path string) error {
 		return fmt.Errorf("write %s: %w", path, err)
 	}
 
-	if m.IsRemote() {
+	if m.isRemote() {
 		// SaveAs may write a local copy without changing the configured
 		// WebDAV source. The copy is not a revision of that source.
 		m.encoded = encoded

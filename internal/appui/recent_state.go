@@ -495,6 +495,8 @@ func (u *ui) switchToLifecycleSelection(mode string) {
 	u.state.Dirty = false
 	u.state.ErrorMessage = ""
 	u.state.StatusMessage = ""
+	// Ignore both success and failure callbacks from the outgoing session.
+	u.activeBackgroundAction = 0
 	u.loadingMessage = ""
 	u.loadingActionLabel = ""
 	u.lastLifecycleAction = ""

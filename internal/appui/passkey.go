@@ -319,7 +319,6 @@ func (u *ui) unlockCurrentVaultWithPasskey(manager *session.Manager, credentialI
 			u.consumeSessionWarning()
 			u.resetPasswordPeek()
 			u.adoptStateCurrentPath()
-			u.loadSecuritySettingsFromSession()
 			return u.finishOpeningVault()
 		}, nil
 	})
@@ -348,7 +347,6 @@ func (u *ui) openLocalVaultWithPasskey(manager *session.Manager, path string, cr
 			if err := u.synchronizeSelectedRemoteBindingOnOpen(); err != nil {
 				u.showStatusMessage("Remote sync on open failed: " + err.Error())
 			}
-			u.loadSecuritySettingsFromSession()
 			if err := u.finishOpeningVault(); err != nil {
 				return err
 			}

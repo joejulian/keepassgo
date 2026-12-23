@@ -1796,10 +1796,19 @@ func TestUILifecycleActionsCreateSaveOpenLockAndUnlockLocalVault(t *testing.T) {
 func TestUICreateVaultUsesSelectedSecuritySettings(t *testing.T) {
 	t.Parallel()
 
-	u := newUIWithSession("desktop", &session.Manager{})
-	u.securityCipher.SetText(vault.CipherAES256)
-	u.securityKDF.SetText(vault.KDFAES)
-	u.masterPassword.SetText("correct horse battery staple")
+	u := newUIWithState("desktop", &session.Manager{}, defaultStatePaths(t.TempDir()))
+	gtx := layout.Context{Ops: new(op.Ops)}
+	u.openSecuritySettings.Click()
+	u.handleHeaderAndDialogClicks(gtx)
+	u.settingsCipher.SetText(vault.CipherAES256)
+	u.settingsKDF.SetText(vault.KDFAES)
+	u.saveSecuritySettings.Click()
+	u.handleHeaderAndDialogClicks(gtx)
+	if u.securityDialogOpen || u.state.ErrorMessage != "" {
+		t.Fatalf("Save Settings before Create Vault: open=%t, error=%q; want closed without error", u.securityDialogOpen, u.state.ErrorMessage)
+	}
+	key := vault.MasterKey{Password: "Bellagio night shift"}
+	u.masterPassword.SetText(key.Password)
 
 	if err := u.createVaultAction(); err != nil {
 		t.Fatalf("createVaultAction() error = %v", err)
@@ -1812,7 +1821,7 @@ func TestUICreateVaultUsesSelectedSecuritySettings(t *testing.T) {
 	}
 
 	var reopened session.Manager
-	if err := reopened.Open(path, vault.MasterKey{Password: "correct horse battery staple"}); err != nil {
+	if err := reopened.Open(path, key); err != nil {
 		t.Fatalf("Open() error = %v", err)
 	}
 	got := reopened.SecuritySettings()

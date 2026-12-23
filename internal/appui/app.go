@@ -38,6 +38,7 @@ import (
 	keepassassets "git.julianfamily.org/keepassgo/internal/assets"
 	"git.julianfamily.org/keepassgo/internal/clipboard"
 	"git.julianfamily.org/keepassgo/internal/passwords"
+	"git.julianfamily.org/keepassgo/internal/session"
 	"git.julianfamily.org/keepassgo/internal/vault"
 	"golang.org/x/exp/shiny/materialdesign/icons"
 )
@@ -230,7 +231,7 @@ type ui struct {
 	remoteUsername     widget.Editor
 	remotePassword     widget.Editor
 	masterPassword     widget.Editor
-	quickUnlockSuffix  widget.Editor
+	quickUnlockSuffix  *widget.Editor
 	passkeyLabel       widget.Editor
 	keyFilePath        widget.Editor
 	apiTokenName       widget.Editor
@@ -239,8 +240,6 @@ type ui struct {
 	apiPolicyOperation widget.Editor
 	apiPolicyPath      widget.Editor
 	apiPolicyEntryID   widget.Editor
-	securityCipher     widget.Editor
-	securityKDF        widget.Editor
 	settingsCipher     *widget.Editor
 	settingsKDF        *widget.Editor
 	*entryEditors
@@ -476,6 +475,7 @@ type ui struct {
 	securityDialogOpen                   bool
 	vaultSelectionGeneration             uint64
 	settingsDraftGeneration              uint64
+	settingsDraftSelection               session.VaultSelection
 	settingsSaveError                    string
 	legacySyncDefaults                   legacySyncPreferences
 	remotePrefsDialogOpen                bool
@@ -618,7 +618,7 @@ func newUIWithState(mode string, sess appstate.CurrentSession, paths statePaths)
 		syncRemoteUsername:       widget.Editor{SingleLine: true, Submit: false},
 		syncRemotePassword:       widget.Editor{SingleLine: true, Submit: false, Mask: '•', InputHint: key.HintPassword},
 		masterPassword:           widget.Editor{SingleLine: true, Submit: false, InputHint: key.HintPassword},
-		quickUnlockSuffix:        widget.Editor{SingleLine: true, Submit: false, Mask: '•', InputHint: key.HintPassword, MaxLen: 3},
+		quickUnlockSuffix:        newQuickUnlockSuffixEditor(),
 		passkeyLabel:             widget.Editor{SingleLine: true, Submit: false},
 		keyFilePath:              widget.Editor{SingleLine: true, Submit: false},
 		apiTokenName:             widget.Editor{SingleLine: true, Submit: false},
@@ -627,8 +627,6 @@ func newUIWithState(mode string, sess appstate.CurrentSession, paths statePaths)
 		apiPolicyOperation:       widget.Editor{SingleLine: true, Submit: false},
 		apiPolicyPath:            widget.Editor{SingleLine: true, Submit: false},
 		apiPolicyEntryID:         widget.Editor{SingleLine: true, Submit: false},
-		securityCipher:           widget.Editor{SingleLine: true, Submit: false},
-		securityKDF:              widget.Editor{SingleLine: true, Submit: false},
 		entryEditors:             newEntryEditors(),
 		nativeEntrySelection:     runtime.GOOS == "android",
 		groupName:                widget.Editor{SingleLine: true, Submit: false},
@@ -735,8 +733,6 @@ func newUIWithState(mode string, sess appstate.CurrentSession, paths statePaths)
 	u.settingsIcon, _ = widget.NewIcon(icons.ActionSettings)
 	u.menuIcon, _ = widget.NewIcon(icons.NavigationMenu)
 	u.passwordProfile.SetText("strong")
-	u.securityCipher.SetText(vault.CipherChaCha20)
-	u.securityKDF.SetText(vault.KDFArgon2)
 	u.keyboardFocus = focusSearch
 	u.setCustomFieldRows(nil)
 	u.updateEntrySelectionOptions()

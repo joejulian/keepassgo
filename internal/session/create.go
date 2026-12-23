@@ -35,6 +35,8 @@ func (m *Manager) createLocal(
 	useAvailableName bool,
 	publish func(staged, destination string) error,
 ) (string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	if path == "" {
 		return "", ErrNoPath
 	}
@@ -52,7 +54,8 @@ func (m *Manager) createLocal(
 	}
 	next.path = path
 	next.setPersistedBytes(next.encoded)
-	*m = next
+	m.managerState = next.managerState
+	m.vaultGeneration++
 	return path, nil
 }
 

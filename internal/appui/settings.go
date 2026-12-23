@@ -21,6 +21,7 @@ import (
 	headerlayout "git.julianfamily.org/keepassgo/internal/appui/header/layout"
 	"git.julianfamily.org/keepassgo/internal/appui/platform"
 	settingsmodel "git.julianfamily.org/keepassgo/internal/appui/settings"
+	"git.julianfamily.org/keepassgo/internal/session"
 	"git.julianfamily.org/keepassgo/internal/vault"
 )
 
@@ -74,6 +75,8 @@ type focusAppearance struct {
 	OutlineWidth int
 	MinHeight    int
 }
+
+const settingsVaultChangedMessage = "vault selection changed; reopen Settings to start a new draft"
 
 func defaultAccessibilityPreferences() accessibilityPreferences {
 	return settingsmodel.DefaultAccessibilityPreferences()
@@ -200,7 +203,8 @@ func (u *ui) resetSettingsSecurityEditors(settings vault.SecuritySettings) {
 func (u *ui) loadSettingsDraft() {
 	u.settingsDraftGeneration = u.vaultSelectionGeneration
 	u.clearSettingsSaveError()
-	settings, _ := u.state.SecuritySettings() // Empty fields if the session does not expose settings.
+	settings, selection := u.state.SecuritySettingsSnapshot()
+	u.settingsDraftSelection = selection
 	u.resetSettingsSecurityEditors(settings)
 	u.resetSettingsCheckboxes()
 }
@@ -212,21 +216,21 @@ func (u *ui) resetSettingsCheckboxes() {
 	u.settingsMobileSuffixQuickUnlock.Value = u.mobileSuffixQuickUnlock
 }
 
-var errSettingsVaultChanged = errors.New("vault selection changed; reopen Settings to start a new draft")
-
 // Call at selection/attachment time, before downstream work that can fail.
 func (u *ui) settingsVaultSelectionChanged() {
 	u.vaultSelectionGeneration++
+	u.settingsDraftSelection = session.VaultSelection{}
 	if u.securityDialogOpen {
 		u.resetSettingsSecurityEditors(vault.SecuritySettings{})
 		u.resetSettingsCheckboxes()
 		u.clearSettingsSaveError()
-		u.settingsSaveError = errSettingsVaultChanged.Error()
+		u.settingsSaveError = settingsVaultChangedMessage
 	}
 }
 
 func (u *ui) dismissSettingsDraft() {
 	u.securityDialogOpen = false
+	u.settingsDraftSelection = session.VaultSelection{}
 	u.clearSettingsSaveError()
 	u.resetSettingsSecurityEditors(vault.SecuritySettings{})
 	u.resetSettingsCheckboxes()
@@ -241,12 +245,18 @@ func (u *ui) clearSettingsSaveError() {
 
 func (u *ui) saveSecuritySettingsAction() error {
 	if u.settingsDraftGeneration != u.vaultSelectionGeneration {
-		return errSettingsVaultChanged
+		return errors.New(settingsVaultChangedMessage)
 	}
-	if err := u.applyVaultSecuritySettings(); err != nil {
+	settingsDraft := vault.SecuritySettings{
+		Cipher: strings.TrimSpace(u.settingsCipher.Text()),
+		KDF:    strings.TrimSpace(u.settingsKDF.Text()),
+	}
+	if err := u.state.SaveSecuritySettings(u.settingsDraftSelection, settingsDraft); err != nil {
+		if errors.Is(err, session.ErrVaultSelectionChanged) {
+			return errors.New(settingsVaultChangedMessage)
+		}
 		return err
 	}
-	u.loadSecuritySettingsFromSession()
 
 	// Commit each independent store in order. Do not apply its draft to
 	// runtime state before the write succeeds, or a later live save could
@@ -281,27 +291,6 @@ func (u *ui) saveSecuritySettingsAction() error {
 	accessibility.DisplayDensity = prefs.DisplayDensity
 	u.applyAccessibilityPreferences(accessibility)
 	u.dismissSettingsDraft()
-	return nil
-}
-
-func (u *ui) applyVaultSecuritySettings() error {
-	settings := vault.SecuritySettings{
-		Cipher: strings.TrimSpace(u.settingsCipher.Text()),
-		KDF:    strings.TrimSpace(u.settingsKDF.Text()),
-	}
-	current, err := u.state.SecuritySettings()
-	if err != nil {
-		return err
-	}
-	if settings.Cipher == "" {
-		settings.Cipher = current.Cipher
-	}
-	if settings.KDF == "" {
-		settings.KDF = current.KDF
-	}
-	if settings != current {
-		return u.state.ConfigureSecurity(settings)
-	}
 	return nil
 }
 

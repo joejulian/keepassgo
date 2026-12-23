@@ -1,6 +1,7 @@
 package appui
 
 import (
+	"bytes"
 	"errors"
 	"image"
 	"os"
@@ -84,9 +85,6 @@ func TestUISettingsLiveChoicesSurviveDismissalWithoutSavingDraft(t *testing.T) {
 			}
 			if u.securityDialogOpen {
 				t.Fatal("dismissing Settings left the dialog open")
-			}
-			if got := (vault.SecuritySettings{Cipher: u.securityCipher.Text(), KDF: u.securityKDF.Text()}); got != original {
-				t.Errorf("Create Vault settings after dismissal = %+v, want %+v", got, original)
 			}
 			u.openSecuritySettings.Click()
 			u.handleHeaderAndDialogClicks(gtx)
@@ -214,9 +212,6 @@ func TestUISettingsSecurityEditsOnlyApplyOnSave(t *testing.T) {
 	if got := manager.SecuritySettings(); got != want {
 		t.Errorf("vault security after Save Pending Settings = %+v, want %+v", got, want)
 	}
-	if got := (vault.SecuritySettings{Cipher: u.securityCipher.Text(), KDF: u.securityKDF.Text()}); got != want {
-		t.Errorf("Create Vault settings after Save Pending Settings = %+v, want %+v", got, want)
-	}
 	if !u.state.AutoSaveRemote {
 		t.Error("Save Pending Settings did not apply the staged remote autosave checkbox")
 	}
@@ -241,6 +236,96 @@ func TestUISettingsDraftCannotCrossVaultSelections(t *testing.T) {
 	if got := manager.SecuritySettings(); got != original || u.state.AutoSaveRemote || !u.securityDialogOpen {
 		t.Errorf("Save after Bellagio → Mirage → Bellagio: security=%+v autosave=%t open=%t, want %+v false true",
 			got, u.state.AutoSaveRemote, u.securityDialogOpen, original)
+	}
+}
+
+func TestUISettingsDraftCannotCrossHostedVaultOpen(t *testing.T) {
+	paths := defaultStatePaths(t.TempDir())
+	key := vault.MasterKey{Password: "Ocean's rehearsal"}
+	bellagio := filepath.Join(t.TempDir(), "bellagio.kdbx")
+	mirage := filepath.Join(t.TempDir(), "mirage.kdbx")
+	bellagioSettings := vault.SecuritySettings{Cipher: vault.CipherAES256, KDF: vault.KDFAES}
+	mirageSettings := vault.SecuritySettings{Cipher: vault.CipherChaCha20, KDF: vault.KDFAES}
+	var fixtures, manager session.Manager
+	if _, err := fixtures.CreateLocal(bellagio, key, bellagioSettings, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fixtures.CreateLocal(mirage, key, mirageSettings, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := manager.Open(bellagio, key); err != nil {
+		t.Fatal(err)
+	}
+	u := newUIWithState("desktop", &manager, paths)
+	u.setSelectedVaultPath(bellagio)
+	gtx := layout.Context{Ops: new(op.Ops)}
+	u.openSecuritySettings.Click()
+	u.handleHeaderAndDialogClicks(gtx)
+	u.settingsAutoSaveRemote.Value = true
+	groupControlsBefore := u.groupControlsHidden
+	u.settingsGroupControls.Value = !groupControlsBefore
+	generation := u.vaultSelectionGeneration
+
+	// Hosted OpenVault calls Manager.Open directly; it never changes the UI selection.
+	if err := manager.Open(mirage, key); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.ReadFile(mirage)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if u.vaultSelectionGeneration != generation {
+		t.Fatal("hosted open changed the UI generation; the test must exercise the manager guard")
+	}
+	for _, cipher := range []string{vault.CipherAES256, vault.CipherChaCha20} {
+		// Also reject a stale Save when the requested cipher matches the new vault.
+		u.settingsCipher.SetText(cipher)
+		u.saveSecuritySettings.Click()
+		u.handleHeaderAndDialogClicks(gtx)
+		if !u.securityDialogOpen || !strings.Contains(u.settingsSaveError, "vault selection changed") {
+			t.Errorf("stale Settings save with cipher %q: open=%t, error=%q; want open with stale-selection error", cipher, u.securityDialogOpen, u.settingsSaveError)
+		}
+	}
+	if u.state.AutoSaveRemote || u.groupControlsHidden != groupControlsBefore {
+		t.Error("stale Settings save applied staged preferences to runtime")
+	}
+	for _, path := range []string{paths.SettingsPath, paths.UIPreferencesPath} {
+		if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("stat(%q) after stale Settings save = %v, want no staged preferences written", path, err)
+		}
+	}
+	if after, err := os.ReadFile(mirage); err != nil || !bytes.Equal(after, before) {
+		t.Errorf("reading Mirage after stale Save: error=%v, unchanged bytes=%t; want no rewrite", err, bytes.Equal(after, before))
+	}
+	var reopened session.Manager
+	if err := reopened.Open(mirage, key); err != nil {
+		t.Fatal(err)
+	}
+	if got := reopened.SecuritySettings(); got != mirageSettings {
+		t.Errorf("reopened Mirage settings after stale Save = %+v, want %+v", got, mirageSettings)
+	}
+	if got := manager.SecuritySettings(); got != mirageSettings {
+		t.Errorf("active Mirage settings after stale Save = %+v, want %+v", got, mirageSettings)
+	}
+
+	u.closeSecuritySettings.Click()
+	u.handleHeaderAndDialogClicks(gtx)
+	u.openSecuritySettings.Click()
+	u.handleHeaderAndDialogClicks(gtx)
+	if err := manager.Save(); err != nil {
+		t.Fatal(err)
+	}
+	u.settingsCipher.SetText(vault.CipherAES256)
+	u.saveSecuritySettings.Click()
+	u.handleHeaderAndDialogClicks(gtx)
+	if u.securityDialogOpen {
+		t.Errorf("same-vault Settings save left dialog open: %s", u.settingsSaveError)
+	}
+	if err := reopened.Open(mirage, key); err != nil {
+		t.Fatal(err)
+	}
+	if got := reopened.SecuritySettings(); got != bellagioSettings {
+		t.Errorf("reopened Mirage after valid same-vault Save = %+v, want %+v", got, bellagioSettings)
 	}
 }
 
@@ -378,9 +463,12 @@ type settingsSaveCountingSession struct {
 	securitySaves int
 }
 
-func (s *settingsSaveCountingSession) ConfigureSecurity(settings vault.SecuritySettings) error {
-	s.securitySaves++
-	return s.Manager.ConfigureSecurity(settings)
+func (s *settingsSaveCountingSession) SaveSecuritySettings(selection session.VaultSelection, settings vault.SecuritySettings, autoSaveRemote bool) (session.SecuritySettingsChange, error) {
+	change, err := s.Manager.SaveSecuritySettings(selection, settings, autoSaveRemote)
+	if change != session.SecuritySettingsUnchanged {
+		s.securitySaves++
+	}
+	return change, err
 }
 
 func TestUISettingsPersistenceFailureKeepsDialogOpenForRetry(t *testing.T) {

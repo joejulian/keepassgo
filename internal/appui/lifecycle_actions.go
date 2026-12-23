@@ -25,6 +25,7 @@ var pendingSharedLookupURLPattern = regexp.MustCompile(`https?://[^\s<>"']+`)
 // repair any empty or duplicate entry ID from an imported or older vault, and
 // refresh the visible entry list.
 func (u *ui) finishOpeningVault() error {
+	u.resetQuickUnlockInput()
 	u.editingEntry = false
 	u.clearPendingEntryTransition()
 	u.rotateEntryEditors()
@@ -44,9 +45,11 @@ func (u *ui) createVaultAction() error {
 	if err != nil {
 		return err
 	}
-	settings := vault.SecuritySettings{
-		Cipher: strings.TrimSpace(u.securityCipher.Text()),
-		KDF:    strings.TrimSpace(u.securityKDF.Text()),
+	// The session owns committed choices and fresh chooser defaults. A
+	// Settings draft is never a creation input.
+	settings, err := u.state.SecuritySettings()
+	if err != nil {
+		settings = vault.DetectSecuritySettings(nil)
 	}
 	u.settingsVaultSelectionChanged()
 	if u.lifecycleMode == "local" {
@@ -74,7 +77,6 @@ func (u *ui) createVaultAction() error {
 	}
 	u.resetPasswordPeek()
 	u.adoptStateCurrentPath()
-	u.loadSecuritySettingsFromSession()
 	return u.finishOpeningVault()
 }
 
@@ -101,7 +103,6 @@ func (u *ui) openVaultAction() error {
 	if err := u.synchronizeSelectedRemoteBindingOnOpen(); err != nil {
 		u.showStatusMessage("Remote sync on open failed: " + err.Error())
 	}
-	u.loadSecuritySettingsFromSession()
 	if err := u.finishOpeningVault(); err != nil {
 		return err
 	}
@@ -148,7 +149,6 @@ func (u *ui) startOpenVaultAction() {
 			if err := u.synchronizeSelectedRemoteBindingOnOpen(); err != nil {
 				u.showStatusMessage("Remote sync on open failed: " + err.Error())
 			}
-			u.loadSecuritySettingsFromSession()
 			if err := u.finishOpeningVault(); err != nil {
 				return err
 			}
@@ -243,7 +243,6 @@ func (u *ui) openRemoteAction() error {
 		u.noteRecentRemote(resolved.Profile.BaseURL, resolved.Profile.Path)
 		u.resetPasswordPeek()
 		u.restoreRecentRemoteGroup(resolved.Profile.BaseURL, resolved.Profile.Path)
-		u.loadSecuritySettingsFromSession()
 		return u.finishOpeningVault()
 	}
 	client := webdav.Client{
@@ -264,7 +263,6 @@ func (u *ui) openRemoteAction() error {
 	)
 	u.resetPasswordPeek()
 	u.restoreRecentRemoteGroup(strings.TrimSpace(u.remoteBaseURL.Text()), strings.TrimSpace(u.remotePath.Text()))
-	u.loadSecuritySettingsFromSession()
 	return u.finishOpeningVault()
 }
 
@@ -321,7 +319,6 @@ func (u *ui) startOpenRemoteAction() {
 				u.noteRecentRemote(resolved.Profile.BaseURL, resolved.Profile.Path)
 				u.resetPasswordPeek()
 				u.restoreRecentRemoteGroup(resolved.Profile.BaseURL, resolved.Profile.Path)
-				u.loadSecuritySettingsFromSession()
 				return u.finishOpeningVault()
 			}, nil
 		}
@@ -356,7 +353,6 @@ func (u *ui) startOpenRemoteAction() {
 			)
 			u.resetPasswordPeek()
 			u.restoreRecentRemoteGroup(strings.TrimSpace(u.remoteBaseURL.Text()), remotePath)
-			u.loadSecuritySettingsFromSession()
 			if err := u.finishOpeningVault(); err != nil {
 				return err
 			}
@@ -389,7 +385,6 @@ func (u *ui) unlockAction() error {
 	u.settingsVaultSelectionChanged()
 	u.resetPasswordPeek()
 	u.adoptStateCurrentPath()
-	u.loadSecuritySettingsFromSession()
 	return u.finishOpeningVault()
 }
 
@@ -406,19 +401,20 @@ func (u *ui) startUnlockAction() {
 		u.requestMasterPassFocus = true
 		return
 	}
-	encoded := append([]byte(nil), manager.EncodedBytes()...)
+	encoded, selection := manager.PasswordUnlockSnapshot()
 	u.runBackgroundAction("unlock vault", func() (func() error, error) {
 		prepared, err := session.PrepareUnlock(encoded, key)
 		if err != nil {
 			return nil, err
 		}
 		return func() error {
-			manager.ApplyPreparedUnlock(prepared)
+			if u.state.Session != manager || !manager.ApplyPreparedPasswordUnlock(selection, encoded, prepared) {
+				return errors.New("the selected vault changed during password unlock")
+			}
 			u.settingsVaultSelectionChanged()
 			u.consumeSessionWarning()
 			u.resetPasswordPeek()
 			u.adoptStateCurrentPath()
-			u.loadSecuritySettingsFromSession()
 			return u.finishOpeningVault()
 		}, nil
 	})
@@ -435,15 +431,6 @@ func (u *ui) changeMasterKeyAction() error {
 	}
 	u.beginMobileSession()
 	return nil
-}
-
-func (u *ui) loadSecuritySettingsFromSession() {
-	settings, err := u.state.SecuritySettings()
-	if err != nil {
-		return
-	}
-	u.securityCipher.SetText(settings.Cipher)
-	u.securityKDF.SetText(settings.KDF)
 }
 
 func (u *ui) consumeSessionWarning() {
