@@ -40,7 +40,10 @@ func (u *ui) lifecycleScreen(gtx layout.Context) layout.Dimensions {
 func (u *ui) lifecycleControls(gtx layout.Context) layout.Dimensions {
 	busy := u.lifecycleBusy()
 	showLocalChooser := u.showLocalVaultChooser()
-	selectedLocalPath := strings.TrimSpace(u.vaultPath.Text())
+	selectedLocalPath := u.selectedLocalVaultPath
+	if showLocalChooser {
+		selectedLocalPath = ""
+	}
 	return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 			lbl := material.Label(u.theme, unit.Sp(12), "OPEN A VAULT")

@@ -1214,7 +1214,7 @@ func (u *ui) handleRecentSelectionClicks(gtx layout.Context) {
 		for u.recentVaultClicks[i].Clicked(gtx) {
 			if !u.lifecycleBusy() && i < len(u.recentVaults) {
 				u.lifecycleMode = "local"
-				u.vaultPath.SetText(u.recentVaults[i])
+				u.setSelectedVaultPath(u.recentVaults[i])
 				u.requestMasterPassFocus = true
 			}
 		}
@@ -1266,7 +1266,7 @@ func (u *ui) handleClearSelectionClicks(gtx layout.Context) {
 			u.switchToLifecycleSelection("local")
 			continue
 		}
-		u.vaultPath.SetText("")
+		u.setSelectedVaultPath("")
 		u.state.ErrorMessage = ""
 		u.state.StatusMessage = ""
 		u.requestMasterPassFocus = true
