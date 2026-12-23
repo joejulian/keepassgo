@@ -255,6 +255,15 @@ func (b *documentExportBroker) inPhase(id int64, phase documentExportPhase) *doc
 	return r
 }
 
+// requestActive lets Android clean up a pre-write request if cancellation
+// dispatch is lost. It does not authorize provider I/O.
+func (b *documentExportBroker) requestActive(id int64) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	r := b.active
+	return r != nil && r.id == id && !r.contextDone()
+}
+
 func (b *documentExportBroker) pickerStarting(id int64) bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()

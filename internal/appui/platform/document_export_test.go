@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 )
 
 func TestDocumentExportRequiresCallerAck(t *testing.T) {
@@ -110,11 +111,85 @@ func TestDocumentExportContextRetiresInFlightProvider(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer next.Cancel()
-	broker.report(id, exportReportClosed)
+	broker.ack = func(nextID int64) error {
+		if broker.requestActive(id) || !broker.requestActive(nextID) {
+			t.Error("requestActive() should recognize only the replacement while it writes")
+		}
+		// Make a close eligible to succeed if misrouted to the replacement.
+		if n := broker.chunk(nextID, func(chunk []byte) bool { return string(chunk) == "Linus" }); n != len("Linus") {
+			t.Errorf("chunk(%d) = %d, want all of Linus's bytes", nextID, n)
+		}
+		broker.report(id, exportReportClosed)
+		select {
+		case <-next.request.done:
+			t.Error("report(retired, closed) ended the replacement write")
+		default:
+		}
+		broker.report(nextID, exportReportClosed)
+		return nil
+	}
+	if err := next.Write(t.Context(), []byte("Linus")); err != nil {
+		t.Errorf("Write(Linus) = %v, want success from Linus's own close", err)
+	}
+}
+
+func TestDocumentExportReadyTimeoutWithUndeliveredCancel(t *testing.T) {
+	var broker documentExportBroker
+	broker.launch = readyExport(&broker)
+	cancelAttempted := make(chan int64, 1)
+	broker.cancel = func(id int64) { cancelAttempted <- id } // Java never receives it.
+	export, err := broker.choose(t.Context(), "Tess.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := export.request
+	if !broker.requestActive(r.id) {
+		t.Fatal("requestActive(ready) = false, want true")
+	}
+	broker.mu.Lock()
+	r.advance(exportReady, 0)
+	broker.mu.Unlock()
 	select {
-	case <-next.request.done:
-		t.Error("late close ended another request")
+	case id := <-cancelAttempted:
+		if id != r.id {
+			t.Errorf("cancel() got id %d, want %d", id, r.id)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("ready deadline did not attempt cancellation")
+	}
+	if err := export.Write(t.Context(), []byte("Tess")); !errors.Is(err, context.DeadlineExceeded) || !errors.Is(err, ErrDocumentExportPartial) {
+		t.Errorf("Write(Tess) after ready timeout = %v, want partial deadline error", err)
+	}
+	if broker.requestActive(r.id) || broker.providerActive(r.id) {
+		t.Error("timed-out request still reported live or authorized")
+	}
+}
+
+func TestDocumentExportAckDispatchFailureWithUndeliveredCancel(t *testing.T) {
+	var broker documentExportBroker
+	broker.launch = readyExport(&broker)
+	dispatchErr := errors.New("Reuben's private dispatch diagnostic")
+	broker.ack = func(int64) error { return dispatchErr }
+	cancelAttempted := make(chan int64, 1)
+	broker.cancel = func(id int64) { cancelAttempted <- id } // Java never receives it.
+	export, err := broker.choose(t.Context(), "Reuben.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := export.request.id
+	if err := export.Write(t.Context(), []byte("Reuben")); !errors.Is(err, ErrDocumentExportPartial) || errors.Is(err, dispatchErr) {
+		t.Errorf("Write(Reuben) after failed ack dispatch = %v, want redacted partial error", err)
+	}
+	select {
+	case cancelled := <-cancelAttempted:
+		if cancelled != id {
+			t.Errorf("cancel() got id %d, want %d", cancelled, id)
+		}
 	default:
+		t.Error("failed ack dispatch did not attempt cancellation")
+	}
+	if broker.requestActive(id) || broker.providerActive(id) {
+		t.Error("failed ack dispatch left Reuben live or authorized")
 	}
 }
 

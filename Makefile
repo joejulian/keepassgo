@@ -122,6 +122,7 @@ android-java-test:
 			androidsrc/org/julianfamily/keepassgo/AccessibilityFillRequestState.java \
 			androidsrc/org/julianfamily/keepassgo/DocumentExportPickerActivity.java \
 			androidsrc/org/julianfamily/keepassgo/DocumentExportPickerState.java \
+			androidsrc/org/julianfamily/keepassgo/DocumentExportPreWriteWatch.java \
 			androidsrc/org/julianfamily/keepassgo/DocumentExportWriter.java \
 			androidsrc/org/julianfamily/keepassgo/AutofillFallbackTarget.java \
 			androidsrc/org/julianfamily/keepassgo/AutofillFieldClassifier.java \
