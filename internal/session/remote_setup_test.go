@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"testing"
 
@@ -15,6 +16,73 @@ import (
 type setupRequestRecorder struct {
 	peer  *rehearsalMemoryPeer
 	calls []string
+}
+
+func TestSetupRemoteBindingThroughIntermediateSymlinkAndDotDot(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires POSIX symlink traversal semantics")
+	}
+	dir := t.TempDir()
+	side := filepath.Join(dir, "Mirage")
+	child := filepath.Join(side, "Counting Room")
+	if err := os.MkdirAll(child, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "link")
+	if err := os.Symlink(child, link); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	path := link + "/../vault.kdbx" // Deliberately not filepath.Join.
+	decoy, actual := filepath.Join(dir, "vault.kdbx"), filepath.Join(side, "vault.kdbx")
+	const decoyID = "11111111-1111-4111-8111-111111111111"
+	const actualID = "22222222-2222-4222-8222-222222222222"
+	key := vault.MasterKey{Password: "Ocean's master plan"}
+	writeKDBXTestFile(t, decoy, vault.Model{Entries: []vault.Entry{{ID: decoyID, Title: "Bellagio decoy"}}}, key)
+	writeKDBXTestFile(t, actual, vault.Model{Entries: []vault.Entry{{ID: actualID, Title: "Mirage plans"}}}, key)
+	decoyBefore, err := os.ReadFile(decoy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var manager Manager
+	if err := manager.Open(path, key); err != nil {
+		t.Fatal(err)
+	}
+	model, err := manager.Current()
+	if err != nil || len(model.Entries) != 1 || model.Entries[0].ID != actualID {
+		t.Fatalf("Open(link/../vault.kdbx) loaded entries %v, want Mirage ID %s", len(model.Entries), actualID)
+	}
+	model.Entries[0].Title = "Mirage revised plans"
+	manager.Replace(model)
+	if err := manager.Save(); err != nil {
+		t.Fatal(err)
+	}
+	saved, err := os.ReadFile(actual)
+	if err != nil {
+		t.Fatal(err)
+	}
+	model, err = vault.LoadKDBXWithKey(bytes.NewReader(saved), key)
+	if err != nil || len(model.Entries) != 1 || model.Entries[0].ID != actualID || model.Entries[0].Title != "Mirage revised plans" {
+		t.Fatalf("Save(link/../vault.kdbx) did not persist the revised Mirage entry: %v", err)
+	}
+	peer := &rehearsalMemoryPeer{image: saved}
+	if err := manager.SetupRemoteBinding(path, peer.client(), "/Mirage.kdbx", func(model *vault.Model) error {
+		model.Entries[0].Title = "Mirage local binding marker"
+		return nil
+	}); err != nil {
+		t.Fatalf("SetupRemoteBinding(link/../vault.kdbx) = %v, want success", err)
+	}
+	var reopened Manager
+	if err := reopened.Open(path, key); err != nil {
+		t.Fatal(err)
+	}
+	model, err = reopened.Current()
+	if err != nil || len(model.Entries) != 1 || model.Entries[0].ID != actualID || model.Entries[0].Title != "Mirage local binding marker" {
+		t.Errorf("reopen(link/../vault.kdbx) did not load the Mirage ID and local binding marker: %v", err)
+	}
+	decoyAfter, err := os.ReadFile(decoy)
+	if err != nil || !bytes.Equal(decoyBefore, decoyAfter) {
+		t.Errorf("Save and SetupRemoteBinding(link/../vault.kdbx) touched the lexical Bellagio decoy: %v", err)
+	}
 }
 
 func (r *setupRequestRecorder) RoundTrip(req *http.Request) (*http.Response, error) {

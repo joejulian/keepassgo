@@ -45,14 +45,14 @@ type Manager struct {
 	remoteVersion webdav.Version
 	// An adopted push uses conditional writes even if the server only
 	// supplies an ETag on GET.
-	requireRemoteETag      bool
-	lastRemotePush         *remotePushRevision
-	localCachePath         string
-	localCacheRevision     localVaultRevision
-	remoteSetupNeedsReopen bool
-	warning                string
-	syncDraftID            string
-	syncTemplate           bool
+	requireRemoteETag  bool
+	lastRemotePush     *remotePushRevision
+	localCachePath     string
+	localCacheRevision localVaultRevision
+	remoteSetupBlocked map[string]struct{}
+	warning            string
+	syncDraftID        string
+	syncTemplate       bool
 }
 
 // A successful push is a common revision for its target, even if setup
@@ -261,7 +261,7 @@ func (m *Manager) Create(model vault.Model, key vault.MasterKey) error {
 	m.lastRemotePush = nil
 	m.localCachePath = ""
 	m.localCacheRevision = localVaultRevision{}
-	m.remoteSetupNeedsReopen = false
+	m.remoteSetupBlocked = nil
 	m.locked = false
 	m.warning = ""
 	return nil
@@ -470,17 +470,7 @@ func (m *Manager) synchronizeRemoteBinding(client webdav.Client, path string) er
 	return nil
 }
 
-func isStrongWebDAVETag(tag string) bool {
-	if len(tag) < 2 || tag[0] != '"' || tag[len(tag)-1] != '"' {
-		return false
-	}
-	for _, octet := range []byte(tag[1 : len(tag)-1]) {
-		if octet <= ' ' || octet == '"' || octet == 0x7f {
-			return false
-		}
-	}
-	return true
-}
+func isStrongWebDAVETag(tag string) bool { return webdav.IsStrongETag(tag) }
 
 // ApplyPreparedSynchronization transfers a completed synchronization result
 // to the live session. Callers must invoke it on the UI thread.
@@ -644,7 +634,7 @@ func (m *Manager) SynchronizeToRemote(client webdav.Client, path string) error {
 	if _, err := encodeModelWithConfig(push.local, m.key, m.config); err != nil {
 		return fmt.Errorf("encode current vault before WebDAV push: %w", err)
 	}
-	revision, err := m.writeWebDAVPush(client, path, push)
+	revision, err := m.writeWebDAVPush(client, path, push, client.Save)
 	if err != nil {
 		return err
 	}
@@ -665,6 +655,10 @@ func (m *Manager) prepareWebDAVPush(client webdav.Client, path string) (prepared
 	if err != nil {
 		return preparedWebDAVPush{}, err
 	}
+	return m.mergeWebDAVPush(other, config, version)
+}
+
+func (m *Manager) mergeWebDAVPush(other vault.Model, config *vault.KDBXConfig, version webdav.Version) (preparedWebDAVPush, error) {
 	merged, current, err := m.mergedForWebDAVPush(other)
 	if err != nil {
 		return preparedWebDAVPush{}, err
@@ -678,12 +672,12 @@ func (m *Manager) prepareWebDAVPush(client webdav.Client, path string) (prepared
 	return preparedWebDAVPush{local: local, remote: merged, config: configOrCurrent(config, m.config), version: version}, nil
 }
 
-func (m *Manager) writeWebDAVPush(client webdav.Client, path string, push preparedWebDAVPush) (remotePushRevision, error) {
+func (m *Manager) writeWebDAVPush(client webdav.Client, path string, push preparedWebDAVPush, save func(string, io.Reader, webdav.Version) (webdav.Version, error)) (remotePushRevision, error) {
 	image, err := encodeModelWithConfig(push.remote, m.key, push.config)
 	if err != nil {
 		return remotePushRevision{}, err
 	}
-	written, err := client.Save(path, bytes.NewReader(image), push.version)
+	written, err := save(path, bytes.NewReader(image), push.version)
 	if err != nil {
 		return remotePushRevision{}, fmt.Errorf("save synchronized remote %s: %w", path, err)
 	}
@@ -859,12 +853,9 @@ func PrepareLocalOpen(path string, key vault.MasterKey) (PreparedLocalOpen, erro
 }
 
 func readLocalVaultImage(path string) (string, []byte, error) {
-	target, err := resolveLocalVaultTarget(path)
-	if err != nil {
-		return "", nil, err
-	}
-	content, err := os.ReadFile(target)
-	return target, content, err
+	target, _ := resolveLocalVaultTarget(path) // Resolution is evidence for setup, not a requirement for open.
+	content, err := os.ReadFile(path)
+	return confirmedLocalVaultTarget(path, target), content, err
 }
 
 // LocalPasskeyUnlockOptions reads the public passkey metadata from a local
@@ -1031,7 +1022,7 @@ func (m *Manager) ApplyPreparedLocalOpen(prepared PreparedLocalOpen) {
 	m.lastRemotePush = nil
 	m.localCachePath = ""
 	m.localCacheRevision = localVaultRevision{target: prepared.target, image: prepared.Encoded}
-	m.remoteSetupNeedsReopen = false
+	m.remoteSetupBlocked = nil
 	m.warning = prepared.Warning
 }
 
@@ -1119,7 +1110,7 @@ func (m *Manager) saveToPath(path string) error {
 		return err
 	}
 
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+	if err := os.MkdirAll(localVaultParent(path), 0o700); err != nil {
 		return fmt.Errorf("create parent dir for %s: %w", path, err)
 	}
 	revision, err := writeLocalVaultImage(path, encoded)

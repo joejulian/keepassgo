@@ -49,7 +49,7 @@ func (m *Manager) createLocal(
 }
 
 func publishNewVault(path string, content []byte, useAvailableName bool, publish func(staged, destination string) error) (candidate, target string, err error) {
-	dir := filepath.Dir(path)
+	dir := localVaultParent(path)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", "", fmt.Errorf("create parent directory for new vault: %w", err)
 	}

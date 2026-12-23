@@ -464,7 +464,6 @@ type ui struct {
 	syncDialogPurpose                    syncDialogPurpose
 	syncDialogOpen                       bool
 	syncDialogError                      string
-	syncSetupRemoteWritten               bool
 	syncMenuOpen                         bool
 	mainMenuOpen                         bool
 	selectedRemoteConnection             bool

@@ -604,7 +604,6 @@ func (u *ui) openRemoteSyncSetupDialog() {
 	u.syncDialogError = ""
 	u.syncMenuOpen = false
 	u.maskSyncPassword()
-	u.syncSetupRemoteWritten = false
 	u.syncDialogList.Position = layout.Position{}
 	u.syncDialogPurpose = syncDialogPurposeRemoteSetup
 	u.syncSourceMode = syncSourceRemote
@@ -831,9 +830,21 @@ func (u *ui) advancedSyncToAction() error {
 	return nil
 }
 
+func (u *ui) syncSetupNeedsRecovery() bool {
+	if u.syncDialogPurpose != syncDialogPurposeRemoteSetup {
+		return false
+	}
+	manager, ok := u.state.Session.(*session.Manager)
+	if !ok {
+		return false
+	}
+	client := webdav.Client{BaseURL: strings.TrimSpace(u.syncRemoteBaseURL.Text())}
+	return manager.RemoteSetupBlocked(client, strings.TrimSpace(u.syncRemotePath.Text()))
+}
+
 func (u *ui) remoteSyncSetupAction() error {
 	const cacheSaveMessage = "the remote vault was updated, but the local cache could not be saved; the previous session is still active. Reopen the local vault before trying again"
-	if u.syncSetupRemoteWritten {
+	if u.syncSetupNeedsRecovery() {
 		return session.ErrRemoteSetupReopenRequired
 	}
 	input := u.syncDialogRemoteBindingInput()
@@ -866,13 +877,16 @@ func (u *ui) remoteSyncSetupAction() error {
 	if err != nil && !cacheDurabilityUnverified {
 		switch {
 		case errors.Is(err, session.ErrRemoteSetupCacheSave):
-			u.syncSetupRemoteWritten = true
 			u.maskSyncPassword()
 			return errors.New(cacheSaveMessage)
+		case errors.Is(err, webdav.ErrSetupOutcomeUnknown):
+			u.maskSyncPassword()
+			return errors.New("the remote vault may have been updated; the local vault was not changed. Check the WebDAV target and reopen the local vault before trying setup again")
 		case errors.Is(err, session.ErrRemoteSetupReopenRequired):
-			u.syncSetupRemoteWritten = true
 			u.maskSyncPassword()
 			return session.ErrRemoteSetupReopenRequired
+		case errors.Is(err, webdav.ErrSetupRevision):
+			return errors.New("the existing WebDAV vault did not provide a strong ETag; setup did not write to it")
 		case errors.Is(err, session.ErrUnverifiedLocalVault):
 			return errors.New("remote setup requires a verified local vault; open the local vault directly before trying again")
 		case errors.Is(err, webdav.ErrConflict):
@@ -886,7 +900,6 @@ func (u *ui) remoteSyncSetupAction() error {
 	u.state.Dirty = false
 	u.selectSyncDialogRemoteBinding(binding, input)
 	if cacheDurabilityUnverified {
-		u.syncSetupRemoteWritten = true
 		u.maskSyncPassword()
 		u.filter()
 		return errors.New("the remote vault and local cache were updated, but the local cache change could not be confirmed durable; the new binding is active. Reopen the local vault before trying setup again")

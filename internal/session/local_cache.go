@@ -16,41 +16,70 @@ type localVaultRevision struct {
 	image  []byte
 }
 
+func localVaultParent(path string) string {
+	// Unlike Dir, Split does not collapse an intermediate "link/..".
+	dir, _ := filepath.Split(path)
+	if dir == "" {
+		return "."
+	}
+	return dir
+}
+
 func resolveLocalVaultTarget(path string) (string, error) {
-	path, err := filepath.Abs(path)
+	// Resolve links before interpreting ".."; filepath.Abs cleans it first.
+	original := path
+	if !filepath.IsAbs(path) && filepath.VolumeName(path) == "" && path != "" && !os.IsPathSeparator(path[0]) {
+		dir, err := os.Getwd()
+		if err != nil {
+			return "", err
+		}
+		path = dir + string(filepath.Separator) + path
+	}
+	target, err := filepath.EvalSymlinks(path)
 	if err != nil {
 		return "", err
 	}
-	return filepath.EvalSymlinks(path)
-}
-
-func resolveLocalVaultSlot(path string) (string, error) {
-	dir, err := resolveLocalVaultTarget(filepath.Dir(path))
+	target, err = filepath.Abs(target)
 	if err != nil {
 		return "", err
 	}
-	return filepath.Join(dir, filepath.Base(path)), nil
+	actual, err := os.Stat(original)
+	if err != nil {
+		return "", err
+	}
+	resolved, err := os.Stat(target)
+	if err != nil {
+		return "", err
+	}
+	if !os.SameFile(actual, resolved) {
+		return "", errors.New("resolved vault path refers to a different file")
+	}
+	return target, nil
 }
 
-// writeLocalVaultImage resolves the target before writing, not after. If the
-// destination cannot be resolved (e.g. a dangling symlink), preserve ordinary
-// Save behavior but don't produce evidence for a subsequent setup.
+func confirmedLocalVaultTarget(path, before string) string {
+	if after, err := resolveLocalVaultTarget(path); err == nil && before == after {
+		return after
+	}
+	return ""
+}
+
+// writeLocalVaultImage uses the original path for ordinary Save, even when
+// no stable target can be recorded for a subsequent atomic setup replacement.
 func writeLocalVaultImage(path string, image []byte) (localVaultRevision, error) {
 	target, err := resolveLocalVaultTarget(path)
 	if errors.Is(err, os.ErrNotExist) {
 		if _, statErr := os.Lstat(path); errors.Is(statErr, os.ErrNotExist) {
-			// An unresolved slot still falls back to the ordinary write.
-			target, _ = resolveLocalVaultSlot(path)
+			// Capture a new slot, but leave a dangling link unverified.
+			if parent, parentErr := resolveLocalVaultTarget(localVaultParent(path)); parentErr == nil {
+				target = filepath.Join(parent, filepath.Base(path))
+			}
 		}
 	}
-	destination := path
-	if target != "" {
-		destination = target
-	}
-	if err := os.WriteFile(destination, image, 0o600); err != nil {
+	if err := os.WriteFile(path, image, 0o600); err != nil {
 		return localVaultRevision{}, err
 	}
-	return localVaultRevision{target: target, image: image}, nil
+	return localVaultRevision{target: confirmedLocalVaultTarget(path, target), image: image}, nil
 }
 
 func (cache localVaultRevision) replace(path string, encoded []byte) error {

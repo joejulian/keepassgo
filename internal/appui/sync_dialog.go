@@ -11,6 +11,8 @@ import (
 	"gioui.org/unit"
 	"gioui.org/widget"
 	"gioui.org/widget/material"
+
+	"git.julianfamily.org/keepassgo/internal/session"
 )
 
 func (u *ui) syncDialog(gtx layout.Context) layout.Dimensions {
@@ -199,17 +201,22 @@ func (u *ui) syncDialogForm(gtx layout.Context) layout.Dimensions {
 }
 
 func (u *ui) syncDialogActions(gtx layout.Context) layout.Dimensions {
+	needsRecovery := u.syncSetupNeedsRecovery()
 	return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-			if u.syncDialogError == "" {
+			message := u.syncDialogError
+			if message == "" && needsRecovery {
+				message = session.ErrRemoteSetupReopenRequired.Error()
+			}
+			if message == "" {
 				return layout.Dimensions{}
 			}
-			lbl := material.Label(u.theme, unit.Sp(14), u.syncDialogError)
+			lbl := material.Label(u.theme, unit.Sp(14), message)
 			lbl.Color = color.NRGBA{R: 130, G: 36, B: 25, A: 255}
 			return layout.Inset{Bottom: unit.Dp(6)}.Layout(gtx, lbl.Layout)
 		}),
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-			if u.syncSetupRemoteWritten {
+			if needsRecovery {
 				return tonedButton(gtx, u.theme, &u.closeAdvancedSync, "Close")
 			}
 			return layout.Flex{Spacing: layout.SpaceStart}.Layout(gtx,

@@ -861,7 +861,7 @@ func (u *ui) handleDialogControlClicks(gtx layout.Context) {
 		u.remotePrefsDialogOpen = false
 	}
 	for u.runAdvancedSync.Clicked(gtx) {
-		if !u.syncDialogOpen || (u.syncDialogPurpose == syncDialogPurposeRemoteSetup && u.syncSetupRemoteWritten) {
+		if !u.syncDialogOpen || u.syncSetupNeedsRecovery() {
 			continue
 		}
 		if u.syncDialogPurpose == syncDialogPurposeRemoteSetup {

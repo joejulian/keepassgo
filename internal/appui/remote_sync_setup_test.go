@@ -44,6 +44,10 @@ type setupMemoryPeer struct {
 	revision    int
 	afterPut    func()
 	getETagOnly bool
+	omitGetETag bool
+	putLost     bool
+	putStatus   int
+	beforePut   func()
 }
 
 func (p *setupMemoryPeer) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -67,12 +71,21 @@ func (p *setupMemoryPeer) RoundTrip(req *http.Request) (*http.Response, error) {
 		response.StatusCode = http.StatusNotFound
 		if len(p.image) != 0 {
 			response.StatusCode = http.StatusOK
-			response.Header.Set("ETag", p.etag)
+			if !p.omitGetETag {
+				response.Header.Set("ETag", p.etag)
+			}
 			response.Body = io.NopCloser(bytes.NewReader(p.image))
 		}
 	case http.MethodPut:
 		defer req.Body.Close()
-		if len(p.image) != 0 && req.Header.Get("If-Match") != p.etag {
+		if p.beforePut != nil {
+			p.beforePut()
+		}
+		if req.Header.Get("If-None-Match") == "*" && len(p.image) != 0 {
+			response.StatusCode = http.StatusPreconditionFailed
+			return response, nil
+		}
+		if match := req.Header.Get("If-Match"); match != "" && (len(p.image) == 0 || match != p.etag) {
 			response.StatusCode = http.StatusPreconditionFailed
 			return response, nil
 		}
@@ -89,6 +102,12 @@ func (p *setupMemoryPeer) RoundTrip(req *http.Request) (*http.Response, error) {
 		}
 		if p.afterPut != nil {
 			p.afterPut()
+		}
+		if p.putLost {
+			return nil, io.ErrUnexpectedEOF
+		}
+		if p.putStatus != 0 {
+			response.StatusCode = p.putStatus
 		}
 	default:
 		response.StatusCode = http.StatusMethodNotAllowed
@@ -303,6 +322,9 @@ func TestRemoteSetupValidBindingPersistsAndExistingSyncRewrites(t *testing.T) {
 	}
 	if got := peer.requests[1].Header.Get("If-Match"); got != `"Bellagio"` {
 		t.Errorf("setup PUT If-Match = %q, want peer revision", got)
+	}
+	if got := peer.requests[1].Header.Get("If-None-Match"); got != "" {
+		t.Errorf("setup PUT for existing Bellagio If-None-Match = %q, want absent", got)
 	}
 
 	var reopened session.Manager
@@ -665,6 +687,116 @@ func TestRemoteSetupTransportErrorDoesNotEchoRequestDetails(t *testing.T) {
 	if !u.syncDialogOpen || !strings.Contains(u.syncDialogError, "could not synchronize the WebDAV vault") ||
 		strings.Contains(u.syncDialogError, "MirageDecoy") || strings.Contains(u.syncDialogError, setupTestBaseURL) {
 		t.Error("submit(Bellagio setup, transport failure) did not show safe in-dialog guidance")
+	}
+}
+
+func TestRemoteSetupCommittedPUTWithoutConfirmationRequiresVaultReopen(t *testing.T) {
+	for _, status := range []int{0, http.StatusBadGateway} {
+		t.Run(fmt.Sprintf("PUT status %d", status), func(t *testing.T) {
+			peer := newSetupMemoryPeer(t)
+			peer.putLost, peer.putStatus = status == 0, status
+			u, manager, key, path := newRemoteSetupTestUI(t, "phone")
+			before := readRemoteSetupTestFile(t, path)
+			u.runAdvancedSync.Click()
+			u.handleDialogControlClicks(layout.Context{})
+			if !strings.Contains(u.syncDialogError, "may have been updated") || !u.syncSetupNeedsRecovery() {
+				t.Errorf("setup(Bellagio, unconfirmed PUT) = %q, want uncertain outcome and recovery guard", u.syncDialogError)
+			}
+			if peer.revision != 1 || manager.IsRemote() || !bytes.Equal(before, readRemoteSetupTestFile(t, path)) {
+				t.Error("setup(Bellagio, unconfirmed PUT) should commit once remotely and leave the local vault and binding unchanged")
+			}
+			if !u.handlePhoneBack() || u.syncDialogOpen {
+				t.Fatal("Back(Bellagio setup) did not dismiss setup")
+			}
+			u.openAdvancedSyncDialog()
+			var ops op.Ops
+			var router input.Router
+			semantic.DescriptionOp("Bellagio advanced sync").Add(&ops)
+			u.syncDialogActions(layout.Context{Ops: &ops, Constraints: layout.Exact(image.Pt(600, 100)), Source: router.Source(), Metric: unit.Metric{PxPerDp: 1, PxPerSp: 1}})
+			router.Frame(&ops)
+			if !slices.ContainsFunc(router.AppendSemantics(nil), func(node input.SemanticNode) bool {
+				return node.Desc.Label == u.syncDialogConfirmButtonLabel()
+			}) {
+				t.Error("Advanced Sync(Bellagio) did not render its confirmation control after setup failure")
+			}
+			u.openRemoteSyncSetupDialog()
+			u.syncRemoteUsername.SetText("rusty")
+			if err := u.remoteSyncSetupAction(); !errors.Is(err, session.ErrRemoteSetupReopenRequired) {
+				t.Errorf("setup(Bellagio after Back and sign-in edit) = %v, want vault reopen required", err)
+			}
+			if !slices.Equal(peer.methods, []string{http.MethodGet, http.MethodPut}) {
+				t.Fatalf("setup(Bellagio after Back) sent %v, want only the original GET and PUT", peer.methods)
+			}
+			u.syncRemotePath.SetText("/vaults/Mirage.kdbx")
+			if u.syncSetupNeedsRecovery() {
+				t.Error("setup(Mirage) was blocked by Bellagio's uncertain PUT")
+			}
+			u.syncRemotePath.SetText(setupTestPath)
+			if err := manager.Open(path, key); err != nil {
+				t.Fatal(err)
+			}
+			peer.putLost, peer.putStatus = false, 0
+			if err := u.remoteSyncSetupAction(); err != nil || peer.revision != 2 {
+				t.Errorf("setup(Bellagio after vault reopen) = %v with %d writes, want success and two writes", err, peer.revision)
+			}
+		})
+	}
+}
+
+func TestRemoteSetupExclusiveCreateLosesRaceWithoutOverwrite(t *testing.T) {
+	peer := newSetupMemoryPeer(t)
+	u, manager, _, path := newRemoteSetupTestUI(t, "tablet")
+	before := readRemoteSetupTestFile(t, path)
+	peer.beforePut = func() { peer.image = bytes.Clone(before) }
+	if err := u.remoteSyncSetupAction(); err == nil || !strings.Contains(err.Error(), "changed during setup") {
+		t.Errorf("setup(Bellagio concurrent create) = %v, want a conflict", err)
+	}
+	if !slices.Equal(peer.methods, []string{http.MethodGet, http.MethodPut}) {
+		t.Fatalf("setup(Bellagio absent) sent %v, want GET and PUT", peer.methods)
+	}
+	headers := peer.requests[1].Header
+	if headers.Get("If-None-Match") != "*" || headers.Get("If-Match") != "" {
+		t.Errorf("setup(Bellagio absent) PUT validators = %q/%q, want exclusive create only", headers.Get("If-None-Match"), headers.Get("If-Match"))
+	}
+	if peer.revision != 0 || manager.IsRemote() || u.syncSetupNeedsRecovery() ||
+		!bytes.Equal(peer.image, before) || !bytes.Equal(readRemoteSetupTestFile(t, path), before) {
+		t.Error("setup(Bellagio concurrent create) modified the winning image, local vault or binding, or treated a 412 as uncertain")
+	}
+}
+
+func TestRemoteSetupRejectsExistingVaultWithoutStrongETag(t *testing.T) {
+	peer := newSetupMemoryPeer(t)
+	u, manager, _, path := newRemoteSetupTestUI(t, "tablet")
+	peer.image = readRemoteSetupTestFile(t, path)
+	peer.omitGetETag = true
+	if err := u.remoteSyncSetupAction(); err == nil || !strings.Contains(err.Error(), "strong ETag") {
+		t.Errorf("setup(untagged Bellagio) = %v, want a strong ETag error", err)
+	}
+	if !slices.Equal(peer.methods, []string{http.MethodGet}) || manager.IsRemote() {
+		t.Errorf("setup(untagged Bellagio) sent %v, want GET only and no binding", peer.methods)
+	}
+	client := webdav.Client{BaseURL: setupTestBaseURL}
+	if err := manager.SynchronizeToRemote(client, setupTestPath); err != nil {
+		t.Fatalf("advanced push(untagged Bellagio) = %v, want legacy success", err)
+	}
+	if !slices.Equal(peer.methods, []string{http.MethodGet, http.MethodGet, http.MethodPut}) {
+		t.Fatalf("advanced push(untagged Bellagio) sent %v, want an additional GET and PUT", peer.methods)
+	}
+	headers := peer.requests[2].Header
+	if headers.Get("If-Match") != "" || headers.Get("If-None-Match") != "" {
+		t.Errorf("advanced push(untagged Bellagio) validators = %q/%q, want neither", headers.Get("If-Match"), headers.Get("If-None-Match"))
+	}
+}
+
+func TestRemoteSetupDoesNotTreatGETErrorTextAsNotFound(t *testing.T) {
+	peer := newSetupMemoryPeer(t)
+	peer.err = errors.New("Bellagio proxy: unexpected status 404")
+	u, _, _, _ := newRemoteSetupTestUI(t, "tablet")
+	if err := u.remoteSyncSetupAction(); err == nil {
+		t.Error("setup(Bellagio GET transport error) succeeded without receiving an HTTP 404")
+	}
+	if !slices.Equal(peer.methods, []string{http.MethodGet}) {
+		t.Errorf("setup(Bellagio GET transport error) sent %v, want GET only", peer.methods)
 	}
 }
 
