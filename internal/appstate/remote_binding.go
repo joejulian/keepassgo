@@ -90,6 +90,9 @@ func ConfigureRemoteBinding(model *vault.Model, input RemoteBindingInput) (Remot
 	if input.CredentialTitle == "" {
 		input.CredentialTitle = "Remote Sign-In"
 	}
+	if err := model.ValidateEntryPath(input.CredentialPath); err != nil {
+		return RemoteBinding{}, err
+	}
 
 	model.UpsertRemoteProfile(vault.RemoteProfile{
 		ID:      input.RemoteProfileID,

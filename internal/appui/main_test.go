@@ -3900,7 +3900,9 @@ func TestUIMoveCurrentGroupActionMovesHierarchy(t *testing.T) {
 			{ID: "vault-console", Title: "Vault Console", Path: []string{"Root", "Internet"}},
 		},
 	}
-	model.CreateGroup([]string{"Root", "Internet"}, "Infrastructure")
+	if err := model.CreateGroup([]string{"Root", "Internet"}, "Infrastructure"); err != nil {
+		t.Fatal(err)
+	}
 
 	u := newUIWithModel("desktop", model)
 	u.showEntriesSection()

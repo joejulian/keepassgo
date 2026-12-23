@@ -1214,7 +1214,7 @@ func (m *Manager) mergedToPeer(other vault.Model) (vault.Model, vault.Model, err
 	if err != nil {
 		return vault.Model{}, vault.Model{}, err
 	}
-	tree, err := vault.ReconcileGroupTrees(vault.Model{}, current, other, false)
+	tree, err := m.reconcilePeerGroupTrees(current, other)
 	if err != nil {
 		return vault.Model{}, vault.Model{}, err
 	}
@@ -1234,7 +1234,11 @@ func (m *Manager) mergedForWebDAVPush(other vault.Model) (vault.Model, vault.Mod
 	if err != nil {
 		return vault.Model{}, vault.Model{}, err
 	}
-	merged, err := mergeWebDAVPush(current, other)
+	tree, err := m.reconcilePeerGroupTrees(current, other)
+	if err != nil {
+		return vault.Model{}, vault.Model{}, err
+	}
+	merged, err := mergeWebDAVPush(tree)
 	if err != nil {
 		return vault.Model{}, vault.Model{}, err
 	}
@@ -1268,13 +1272,24 @@ func (m *Manager) mergedFromPeer(other vault.Model) (vault.Model, error) {
 	if err != nil {
 		return vault.Model{}, err
 	}
-	tree, err := vault.ReconcileGroupTrees(vault.Model{}, current, other, false)
+	tree, err := m.reconcilePeerGroupTrees(current, other)
 	if err != nil {
 		return vault.Model{}, err
 	}
 	merged := mergePeerModels(tree.Local, tree.Peer)
 	copyTreeLayout(&merged, current)
 	return checkedGroupMerge(merged)
+}
+
+func (m *Manager) reconcilePeerGroupTrees(current, peer vault.Model) (vault.GroupMerge, error) {
+	if !peer.HasGroupRoot() || current.SharesGroupRoot(peer) {
+		return vault.ReconcileGroupTrees(vault.Model{}, current, peer, false)
+	}
+	base, err := m.baseModel()
+	if err != nil {
+		return vault.GroupMerge{}, err
+	}
+	return vault.ReconcileGroupTrees(base, current, peer, false)
 }
 
 func copyTreeLayout(destination *vault.Model, source vault.Model) {

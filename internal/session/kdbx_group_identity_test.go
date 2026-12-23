@@ -79,8 +79,12 @@ func TestLocalSaveRetainsGroupIdentityAcrossRenameMoveAndRecreate(t *testing.T) 
 	if err := edited.DeleteGroup([]string{"keepass", "Spare"}); err != nil {
 		t.Fatal(err)
 	}
-	edited.CreateGroup([]string{"keepass"}, "Crew/Locker")
-	edited.CreateGroup([]string{"keepass"}, "Spare")
+	if err := edited.CreateGroup([]string{"keepass"}, "Crew/Locker"); err != nil {
+		t.Fatal(err)
+	}
+	if err := edited.CreateGroup([]string{"keepass"}, "Spare"); err != nil {
+		t.Fatal(err)
+	}
 	if groups := original.ChildGroups([]string{"keepass", "Crew"}); len(groups) != 1 || groups[0] != "Locker" {
 		t.Fatalf("editing the clone changed the original Crew groups: %v", groups)
 	}

@@ -587,7 +587,9 @@ func (s *Server) mutateAuthorizedModel(authorize func() error, mutate func(*vaul
 
 func (s *Server) CreateGroup(ctx context.Context, req *keepassgov1.CreateGroupRequest) (*keepassgov1.CreateGroupResponse, error) {
 	if err := s.mutateAuthorizedVisiblePath(ctx, req.GetParentPath(), apitokens.OperationMutateGroup, func(model *vault.Model, parentPath []string) error {
-		model.CreateGroup(parentPath, req.GetName())
+		if err := model.CreateGroup(parentPath, req.GetName()); err != nil {
+			return status.Error(codes.FailedPrecondition, err.Error())
+		}
 		return nil
 	}); err != nil {
 		return nil, err
@@ -600,6 +602,9 @@ func (s *Server) RenameGroup(ctx context.Context, req *keepassgov1.RenameGroupRe
 		if err := model.RenameGroup(groupPath, req.GetNewName()); err != nil {
 			if errors.Is(err, vault.ErrEntryNotFound) {
 				return status.Error(codes.NotFound, err.Error())
+			}
+			if errors.Is(err, vault.ErrReservedGroupPath) {
+				return status.Error(codes.FailedPrecondition, err.Error())
 			}
 			return status.Errorf(codes.Internal, "rename group: %v", err)
 		}
@@ -643,6 +648,9 @@ func (s *Server) UpsertEntry(ctx context.Context, req *keepassgov1.UpsertEntryRe
 		return nil, err
 	}
 	if err := s.mutateAuthorizedModel(func() error { return nil }, func(model *vault.Model) error {
+		if err := model.ValidateEntryPath(entry.Path); err != nil {
+			return status.Error(codes.FailedPrecondition, err.Error())
+		}
 		model.UpsertEntry(entry)
 		return nil
 	}); err != nil {
@@ -703,6 +711,9 @@ func (s *Server) RestoreEntry(ctx context.Context, req *keepassgov1.RestoreEntry
 	if err := s.model.RestoreEntry(req.GetId()); err != nil {
 		if errors.Is(err, vault.ErrEntryNotFound) {
 			return nil, status.Error(codes.NotFound, err.Error())
+		}
+		if errors.Is(err, vault.ErrReservedGroupPath) {
+			return nil, status.Error(codes.FailedPrecondition, err.Error())
 		}
 		return nil, status.Errorf(codes.Internal, "restore entry: %v", err)
 	}

@@ -255,7 +255,9 @@ func TestDuplicateEntryCopiesEntryWithNewIDAndTitle(t *testing.T) {
 func TestCreateGroupMakesItVisibleAsChildGroup(t *testing.T) {
 	model := testModel()
 
-	model.CreateGroup([]string{"Crew"}, "Finance")
+	if err := model.CreateGroup([]string{"Crew"}, "Finance"); err != nil {
+		t.Fatal(err)
+	}
 
 	got := model.ChildGroups([]string{"Crew"})
 	want := []string{"Finance", "Home Assistant", "Internet"}
@@ -268,7 +270,9 @@ func TestCreateGroupSupportsNestedRelativePath(t *testing.T) {
 	t.Parallel()
 
 	model := testModel()
-	model.CreateGroup([]string{"Crew"}, "Infrastructure / Prod")
+	if err := model.CreateGroup([]string{"Crew"}, "Infrastructure / Prod"); err != nil {
+		t.Fatal(err)
+	}
 
 	got := model.ChildGroups([]string{"Crew"})
 	if !slices.Equal(got, []string{"Home Assistant", "Infrastructure", "Internet"}) {
@@ -314,7 +318,9 @@ func TestMoveGroupMovesEntriesAndNestedGroups(t *testing.T) {
 	t.Parallel()
 
 	model := testModel()
-	model.CreateGroup([]string{"Crew", "Internet"}, "Infrastructure")
+	if err := model.CreateGroup([]string{"Crew", "Internet"}, "Infrastructure"); err != nil {
+		t.Fatal(err)
+	}
 	if err := model.MoveGroup([]string{"Crew", "Internet"}, []string{"Tricia"}); err != nil {
 		t.Fatalf("MoveGroup() error = %v", err)
 	}
@@ -335,7 +341,9 @@ func TestMoveGroupMovesEntriesAndNestedGroups(t *testing.T) {
 func TestDeleteEmptyGroupRemovesItFromNavigation(t *testing.T) {
 	model := testModel()
 
-	model.CreateGroup([]string{"Crew"}, "Finance")
+	if err := model.CreateGroup([]string{"Crew"}, "Finance"); err != nil {
+		t.Fatal(err)
+	}
 	if err := model.DeleteGroup([]string{"Crew", "Finance"}); err != nil {
 		t.Fatalf("DeleteGroup() error = %v", err)
 	}

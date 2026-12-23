@@ -1,0 +1,142 @@
+package vault
+
+import (
+	"maps"
+	"slices"
+	"strings"
+
+	"github.com/tobischo/gokeepasslib/v3"
+)
+
+func reconcileIndependentGroupTrees(base, local, peer Model, localIDs, peerIDs map[gokeepasslib.UUID]placedGroup) (GroupMerge, error) {
+	aliases := independentGroupAliases(base, local, peer, localIDs, peerIDs)
+	if len(aliases) == 0 {
+		return reconcileIndexedGroupTrees(base, local, peer, nil, localIDs, peerIDs)
+	}
+	base = base.withGroupAliases(aliases, peer.groupRecords)
+	local = local.withGroupAliases(aliases, peer.groupRecords)
+	peer = peer.withGroupAliases(aliases, peer.groupRecords)
+	localIDs, err := indexGroupRecords(local.groupRecords)
+	if err != nil {
+		return GroupMerge{}, err
+	}
+	peerIDs, err = indexGroupRecords(peer.groupRecords)
+	if err != nil {
+		return GroupMerge{}, err
+	}
+	return reconcileIndexedGroupTrees(base, local, peer, nil, localIDs, peerIDs)
+}
+
+// independentGroupAliases is a compatibility rule for combining independently
+// created folders, not a rule for inferring identity within a vault lineage.
+// Keep the peer's UUID so a pull can be repeated without rewriting the source.
+func independentGroupAliases(base, local, peer Model, localIDs, peerIDs map[gokeepasslib.UUID]placedGroup) map[gokeepasslib.UUID]gokeepasslib.UUID {
+	if !independentGroupLineages(local, peer, localIDs, peerIDs) ||
+		knownGroupReplacement(base, local, peerIDs) || knownGroupReplacement(base, peer, localIDs) {
+		return nil
+	}
+	aliases := make(map[gokeepasslib.UUID]gokeepasslib.UUID)
+	var localEntries, peerEntries map[[16]byte]bool
+	for _, key := range slices.Sorted(maps.Keys(local.groupRecords)) {
+		if !canAliasGroupAt(local, peer, key, aliases) {
+			continue
+		}
+		left, right := local.groupRecords[key].uuid, peer.groupRecords[key].uuid
+		if localEntries == nil {
+			localEntries, peerEntries = local.entryUUIDSet(), peer.entryUUIDSet()
+		}
+		if peerEntries[left] || localEntries[right] {
+			continue // Do not let the alias conceal a cross-vault UUID collision.
+		}
+		aliases[left] = right
+	}
+	return aliases
+}
+
+func independentGroupLineages(local, peer Model, localIDs, peerIDs map[gokeepasslib.UUID]placedGroup) bool {
+	localRoot, peerRoot := local.groupRecords[""].uuid, peer.groupRecords[""].uuid
+	if isZeroUUID(localRoot) || isZeroUUID(peerRoot) || localRoot == peerRoot {
+		return false
+	}
+	if localIDs[peerRoot].key != "" || peerIDs[localRoot].key != "" ||
+		local.deletedObjectIDs[peerRoot] || peer.deletedObjectIDs[localRoot] {
+		return false
+	}
+	for id := range localIDs {
+		if _, shared := peerIDs[id]; shared || peer.deletedObjectIDs[id] {
+			return false
+		}
+	}
+	for id := range peerIDs {
+		if local.deletedObjectIDs[id] {
+			return false
+		}
+	}
+	return true
+}
+
+func canAliasGroupAt(local, peer Model, key string, aliases map[gokeepasslib.UUID]gokeepasslib.UUID) bool {
+	left, right := local.groupRecords[key], peer.groupRecords[key]
+	if key == "" || isZeroUUID(right.uuid) {
+		return false
+	}
+	// Lexical order visits parents before their children. A same-name
+	// child is only compatible when both parents already matched.
+	parent := key[:strings.LastIndexByte(key, 0)]
+	if parent != "" && aliases[local.groupRecords[parent].uuid] != peer.groupRecords[parent].uuid {
+		return false
+	}
+	return !touchesGroupAnchor(local, key) && !touchesGroupAnchor(peer, key) &&
+		compatibleFolderMetadata(left.metadata, right.metadata)
+}
+
+// A saved local snapshot is not a synchronized revision, but it can rule
+// out path compatibility: an old UUID has moved, disappeared, or is still
+// in the other tree despite that tree having a different root.
+func knownGroupReplacement(base, current Model, otherIDs map[gokeepasslib.UUID]placedGroup) bool {
+	if base.groupRecords[""].uuid != current.groupRecords[""].uuid {
+		return false
+	}
+	for key, old := range base.groupRecords {
+		if current.groupRecords[key].uuid != old.uuid || otherIDs[old.uuid].key != "" {
+			return true
+		}
+	}
+	return false
+}
+
+func touchesGroupAnchor(model Model, key string) bool {
+	for _, path := range [][]string{model.TemplatesPath, model.RecycleBinPath} {
+		if len(path) == 0 {
+			continue
+		}
+		anchor := logicalGroupKey(path[1:])
+		if key == anchor || strings.HasPrefix(key, anchor+"\x00") || strings.HasPrefix(anchor, key+"\x00") {
+			return true
+		}
+	}
+	return false
+}
+
+func compatibleFolderMetadata(left, right *groupKDBXMetadata) bool {
+	// A previous parent is identity evidence, and a custom icon references
+	// destination-specific database metadata. Neither is portable by name.
+	if left != nil && (left.previousParentGroup != nil || !isZeroUUID(left.customIconUUID)) {
+		return false
+	}
+	return sameGroupMetadata(left, right)
+}
+
+func (m Model) withGroupAliases(aliases map[gokeepasslib.UUID]gokeepasslib.UUID, peer map[string]groupRecord) Model {
+	m.groupRecords = maps.Clone(m.groupRecords)
+	for key, group := range m.groupRecords {
+		if id, ok := aliases[group.uuid]; ok {
+			group.uuid = id
+			// The peer UUID keeps its own movement clock.
+			group.location = peer[key].location
+			m.groupRecords[key] = group
+		}
+	}
+	m.remapPreviousGroups(aliases)
+	return m
+}
