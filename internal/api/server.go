@@ -3,7 +3,6 @@ package api
 import (
 	"context"
 	"errors"
-	"fmt"
 	"maps"
 	"net/url"
 	"os"
@@ -267,18 +266,31 @@ func (s *Server) FindBrowserLogins(ctx context.Context, req *keepassgov1.FindBro
 	if locked {
 		return nil, status.Error(codes.FailedPrecondition, "vault is locked")
 	}
-	displayModel := visibleModel(model)
 	token, err := s.authenticateRequest(ctx)
 	if err != nil {
 		return nil, err
 	}
 	pageHost, err := normalizedBrowserHost(req.GetPageUrl())
 	if err != nil {
-		return nil, status.Error(codes.InvalidArgument, err.Error())
+		return nil, err
 	}
+	matches := rankBrowserMatches(model, pageHost, func(resource apitokens.Resource) apitokens.Decision {
+		return evaluateAuthorization(model, token, apitokens.OperationListEntries, resource)
+	})
+	out, err := authorizedBrowserMatches(matches, func(candidate rankedBrowserMatch) error {
+		_, err := s.authorizeResourceRequest(ctx, token, apitokens.OperationListEntries, candidate.resource)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	auditBrowserMatches(s.audit, token, pageHost, len(out))
+	return &keepassgov1.FindBrowserLoginsResponse{Matches: out}, nil
+}
 
+func rankBrowserMatches(model vault.Model, pageHost string, evaluate func(apitokens.Resource) apitokens.Decision) []rankedBrowserMatch {
 	var matches []rankedBrowserMatch
-	for _, entry := range displayModel.Entries {
+	for _, entry := range visibleModel(model).Entries {
 		quality, score := classifyBrowserEntry(pageHost, entry)
 		if score == 0 {
 			continue
@@ -295,7 +307,7 @@ func (s *Server) FindBrowserLogins(ctx context.Context, req *keepassgov1.FindBro
 			},
 			score:    score,
 			resource: resource,
-			decision: evaluateAuthorization(model, token, apitokens.OperationListEntries, resource),
+			decision: evaluate(resource),
 		})
 	}
 	slices.SortFunc(matches, func(a, b rankedBrowserMatch) int {
@@ -310,13 +322,13 @@ func (s *Server) FindBrowserLogins(ctx context.Context, req *keepassgov1.FindBro
 			return strings.Compare(a.match.GetId(), b.match.GetId())
 		}
 	})
-	out, err := s.authorizedBrowserMatches(ctx, token, matches)
-	if err != nil {
-		return nil, err
-	}
-	switch len(out) {
+	return matches
+}
+
+func auditBrowserMatches(audit *apiaudit.Log, token apitokens.Token, pageHost string, count int) {
+	switch count {
 	case 1:
-		s.audit.Record(apiaudit.Event{
+		audit.Record(apiaudit.Event{
 			Type:       apiaudit.EventAutofillFound,
 			TokenID:    token.ID,
 			TokenName:  token.Name,
@@ -325,7 +337,7 @@ func (s *Server) FindBrowserLogins(ctx context.Context, req *keepassgov1.FindBro
 			Message:    "browser login match found for " + pageHost,
 		})
 	case 2, 3, 4, 5:
-		s.audit.Record(apiaudit.Event{
+		audit.Record(apiaudit.Event{
 			Type:       apiaudit.EventAutofillAmbiguous,
 			TokenID:    token.ID,
 			TokenName:  token.Name,
@@ -334,10 +346,9 @@ func (s *Server) FindBrowserLogins(ctx context.Context, req *keepassgov1.FindBro
 			Message:    "browser login search returned multiple matches for " + pageHost,
 		})
 	}
-	return &keepassgov1.FindBrowserLoginsResponse{Matches: out}, nil
 }
 
-func (s *Server) authorizedBrowserMatches(ctx context.Context, token apitokens.Token, matches []rankedBrowserMatch) ([]*keepassgov1.BrowserLoginMatch, error) {
+func authorizedBrowserMatches(matches []rankedBrowserMatch, approve func(rankedBrowserMatch) error) ([]*keepassgov1.BrowserLoginMatch, error) {
 	out := make([]*keepassgov1.BrowserLoginMatch, 0, len(matches))
 	for _, match := range matches {
 		if match.decision == apitokens.DecisionAllow {
@@ -351,15 +362,15 @@ func (s *Server) authorizedBrowserMatches(ctx context.Context, token apitokens.T
 		if match.decision != apitokens.DecisionPrompt {
 			continue
 		}
-		if _, err := s.authorizeResourceRequest(ctx, token, apitokens.OperationListEntries, match.resource); err != nil {
+		if err := approve(match); err != nil {
 			return nil, err
 		}
-		return s.authorizedBrowserMatchesWithinPath(ctx, token, matches, match.resource.Path)
+		return authorizedBrowserMatchesWithinPath(matches, match.resource.Path)
 	}
 	return out, nil
 }
 
-func (s *Server) authorizedBrowserMatchesWithinPath(_ context.Context, _ apitokens.Token, matches []rankedBrowserMatch, path []string) ([]*keepassgov1.BrowserLoginMatch, error) {
+func authorizedBrowserMatchesWithinPath(matches []rankedBrowserMatch, path []string) ([]*keepassgov1.BrowserLoginMatch, error) {
 	out := make([]*keepassgov1.BrowserLoginMatch, 0, len(matches))
 	for _, match := range matches {
 		if len(path) > len(match.resource.Path) {
@@ -389,19 +400,36 @@ func (s *Server) GetBrowserCredential(ctx context.Context, req *keepassgov1.GetB
 	if err != nil {
 		return nil, status.Error(codes.NotFound, err.Error())
 	}
-	if pageURL := strings.TrimSpace(req.GetPageUrl()); pageURL != "" {
-		pageHost, err := normalizedBrowserHost(pageURL)
-		if err != nil {
-			return nil, status.Error(codes.InvalidArgument, err.Error())
-		}
-		if _, score := classifyBrowserEntry(pageHost, entry); score == 0 {
-			return nil, status.Error(codes.InvalidArgument, "entry url does not match requested page")
-		}
+	if err := validateBrowserCredentialPage(entry, req.GetPageUrl()); err != nil {
+		return nil, err
 	}
 	return s.browserCredential(ctx, token, entry)
 }
 
+func validateBrowserCredentialPage(entry vault.Entry, pageURL string) error {
+	if strings.TrimSpace(pageURL) != "" {
+		pageHost, err := normalizedBrowserHost(pageURL)
+		if err != nil {
+			return err
+		}
+		if _, score := classifyBrowserEntry(pageHost, entry); score == 0 {
+			return status.Error(codes.InvalidArgument, "entry url does not match requested page")
+		}
+	}
+	return nil
+}
+
 func (s *Server) browserCredential(ctx context.Context, token apitokens.Token, entry vault.Entry) (*keepassgov1.GetBrowserCredentialResponse, error) {
+	resource, details, operations := browserCredentialAuthorization(entry)
+	for _, op := range operations {
+		if _, err := s.authorizeResourceRequestWithDetails(ctx, token, op, resource, details); err != nil {
+			return nil, err
+		}
+	}
+	return browserCredentialResponse(s.audit, token, resource, entry), nil
+}
+
+func browserCredentialAuthorization(entry vault.Entry) (apitokens.Resource, apiapproval.Details, []apitokens.Operation) {
 	resource := apitokens.Resource{
 		Kind:        apitokens.ResourceEntry,
 		EntryID:     entry.ID,
@@ -413,20 +441,19 @@ func (s *Server) browserCredential(ctx context.Context, token apitokens.Token, e
 		TargetName: entry.Title,
 		TargetPath: entry.Path,
 	}
+	var operations []apitokens.Operation
 	if strings.TrimSpace(entry.Username) != "" {
-		if _, err := s.authorizeResourceRequestWithDetails(ctx, token, apitokens.OperationCopyUsername, resource, details); err != nil {
-			return nil, err
-		}
+		operations = append(operations, apitokens.OperationCopyUsername)
 	}
-	if _, err := s.authorizeResourceRequestWithDetails(ctx, token, apitokens.OperationCopyPassword, resource, details); err != nil {
-		return nil, err
-	}
+	operations = append(operations, apitokens.OperationCopyPassword)
 	if strings.TrimSpace(entry.URL) != "" {
-		if _, err := s.authorizeResourceRequestWithDetails(ctx, token, apitokens.OperationCopyURL, resource, details); err != nil {
-			return nil, err
-		}
+		operations = append(operations, apitokens.OperationCopyURL)
 	}
-	s.audit.Record(apiaudit.Event{
+	return resource, details, operations
+}
+
+func browserCredentialResponse(audit *apiaudit.Log, token apitokens.Token, resource apitokens.Resource, entry vault.Entry) *keepassgov1.GetBrowserCredentialResponse {
+	audit.Record(apiaudit.Event{
 		Type:       apiaudit.EventAutofillFound,
 		TokenID:    token.ID,
 		TokenName:  token.Name,
@@ -440,7 +467,7 @@ func (s *Server) browserCredential(ctx context.Context, token apitokens.Token, e
 		Username: entry.Username,
 		Password: entry.Password,
 		Url:      entry.URL,
-	}, nil
+	}
 }
 
 func browserCredentialAuditMessage(entry vault.Entry) string {
@@ -1118,11 +1145,11 @@ func findMutableEntryByID(model *vault.Model, id string) (vault.Entry, int, erro
 func normalizedBrowserHost(raw string) (string, error) {
 	parsed, err := url.Parse(strings.TrimSpace(raw))
 	if err != nil {
-		return "", fmt.Errorf("parse page url: %w", err)
+		return "", status.Error(codes.InvalidArgument, "invalid page url")
 	}
 	host := strings.ToLower(parsed.Hostname())
 	if host == "" {
-		return "", fmt.Errorf("page url must include a hostname")
+		return "", status.Error(codes.InvalidArgument, "page url must include a hostname")
 	}
 	return host, nil
 }

@@ -129,9 +129,6 @@ func TestHostedServerDoesNotRouteUnsupportedRPCs(t *testing.T) {
 	if _, err := server.OpenRemoteVault(t.Context(), nil); status.Code(err) != codes.Unimplemented {
 		t.Errorf("OpenRemoteVault: code = %v, want Unimplemented", status.Code(err))
 	}
-	if _, err := server.GetBrowserCredential(t.Context(), nil); status.Code(err) != codes.Unimplemented {
-		t.Errorf("GetBrowserCredential: code = %v, want Unimplemented", status.Code(err))
-	}
 	if _, err := server.UpsertEntry(t.Context(), nil); status.Code(err) != codes.Unimplemented {
 		t.Errorf("UpsertEntry: code = %v, want Unimplemented", status.Code(err))
 	}

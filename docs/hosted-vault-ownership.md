@@ -60,8 +60,16 @@ plaintext bearer, or master key. Detach and shutdown discard the authorization
 view. Attach and unlock publish a fresh view from the new model.
 
 [NewHostedServer](../internal/api/hosted_server.go) provides a separate service
-for status and local open, save, lock, and unlock. The other RPCs and permanent
-approval decisions return `Unimplemented` in this service.
+for status, local open/save/lock/unlock, and browser login discovery and
+credential retrieval. Browser token and policy checks, URL matching, and
+per-field approval decisions start from one immutable publication. Credential
+retrieval drops the decoded model across prompts and reads the selected entry
+only from that same version afterward. Both browser RPCs recheck version,
+cancellation, and token expiry before returning results.
+
+The other RPCs and both permanent approval outcomes return `Unimplemented`.
+Remembered allow or deny decisions neither write a rule nor grant one-time
+access; they require owned, version-bound rule persistence before cutover.
 [StartHost](../internal/api/host.go) continues to use the legacy service.
 
 Use the existing bearer checks for locked status and the existing manage-vault
