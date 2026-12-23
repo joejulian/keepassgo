@@ -1219,6 +1219,10 @@ func (m *Manager) mergedToPeer(other vault.Model) (vault.Model, vault.Model, err
 		return vault.Model{}, vault.Model{}, err
 	}
 	merged := mergePeerModels(tree.Local, tree.Peer)
+	merged.RemoteProfiles, err = mergeRemoteProfiles(nil, current.RemoteProfiles, other.RemoteProfiles, false)
+	if err != nil {
+		return vault.Model{}, vault.Model{}, err
+	}
 	if !other.HasGroupRoot() {
 		copyTreeLayout(&merged, current)
 	}
@@ -1277,6 +1281,10 @@ func (m *Manager) mergedFromPeer(other vault.Model) (vault.Model, error) {
 		return vault.Model{}, err
 	}
 	merged := mergePeerModels(tree.Local, tree.Peer)
+	merged.RemoteProfiles, err = mergeRemoteProfiles(nil, current.RemoteProfiles, other.RemoteProfiles, false)
+	if err != nil {
+		return vault.Model{}, err
+	}
 	copyTreeLayout(&merged, current)
 	return checkedGroupMerge(merged)
 }
@@ -1352,7 +1360,12 @@ func mergeGroupAwareModels(base, local, latest vault.Model) (vault.Model, error)
 	if err != nil {
 		return vault.Model{}, err
 	}
-	return checkedGroupMerge(mergeModels(tree.Base, tree.Local, tree.Peer))
+	merged := mergeModels(tree.Base, tree.Local, tree.Peer)
+	merged.RemoteProfiles, err = mergeRemoteProfiles(base.RemoteProfiles, local.RemoteProfiles, latest.RemoteProfiles, true)
+	if err != nil {
+		return vault.Model{}, err
+	}
+	return checkedGroupMerge(merged)
 }
 
 func checkedGroupMerge(merged vault.Model) (vault.Model, error) {

@@ -257,6 +257,11 @@ func checkAdoptPushedRevision(t *testing.T, omitPutETag bool) {
 
 	// Remote setup persists local changes between the push and adoption.
 	model := currentGroupReviewModel(t, local)
+	profile := vault.RemoteProfile{
+		ID: "bellagio", Name: "Bellagio rehearsal", Backend: vault.RemoteBackendWebDAV,
+		BaseURL: "https://dav.example.invalid", Path: path,
+	}
+	model.UpsertRemoteProfile(profile)
 	if err := model.CreateGroup([]string{"keepass"}, "Rehearsal"); err != nil {
 		t.Fatal(err)
 	}
@@ -303,6 +308,13 @@ func checkAdoptPushedRevision(t *testing.T, omitPutETag bool) {
 	kdbxGroupAt(t, saved, "Bellagio", "Rehearsal")
 	if !slices.Contains(currentGroupReviewModel(t, local).ChildGroups([]string{"keepass"}), "Lookouts") {
 		t.Error("Synchronize() did not reconcile the peer group into the local model")
+	}
+	reopened, err := vault.LoadKDBXWithKey(bytes.NewReader(peer.image), key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := reopened.RemoteProfileByID(profile.ID); err != nil || got != profile {
+		t.Errorf("remote profile after conflict, retry and reopen = %v, error %v; want the configured profile", got, err)
 	}
 }
 
