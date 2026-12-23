@@ -1555,6 +1555,10 @@ func (u *ui) primaryContent(gtx layout.Context) layout.Dimensions {
 		return u.lifecycleScreen(gtx)
 	case u.shouldUseLockedSinglePane():
 		return u.detailPanel(gtx)
+	case u.usesCompactViewport() && u.state.Section == appstate.SectionAbout:
+		u.phoneSpan = 0
+		gtx.Constraints.Min = gtx.Constraints.Max
+		return u.detailPanel(gtx)
 	case !u.shouldShowDetailPane():
 		if u.usesCompactViewport() {
 			return u.listPanel(gtx)
