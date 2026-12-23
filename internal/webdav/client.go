@@ -21,6 +21,8 @@ type Client struct {
 	Password   string
 }
 
+// Open returns no content on error. If an OK response was received before a
+// body read error, Version still describes its headers, not a verified image.
 func (c Client) Open(path string) ([]byte, Version, error) {
 	req, err := http.NewRequest(http.MethodGet, c.url(path), nil)
 	if err != nil {
@@ -38,12 +40,13 @@ func (c Client) Open(path string) ([]byte, Version, error) {
 		return nil, Version{}, fmt.Errorf("GET %s: unexpected status %d", path, resp.StatusCode)
 	}
 
+	version := Version{ETag: resp.Header.Get("ETag")}
 	content, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return nil, Version{}, fmt.Errorf("read %s: %w", path, err)
+		return nil, version, fmt.Errorf("read %s: %w", path, err)
 	}
 
-	return content, Version{ETag: resp.Header.Get("ETag")}, nil
+	return content, version, nil
 }
 
 func (c Client) Save(path string, content io.Reader, version Version) (Version, error) {

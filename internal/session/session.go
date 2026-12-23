@@ -50,6 +50,9 @@ type Manager struct {
 	// remoteImage is the exact persisted remote revision, even if it can no
 	// longer be used as a merge baseline. Like baseline, it is immutable.
 	remoteImage []byte
+	// previousRemoteKey opens the configured peer until the rotated key is
+	// published. It is never persisted or retained across a full lock.
+	previousRemoteKey *vault.MasterKey
 	// Adopted targets and targets that supplied a strong ETag must keep
 	// using conditional writes, even when PUT omits the next strong tag.
 	requireRemoteETag bool
@@ -267,6 +270,7 @@ func (m *Manager) Create(model vault.Model, key vault.MasterKey) error {
 	m.vaultRoot = root
 	m.encoded = encoded.Bytes()
 	m.baseline = nil
+	m.clearPreviousRemoteKey()
 	m.lastRemotePush = nil
 	m.locked = false
 	m.warning = ""
@@ -366,16 +370,21 @@ func (m *Manager) SaveRemote() error {
 }
 
 func (m *Manager) recordRemoteRevision(image []byte, version webdav.Version) {
+	m.clearPreviousRemoteKey()
 	m.remoteImage, m.remoteVersion = image, version
 	m.observeRemoteVersion(version)
 }
 
 // observeRemoteVersion latches the requirement without adopting an ETag for
 // a revision not yet known to match this session's persisted bytes.
-func (m *Manager) observeRemoteVersion(version webdav.Version) bool {
-	strong := isStrongWebDAVETag(version.ETag)
-	m.requireRemoteETag = m.requireRemoteETag || strong
-	return strong
+func (m *Manager) observeRemoteVersion(version webdav.Version) {
+	m.requireRemoteETag = m.requireRemoteETag || isStrongWebDAVETag(version.ETag)
+}
+
+func (m *Manager) openConfiguredRemote() ([]byte, webdav.Version, error) {
+	image, version, err := m.remoteClient.Open(m.remotePath)
+	m.observeRemoteVersion(version)
+	return image, version, err
 }
 
 func (m *Manager) expectedRemoteWriteVersion() (webdav.Version, error) {
@@ -384,7 +393,7 @@ func (m *Manager) expectedRemoteWriteVersion() (webdav.Version, error) {
 	}
 	// A GET-only ETag is safe to use for a direct save only if the
 	// fetched file is the exact persisted revision, not an unsaved snapshot.
-	image, version, err := m.remoteClient.Open(m.remotePath)
+	image, version, err := m.openConfiguredRemote()
 	if err != nil {
 		return webdav.Version{}, fmt.Errorf("verify remote %s before save: %w", m.remotePath, err)
 	}
@@ -516,10 +525,14 @@ func (m *Manager) ApplyPreparedSynchronization(prepared PreparedSynchronization)
 		m.baseline = next.baseline
 		m.remoteImage = next.remoteImage
 		m.remoteVersion = next.remoteVersion
+		if next.previousRemoteKey == nil {
+			m.clearPreviousRemoteKey()
+		}
 		m.requireRemoteETag = requireRemoteETag
 		m.lockedSettings = next.SecuritySettings()
 		return nil
 	}
+	m.clearPreviousRemoteKey()
 	*m = *next
 	m.requireRemoteETag = requireRemoteETag
 	m.syncDraftID = ""
@@ -575,6 +588,10 @@ func (m *Manager) cloneForBackground() Manager {
 	clone.model = cloneModel(m.model)
 	clone.encoded = slices.Clone(m.encoded)
 	clone.key.KeyFileData = slices.Clone(m.key.KeyFileData)
+	if m.previousRemoteKey != nil {
+		key := cloneMasterKey(*m.previousRemoteKey)
+		clone.previousRemoteKey = &key
+	}
 	if m.config != nil {
 		// Lock can clear the live passkey vault key while this already
 		// authorized snapshot is still running. Do not share key storage.
@@ -801,7 +818,16 @@ func (m *Manager) clearQuickUnlockKey() {
 	m.key.Password = ""
 	clear(m.key.KeyFileData)
 	m.key.KeyFileData = nil
+	m.clearPreviousRemoteKey()
 	m.quickLocked = false
+}
+
+func (m *Manager) clearPreviousRemoteKey() {
+	if m.previousRemoteKey != nil {
+		clear(m.previousRemoteKey.KeyFileData)
+		*m.previousRemoteKey = vault.MasterKey{}
+		m.previousRemoteKey = nil
+	}
 }
 
 func (m *Manager) dropDecodedConfig() {
@@ -1026,6 +1052,7 @@ func (m *Manager) ApplyPreparedLocalOpen(prepared PreparedLocalOpen) {
 	m.remotePath = ""
 	m.remoteVersion = webdav.Version{}
 	m.remoteImage = nil
+	m.clearPreviousRemoteKey()
 	m.requireRemoteETag = false
 	m.lastRemotePush = nil
 	m.warning = prepared.Warning
@@ -1083,13 +1110,28 @@ func (m *Manager) ChangeMasterKey(key vault.MasterKey) error {
 	if err := vault.SaveKDBXWithConfigAndKey(&encoded, model, key, config); err != nil {
 		return fmt.Errorf("encode vault with updated master key: %w", err)
 	}
+	// Rekey the common ancestor separately from the current revision. In
+	// particular, unsaved local edits must not become part of the ancestor.
+	var baseline []byte
+	if len(m.baseline) != 0 {
+		base, baseConfig, err := vault.LoadKDBXWithConfig(bytes.NewReader(m.baseline), m.key)
+		if err != nil {
+			return fmt.Errorf("decode merge baseline for master key change: %w", err)
+		}
+		baseline, err = encodeModelWithConfig(base, key, baseConfig)
+		if err != nil {
+			return fmt.Errorf("rekey merge baseline: %w", err)
+		}
+	}
 
+	if !m.locked && m.IsRemote() && m.previousRemoteKey == nil {
+		previous := cloneMasterKey(m.key)
+		m.previousRemoteKey = &previous
+	}
 	m.key = cloneMasterKey(key)
 	m.config = config
 	m.encoded = encoded.Bytes()
-	// The persisted revision cannot be decoded as a merge baseline with the
-	// new key, but remoteImage still identifies it for an exact-byte GET check.
-	m.baseline = nil
+	m.baseline = baseline
 	m.lastRemotePush = nil
 	if m.locked {
 		m.clearQuickUnlockKey()
@@ -1203,16 +1245,24 @@ func (m *Manager) synchronizeRemote() error {
 		return err
 	}
 
-	content, version, err := m.remoteClient.Open(m.remotePath)
+	content, version, err := m.openConfiguredRemote()
 	if err != nil {
 		return fmt.Errorf("open remote %s for synchronize: %w", m.remotePath, err)
 	}
-	strong := m.observeRemoteVersion(version)
-	if m.requireRemoteETag && !strong {
+	if m.requireRemoteETag && !isStrongWebDAVETag(version.ETag) {
 		return fmt.Errorf("cannot synchronize remote %s without a strong ETag: %w", m.remotePath, webdav.ErrConflict)
 	}
 
-	latest, config, err := vault.LoadKDBXWithConfig(bytes.NewReader(content), m.key)
+	readKey := m.key
+	if m.previousRemoteKey != nil {
+		readKey = *m.previousRemoteKey
+	}
+	latest, config, err := vault.LoadKDBXWithConfig(bytes.NewReader(content), readKey)
+	if m.previousRemoteKey != nil && errors.Is(err, vault.ErrInvalidMasterKey) {
+		// The peer may already have the rotated key, e.g. if a prior
+		// write succeeded but its response was interrupted.
+		latest, config, err = vault.LoadKDBXWithConfig(bytes.NewReader(content), m.key)
+	}
 	if err != nil {
 		return fmt.Errorf("decode remote %s for synchronize: %w", m.remotePath, err)
 	}
@@ -1231,6 +1281,10 @@ func (m *Manager) synchronizeRemote() error {
 		return err
 	}
 	merged = normalizeUnderRoot(merged, m.vaultRoot)
+	if m.previousRemoteKey != nil {
+		// Keep the current protection settings, not the pre-rotation peer's.
+		config = m.config
+	}
 	var encoded bytes.Buffer
 	if err := vault.SaveKDBXWithConfigAndKey(&encoded, merged, m.key, config); err != nil {
 		return fmt.Errorf("encode synchronized remote vault: %w", err)
@@ -1389,11 +1443,10 @@ func (m *Manager) persistMergedToCurrentSource(merged vault.Model) error {
 		if version.ETag == "" {
 			// Some servers only return the revision on GET. Never adopt
 			// a concurrent writer's ETag for our different image.
-			content, fetched, err := m.remoteClient.Open(m.remotePath)
+			content, fetched, err := m.openConfiguredRemote()
 			if err != nil {
 				return fmt.Errorf("reopen synchronized remote %s: %w", m.remotePath, err)
 			}
-			m.observeRemoteVersion(fetched)
 			if !bytes.Equal(content, encoded) {
 				return fmt.Errorf("remote %s changed after synchronization: %w", m.remotePath, webdav.ErrConflict)
 			}
