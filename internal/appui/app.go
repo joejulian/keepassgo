@@ -2264,7 +2264,9 @@ func (u *ui) lockedDetailChildren() []layout.FlexChild {
 			}),
 		)
 	}
-	children = append(children, layout.Rigid(u.unlockPanel))
+	children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+		return u.unlockPanel(gtx, !quickUnlock)
+	}))
 	return children
 }
 

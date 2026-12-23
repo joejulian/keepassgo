@@ -203,6 +203,21 @@ func passkeyTestContext() layout.Context {
 	return layout.Context{Ops: new(op.Ops), Constraints: layout.Exact(image.Pt(412, 915))}
 }
 
+func TestFullMasterKeyPanelOmitsDuplicatePasskeyControl(t *testing.T) {
+	u, _, _, _ := newPasskeyTestUI(t)
+	u.passkeySupported = true
+	without := u.unlockPanel(passkeyTestContext(), false)
+	with := u.unlockPanel(passkeyTestContext(), true)
+	if with.Size.Y <= without.Size.Y {
+		t.Fatalf("full-key panel height with passkey = %d, without = %d", with.Size.Y, without.Size.Y)
+	}
+	u.passkeySupported = false
+	unavailable := u.unlockPanel(passkeyTestContext(), true)
+	if unavailable.Size != without.Size {
+		t.Fatalf("full-key panel dimensions without passkey = %v, unavailable = %v", without.Size, unavailable.Size)
+	}
+}
+
 func assertAuthenticatorAttachment(t *testing.T, requestJSON, want string) {
 	t.Helper()
 	var request struct {

@@ -1246,7 +1246,7 @@ func selectorEditorHelp(th *material.Theme, label, help string, editor *widget.E
 	}
 }
 
-func (u *ui) unlockPanel(gtx layout.Context) layout.Dimensions {
+func (u *ui) unlockPanel(gtx layout.Context, includePasskey bool) layout.Dimensions {
 	targetLabel := "Locked vault"
 	targetValue := "Unlock the active vault to continue."
 	changeLabel := "Open Different Vault"
@@ -1320,12 +1320,17 @@ func (u *ui) unlockPanel(gtx layout.Context) layout.Dimensions {
 			return tonedButton(gtx, u.theme, &u.unlockVault, "Unlock")
 		}),
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-			if !u.passkeySupported {
+			if !includePasskey || !u.passkeySupported {
 				return layout.Dimensions{}
 			}
 			return layout.Spacer{Height: unit.Dp(6)}.Layout(gtx)
 		}),
-		layout.Rigid(u.passkeyUnlockButton),
+		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+			if !includePasskey {
+				return layout.Dimensions{}
+			}
+			return u.passkeyUnlockButton(gtx)
+		}),
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 			if u.mode != "desktop" {
 				return layout.Dimensions{}
