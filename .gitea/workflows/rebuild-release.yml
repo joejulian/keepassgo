@@ -13,7 +13,6 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  GO_VERSION: "1.26.1"
   ANDROID_SDK_ROOT: /opt/android-sdk
   ANDROID_NDK_ROOT: /opt/android-sdk/ndk
   ORIGINAL_APK_CERT_SHA256: 78c608c54795c11a6899aa51a5c4b9ba9cf44674eb25a97db8fd436061657bd5
@@ -91,7 +90,8 @@ jobs:
       - name: Setup Go
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version: ${{ env.GO_VERSION }}
+          # Select the toolchain from trusted tooling, not the historical tag.
+          go-version-file: release-tools/go.mod
           cache: false
 
       - name: Plan pinned Gio checkouts
