@@ -36,11 +36,13 @@ func (lane documentReaderLane) open(ctx context.Context, lifetime, idle time.Dur
 		<-lane
 		return nil, err
 	}
-	ctx, expire := context.WithTimeoutCause(ctx, lifetime, documentReadTimeout())
+	ctx, expire := context.WithTimeoutCause(ctx, lifetime, &documentReadTerminal{documentReadTimeout()})
 	ctx, stop := context.WithCancelCause(ctx)
 	stream := &documentWorkerStream{
-		name: source.name, idle: idle, done: ctx.Done(), stop: stop,
-		cause: func() error { return context.Cause(ctx) }, jobs: make(chan documentReadJob),
+		name: source.name, idle: idle, done: ctx.Done(),
+		stop:  func(err error) { stop(&documentReadTerminal{err}) },
+		cause: func() error { return documentReadCause(ctx) },
+		jobs:  make(chan documentReadJob),
 	}
 	go func() {
 		defer func() { <-lane }()
@@ -63,6 +65,21 @@ func (lane documentReaderLane) open(ctx context.Context, lifetime, idle time.Dur
 	return stream, nil
 }
 
+// Only this transport tags its terminal causes. A parent's cause is never
+// exposed as a read result, even when it looks like EOF or a stream error.
+type documentReadTerminal struct{ error }
+
+func documentReadCause(ctx context.Context) error {
+	cause := context.Cause(ctx)
+	if cause == nil {
+		return nil
+	}
+	if terminal, ok := cause.(*documentReadTerminal); ok {
+		return terminal.error
+	}
+	return ctx.Err()
+}
+
 func documentReadTimeout() error {
 	return fmt.Errorf("%w: %w", ErrDocumentReadStream, context.DeadlineExceeded)
 }
@@ -82,7 +99,7 @@ type documentWorkerStream struct {
 	name  string
 	idle  time.Duration
 	done  <-chan struct{}
-	stop  context.CancelCauseFunc
+	stop  func(error)
 	cause func() error
 	jobs  chan documentReadJob
 }
@@ -112,7 +129,12 @@ func (d *documentWorkerStream) Read(p []byte) (int, error) {
 	select {
 	case chunk := <-job.result:
 		defer close(job.consumed)
-		if err := d.cause(); err != nil {
+		// Commit a terminal result before reporting it. Otherwise a parent
+		// cancellation could replace an EOF the caller has already observed.
+		if chunk.err != nil {
+			d.stop(chunk.err)
+		}
+		if err := d.cause(); err != chunk.err {
 			return 0, err
 		}
 		return copy(p, chunk.data), chunk.err
@@ -165,9 +187,5 @@ func (d *documentWorkerStream) serveJob(ctx context.Context, file io.Reader, job
 		return false
 	}
 	clear(scratch[:n])
-	if err != nil {
-		d.stop(err)
-		return false
-	}
-	return true
+	return err == nil
 }

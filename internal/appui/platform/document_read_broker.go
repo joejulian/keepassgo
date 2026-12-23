@@ -67,8 +67,9 @@ type documentReadResult struct {
 type documentReadRequest struct {
 	progress   chan documentReadPhase
 	result     chan documentReadResult
-	delivering bool            // Protected by the broker mutex.
-	ctx        context.Context // The JNI callback cannot receive a Go context directly.
+	phase      documentReadPhase // Protected by the broker mutex.
+	delivering bool              // Protected by the broker mutex.
+	ctx        context.Context   // The JNI callback cannot receive a Go context directly.
 }
 
 // documentReadBroker transfers at most one owned stream to the waiting Go
@@ -95,18 +96,29 @@ func (b *documentReadBroker) begin(ctx context.Context) (int64, *documentReadReq
 	return b.next, request
 }
 
-func (b *documentReadBroker) progress(id int64, phase documentReadPhase) {
+// progress acknowledges a new phase only while the Go request is active.
+func (b *documentReadBroker) progress(id int64, phase documentReadPhase) bool {
 	if phase != documentPickerTransition && phase != documentProviderOpening {
-		return
+		return false
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if request := b.pending[id]; request != nil {
-		select {
-		case request.progress <- phase:
-		default:
-		}
+	request := b.pending[id]
+	if request == nil || request.delivering || phase <= request.phase || request.ctx.Err() != nil {
+		return false
 	}
+	request.phase = phase
+	request.progress <- phase // The buffer can hold both distinct advances.
+	return true
+}
+
+// providerActive rechecks admission at each Java worker boundary without
+// holding the broker lock during any provider call.
+func (b *documentReadBroker) providerActive(id int64) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	request := b.pending[id]
+	return request != nil && request.phase == documentProviderOpening && !request.delivering && request.ctx.Err() == nil
 }
 
 // complete calls acquire only if the request still owns the result slot.
@@ -114,7 +126,7 @@ func (b *documentReadBroker) progress(id int64, phase documentReadPhase) {
 func (b *documentReadBroker) complete(id int64, acquire func(context.Context) documentReadResult) bool {
 	b.mu.Lock()
 	request := b.pending[id]
-	if request == nil || request.delivering {
+	if request == nil || request.delivering || request.ctx.Err() != nil {
 		b.mu.Unlock()
 		return false
 	}
@@ -141,7 +153,7 @@ func (b *documentReadBroker) complete(id int64, acquire func(context.Context) do
 func (b *documentReadBroker) fail(id int64, err error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if request := b.pending[id]; request != nil {
+	if request := b.pending[id]; request != nil && request.ctx.Err() == nil {
 		delete(b.pending, id)
 		request.result <- documentReadResult{err: err}
 	}

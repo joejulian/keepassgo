@@ -72,9 +72,12 @@ var androidDocumentReads documentReadBroker
 var androidDocumentReaders = make(documentReaderLane, 1)
 
 // ChooseReadDocument opens a one-shot Android document stream. The context
-// covers both the picker and the stream. Close retires the stream immediately;
-// physical release can wait on a blocked regular-file syscall. An occupied
-// reader slot fails closed. Name is untrusted display metadata, never a path.
+// covers both the picker and the stream. The caller must close the stream
+// when done, including on early exit, and enforce its own total byte limit.
+// The transport bounds read time and scratch space, not total bytes. Close
+// retires the stream immediately; physical release can wait on a blocked
+// regular-file syscall. An occupied reader slot fails closed. The stream's
+// Name method provides untrusted display metadata, never a path.
 func ChooseReadDocument(ctx context.Context, options DocumentReadOptions) (io.ReadCloser, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -154,8 +157,22 @@ func callDocumentActivity(id int64, mime string) error {
 }
 
 //export Java_org_julianfamily_keepassgo_DocumentReadPickerActivity_nativeProgress
-func Java_org_julianfamily_keepassgo_DocumentReadPickerActivity_nativeProgress(env *C.JNIEnv, class C.jclass, id C.jlong, phase C.jint) {
-	androidDocumentReads.progress(int64(id), documentReadPhase(phase))
+func Java_org_julianfamily_keepassgo_DocumentReadPickerActivity_nativeProgress(env *C.JNIEnv, class C.jclass, id C.jlong, phase C.jint) C.jboolean {
+	switch phase {
+	case C.jint(documentPickerTransition), C.jint(documentProviderOpening):
+		if androidDocumentReads.progress(int64(id), documentReadPhase(phase)) {
+			return 1
+		}
+	}
+	return 0
+}
+
+//export Java_org_julianfamily_keepassgo_DocumentReadPickerActivity_nativeProviderActive
+func Java_org_julianfamily_keepassgo_DocumentReadPickerActivity_nativeProviderActive(env *C.JNIEnv, class C.jclass, id C.jlong) C.jboolean {
+	if androidDocumentReads.providerActive(int64(id)) {
+		return 1
+	}
+	return 0
 }
 
 //export Java_org_julianfamily_keepassgo_DocumentReadPickerActivity_nativeFailure
