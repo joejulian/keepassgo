@@ -36,7 +36,6 @@ BUILD_RUNNER_LABEL = "keepassgo-android"
 SIGNING_RUNNER_LABEL = "keepassgo-signing"
 CHECKOUT_NODE24_PIN = "3d3c42e5aac5ba805825da76410c181273ba90b1"
 SETUP_GO_NODE24_PIN = "d8cbb8045d7f43706b9177cceb36c1f91a6644d5"
-BUNDLED_NODE_STEP_NAME = "Verify bundled Node 24"
 GIO_CHECKOUTS = {
     "Gio": ("gio", "gio-patched"),
     "gogio": ("gogio", "gio-cmd-patched"),
@@ -358,9 +357,9 @@ def main() -> None:
     ):
         raise AssertionError("publish-release does not depend on the release plan")
 
-    for path, expected_setup_go_steps, expected_checkout_steps in (
-        (WORKFLOW, 2, 8),
-        (REBUILD_WORKFLOW, 1, 5),
+    for path, expected_setup_go_steps, expected_checkout_steps, bundled_node in (
+        (WORKFLOW, 2, 8, 26),
+        (REBUILD_WORKFLOW, 1, 5, 24),
     ):
         contents = path.read_text(encoding="utf-8")
         if contents.count(COSIGN_INSTALL_COMMAND) != 1:
@@ -394,7 +393,7 @@ def main() -> None:
                 f"setup-node must not fetch a second Node runtime in {path}"
             )
         bundled_node_steps = re.findall(
-            rf"      - name: {BUNDLED_NODE_STEP_NAME}\n.*?(?=\n      - name:|\Z)",
+            rf"      - name: Verify bundled Node {bundled_node}\n.*?(?=\n      - name:|\Z)",
             contents,
             flags=re.DOTALL,
         )
@@ -405,7 +404,7 @@ def main() -> None:
         required_node_checks = {
             "set -euo pipefail",
             'node_version="$(node --version)"',
-            '[[ ! "${node_version}" =~ ^v24\\. ]]',
+            f'[[ ! "${{node_version}}" =~ ^v{bundled_node}\\. ]]',
             "npm --version",
         }
         if any(
@@ -413,7 +412,7 @@ def main() -> None:
             for step in bundled_node_steps
         ):
             raise AssertionError(
-                f"bundled Node 24 runtime is not strictly verified in {path}"
+                f"bundled Node {bundled_node} runtime is not strictly verified in {path}"
             )
 
         if (

@@ -27,7 +27,7 @@ jobs:
   release-plan:
     runs-on: keepassgo-android
     container:
-      image: ghcr.io/joejulian/container-images/android-actions-runner:1.29.0-node24.22.1.buildtools.37.0.0@sha256:6986593595af3685bf855e31a87fb88b35ae310071b0d0b19b143ceb01c7d46a
+      image: ghcr.io/joejulian/container-images/android-actions-runner:1.29.0-node26.12.1.buildtools.37.0.0.sdk.36.ndk.30.0.16248370@sha256:4c9f0e8e447775dbcdf89028798820b238bb916f7c8e32984b07f0c56938ead5
     outputs:
       mode: ${{ steps.plan.outputs.mode }}
     steps:
@@ -62,7 +62,7 @@ jobs:
     if: needs.release-plan.outputs.mode != 'skip-generated-tag'
     runs-on: keepassgo-android
     container:
-      image: ghcr.io/joejulian/container-images/android-actions-runner:1.29.0-node24.22.1.buildtools.37.0.0@sha256:6986593595af3685bf855e31a87fb88b35ae310071b0d0b19b143ceb01c7d46a
+      image: ghcr.io/joejulian/container-images/android-actions-runner:1.29.0-node26.12.1.buildtools.37.0.0.sdk.36.ndk.30.0.16248370@sha256:4c9f0e8e447775dbcdf89028798820b238bb916f7c8e32984b07f0c56938ead5
     outputs:
       validated: ${{ steps.validation.outputs.validated }}
     steps:
@@ -156,13 +156,13 @@ jobs:
           python3 scripts/workflow_secret_boundary_test.py
           python3 -m unittest -v scripts/test_prepare_ci_gio.py
 
-      - name: Verify bundled Node 24
+      - name: Verify bundled Node 26
         shell: bash
         run: |
           set -euo pipefail
           node_version="$(node --version)"
-          if [[ ! "${node_version}" =~ ^v24\. ]]; then
-            printf 'Expected bundled Node 24, got %s\n' "${node_version}" >&2
+          if [[ ! "${node_version}" =~ ^v26\. ]]; then
+            printf 'Expected bundled Node 26, got %s\n' "${node_version}" >&2
             exit 1
           fi
           npm --version
@@ -251,7 +251,7 @@ jobs:
     needs: lint-test
     runs-on: keepassgo-android
     container:
-      image: ghcr.io/joejulian/container-images/android-actions-runner:1.29.0-node24.22.1.buildtools.37.0.0@sha256:6986593595af3685bf855e31a87fb88b35ae310071b0d0b19b143ceb01c7d46a
+      image: ghcr.io/joejulian/container-images/android-actions-runner:1.29.0-node26.12.1.buildtools.37.0.0.sdk.36.ndk.30.0.16248370@sha256:4c9f0e8e447775dbcdf89028798820b238bb916f7c8e32984b07f0c56938ead5
     outputs:
       inputs_manifest_sha256: ${{ steps.package.outputs.inputs_manifest_sha256 }}
     steps:
@@ -272,7 +272,7 @@ jobs:
           persist-credentials: false
 
       - name: Generate SBOM
-        uses: anchore/sbom-action@e22c389904149dbc22b58101806040fa8d37a610 # v0
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
         with:
           format: spdx-json
           output-file: keepassgo-source.spdx.json
@@ -325,13 +325,13 @@ jobs:
           distribution: temurin
           java-version: "25"
 
-      - name: Verify bundled Node 24
+      - name: Verify bundled Node 26
         shell: bash
         run: |
           set -euo pipefail
           node_version="$(node --version)"
-          if [[ ! "${node_version}" =~ ^v24\. ]]; then
-            printf 'Expected bundled Node 24, got %s\n' "${node_version}" >&2
+          if [[ ! "${node_version}" =~ ^v26\. ]]; then
+            printf 'Expected bundled Node 26, got %s\n' "${node_version}" >&2
             exit 1
           fi
           npm --version
