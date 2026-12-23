@@ -197,6 +197,13 @@ func (u *ui) saveAction() error {
 	if u.hasUnsavedEntryChanges() {
 		return errors.New("save the entry draft before saving the vault")
 	}
+	if !u.currentSessionIsRemote() {
+		if binding, ok := u.selectedVaultRemoteBinding(); ok {
+			if err := checkLocalBindingTarget(u.state.Session, binding.LocalVaultPath, u.selectedAutoSyncExclusions(binding)); err != nil {
+				return err
+			}
+		}
+	}
 	if err := u.state.Save(); err != nil {
 		return err
 	}
@@ -509,7 +516,7 @@ func (u *ui) startSynchronize(draft *vault.Entry) {
 		}
 	}
 
-	selectedID := u.state.SelectedEntryID
+	var selectedID string
 	if draft != nil {
 		var err error
 		selectedID, err = u.stageSynchronizationDraft(manager, *draft)
@@ -518,12 +525,16 @@ func (u *ui) startSynchronize(draft *vault.Entry) {
 			return
 		}
 	}
+	exclusions := u.selectedAutoSyncExclusions(binding)
 	u.runBackgroundAction("synchronize vault", func() (func() error, error) {
 		var (
 			prepared session.PreparedSynchronization
 			err      error
 		)
 		if hasBinding {
+			if err := checkLocalBindingTarget(manager, binding.LocalVaultPath, exclusions); err != nil {
+				return nil, err
+			}
 			prepared, err = session.PrepareRemoteBindingSynchronization(manager, webdav.Client{
 				BaseURL:  resolved.Profile.BaseURL,
 				Username: resolved.Credentials.Username,
@@ -532,25 +543,13 @@ func (u *ui) startSynchronize(draft *vault.Entry) {
 		} else {
 			prepared, err = session.PrepareSynchronization(manager)
 		}
-		if err != nil {
+		if !prepared.Ready() {
 			return nil, err
 		}
 		return func() error {
-			if u.state.Session != liveManager {
-				return errors.New("vault changed before synchronization finished")
+			if applyErr := u.applySynchronization(liveManager, prepared, err, selectedID); applyErr != nil || liveManager.IsLocked() {
+				return applyErr
 			}
-			liveManager.ApplyPreparedSynchronization(prepared)
-			u.state.Dirty = false
-			if liveManager.IsLocked() {
-				return nil
-			}
-			if draft != nil {
-				u.state.SelectedEntryID = selectedID
-			}
-			u.editingEntry = false
-			u.clearPendingEntryTransition()
-			u.filter()
-			u.loadSelectedEntryIntoEditor()
 			if hasBinding {
 				if err := u.reapplyResolvedRemoteBinding(binding, resolved); err != nil {
 					return err
@@ -561,6 +560,26 @@ func (u *ui) startSynchronize(draft *vault.Entry) {
 			return nil
 		}, nil
 	})
+}
+
+func (u *ui) applySynchronization(live *session.Manager, prepared session.PreparedSynchronization, syncErr error, selectedID string) error {
+	if u.state.Session != live {
+		return errors.New("vault changed before synchronization finished")
+	}
+	live.ApplyPreparedSynchronization(prepared)
+	u.state.Dirty = errors.Is(syncErr, session.ErrLocalVaultNotDurable)
+	if !live.IsLocked() {
+		if selectedID != "" {
+			u.state.SelectedEntryID = selectedID
+		}
+		u.editingEntry = false
+		u.clearPendingEntryTransition()
+		u.filter()
+		u.loadSelectedEntryIntoEditor()
+	}
+	// A visible merge must be applied, but the caller must not treat a
+	// durability failure as success or follow it with another save.
+	return syncErr
 }
 
 func (u *ui) stageSynchronizationDraft(manager *session.Manager, draft vault.Entry) (string, error) {
@@ -658,9 +677,15 @@ func (u *ui) advancedSyncAction() error {
 	default:
 		err = u.advancedSyncFromAction()
 	}
-	if err == nil && u.editingEntry {
+	visible := errors.Is(err, session.ErrLocalVaultNotDurable)
+	if visible {
+		u.filter()
+	}
+	if (err == nil || visible) && u.editingEntry {
 		u.editingEntry = false
 		u.clearPendingEntryTransition()
+		u.loadSelectedEntryIntoEditor()
+	} else if visible {
 		u.loadSelectedEntryIntoEditor()
 	}
 	return err

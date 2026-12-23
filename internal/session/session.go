@@ -48,13 +48,14 @@ type Manager struct {
 	remoteVersion webdav.Version
 	// An adopted push uses conditional writes even if the server only
 	// supplies an ETag on GET.
-	requireRemoteETag  bool
-	lastRemotePush     *remotePushRevision
-	localCachePath     string
-	localCacheRevision localVaultRevision
-	warning            string
-	syncDraftID        string
-	syncTemplate       bool
+	requireRemoteETag    bool
+	lastRemotePush       *remotePushRevision
+	localCachePath       string
+	localCacheRevision   localVaultRevision
+	warning              string
+	syncDraftID          string
+	syncTemplate         bool
+	publishDetachedVault func(staged, destination string) (published bool, err error)
 }
 
 // A successful push is a common revision for its target, even if setup
@@ -73,7 +74,7 @@ type PreparedLocalOpen struct {
 	Encoded   []byte
 	VaultRoot string
 	Warning   string
-	target    string
+	revision  localVaultRevision
 }
 
 type PreparedRemoteOpen struct {
@@ -102,7 +103,12 @@ type PreparedUnlock struct {
 // transferred back to the UI thread after background synchronization.
 type PreparedSynchronization struct {
 	manager Manager
+	ready   bool
 }
+
+// Ready reports whether the result must be applied, even if durability
+// could not be confirmed for a visible local replacement.
+func (p PreparedSynchronization) Ready() bool { return p.ready }
 
 func (m *Manager) SecuritySettings() vault.SecuritySettings {
 	if m.locked {
@@ -136,7 +142,7 @@ func (m *Manager) ConfigureSecurityAndSave(settings vault.SecuritySettings) erro
 			return err
 		}
 	} else if err := next.saveLocalSecuritySettings(); err != nil {
-		if next.localRevision.detachedFile != nil && next.localRevision.detachedFile != m.localRevision.detachedFile {
+		if errors.Is(err, ErrLocalVaultNotDurable) {
 			*m = next
 		}
 		return err
@@ -416,19 +422,19 @@ func (m *Manager) Synchronize() error {
 // PrepareSynchronization performs the current session's configured
 // synchronization against an isolated snapshot. The caller may run it in a
 // worker goroutine while the live Manager remains safe for UI reads.
+// A ready result must be applied even when the error matches ErrLocalVaultNotDurable.
 func PrepareSynchronization(current *Manager) (PreparedSynchronization, error) {
 	if current == nil {
 		return PreparedSynchronization{}, fmt.Errorf("session manager is required")
 	}
 	prepared := current.cloneForBackground()
-	if err := prepared.Synchronize(); err != nil {
-		return PreparedSynchronization{}, err
-	}
-	return PreparedSynchronization{manager: prepared}, nil
+	err := prepared.Synchronize()
+	return synchronizationResult(prepared, err)
 }
 
 // PrepareRemoteBindingSynchronization merges a single WebDAV revision and
 // commits it to the local cache only after the conditional PUT succeeds.
+// A ready result must be applied even when the error matches ErrLocalVaultNotDurable.
 func PrepareRemoteBindingSynchronization(
 	current *Manager,
 	client webdav.Client,
@@ -438,10 +444,15 @@ func PrepareRemoteBindingSynchronization(
 		return PreparedSynchronization{}, fmt.Errorf("session manager is required")
 	}
 	prepared := current.cloneForBackground()
-	if err := prepared.synchronizeRemoteBinding(client, path); err != nil {
+	err := prepared.synchronizeRemoteBinding(client, path)
+	return synchronizationResult(prepared, err)
+}
+
+func synchronizationResult(prepared Manager, err error) (PreparedSynchronization, error) {
+	if err != nil && !errors.Is(err, ErrLocalVaultNotDurable) {
 		return PreparedSynchronization{}, err
 	}
-	return PreparedSynchronization{manager: prepared}, nil
+	return PreparedSynchronization{manager: prepared, ready: true}, err
 }
 
 func (m *Manager) synchronizeRemoteBinding(client webdav.Client, path string) error {
@@ -482,12 +493,15 @@ func (m *Manager) synchronizeRemoteBinding(client webdav.Client, path string) er
 	if err := saveModelToRemote(client, path, merged, m.key, configOrCurrent(config, m.config), version); err != nil {
 		return err
 	}
-	if err := m.writeLocalRevision(m.path, encodedLocal, func() (string, error) {
+	err = m.writeLocalRevision(m.path, encodedLocal, func() (string, error) {
 		return localPath, replaceFileAtomically(localPath, encodedLocal)
-	}); err != nil {
+	})
+	if err == nil || errors.Is(err, ErrLocalVaultNotDurable) {
+		m.model, m.locked = local, false
+	}
+	if err != nil {
 		return fmt.Errorf("remote sync succeeded but updating the local cache failed: %w", err)
 	}
-	m.model, m.locked = local, false
 	return nil
 }
 
@@ -506,6 +520,9 @@ func isStrongWebDAVETag(tag string) bool {
 // ApplyPreparedSynchronization transfers a completed synchronization result
 // to the live session. Callers must invoke it on the UI thread.
 func (m *Manager) ApplyPreparedSynchronization(prepared PreparedSynchronization) {
+	if !prepared.Ready() {
+		return
+	}
 	if m.locked {
 		m.encoded = prepared.manager.encoded
 		m.baseline = prepared.manager.baseline
@@ -629,14 +646,18 @@ func (m *Manager) SynchronizeToLocal(path string) error {
 	}
 	config = configOrCurrent(config, m.config)
 	if guarded {
-		encoded, err := encodeModelWithConfig(merged, m.key, config)
+		// This is the live source, so publish the layout the session will use.
+		encoded, err := encodeModelWithConfig(local, m.key, config)
 		if err != nil {
 			return err
 		}
-		if err := m.replaceDetachedLocalRevision(path, encoded); err != nil {
+		err = m.replaceDetachedLocalRevision(path, encoded)
+		if err != nil && !errors.Is(err, ErrLocalVaultNotDurable) {
 			return err
 		}
 		m.config = config
+		m.model, m.locked = local, false
+		return err
 	} else if err := saveModelToLocal(path, merged, m.key, config); err != nil {
 		return err
 	}
@@ -867,23 +888,32 @@ func (m *Manager) QuickUnlockWithSuffix(suffix string) error {
 }
 
 func PrepareLocalOpen(path string, key vault.MasterKey) (PreparedLocalOpen, error) {
-	target, content, err := readLocalVaultImage(path)
+	revision, err := readLocalVaultImage(path)
 	if err != nil {
 		return PreparedLocalOpen{}, err
 	}
-	return prepareLocalOpenContent(path, target, content, key)
+	return prepareLocalOpenContent(path, revision, key)
 }
 
-func readLocalVaultImage(path string) (string, []byte, error) {
+func readLocalVaultImage(path string) (localVaultRevision, error) {
 	target, err := resolveLocalVaultTarget(path)
 	if err != nil {
-		return "", nil, fmt.Errorf("read %s: resolve vault path: %w", path, err)
+		return localVaultRevision{}, fmt.Errorf("read %s: resolve vault path: %w", path, err)
 	}
-	content, err := os.ReadFile(target)
+	file, err := os.Open(target)
 	if err != nil {
-		return "", nil, fmt.Errorf("read %s: %w", path, err)
+		return localVaultRevision{}, fmt.Errorf("open %s: %w", path, err)
 	}
-	return target, content, nil
+	defer func() { _ = file.Close() }()
+	info, err := file.Stat()
+	if err != nil {
+		return localVaultRevision{}, fmt.Errorf("inspect opened vault %s: %w", path, err)
+	}
+	content, err := io.ReadAll(file)
+	if err != nil {
+		return localVaultRevision{}, fmt.Errorf("read %s: %w", path, err)
+	}
+	return localVaultRevision{target: target, image: content, file: info}, nil
 }
 
 // LocalPasskeyUnlockOptions reads the public passkey metadata from a local
@@ -905,20 +935,20 @@ func LocalPasskeyUnlockOptions(path string) ([]passkey.Enrollment, error) {
 // PrepareLocalPasskeyOpen unwraps a local KDBX master key with authenticator
 // output and decodes the same file snapshot into a result for the UI thread.
 func PrepareLocalPasskeyOpen(path string, credentialID, prfOutput []byte) (PreparedLocalOpen, error) {
-	target, content, err := readLocalVaultImage(path)
+	revision, err := readLocalVaultImage(path)
 	if err != nil {
 		return PreparedLocalOpen{}, err
 	}
-	key, err := vault.UnlockMasterKeyWithPasskey(bytes.NewReader(content), credentialID, prfOutput)
+	key, err := vault.UnlockMasterKeyWithPasskey(bytes.NewReader(revision.image), credentialID, prfOutput)
 	if err != nil {
 		return PreparedLocalOpen{}, fmt.Errorf("unlock %s with passkey: %w", path, err)
 	}
 	defer clear(key.KeyFileData)
-	return prepareLocalOpenContent(path, target, content, key)
+	return prepareLocalOpenContent(path, revision, key)
 }
 
-func prepareLocalOpenContent(path, target string, content []byte, key vault.MasterKey) (PreparedLocalOpen, error) {
-	model, config, err := vault.LoadKDBXWithConfig(bytes.NewReader(content), key)
+func prepareLocalOpenContent(path string, revision localVaultRevision, key vault.MasterKey) (PreparedLocalOpen, error) {
+	model, config, err := vault.LoadKDBXWithConfig(bytes.NewReader(revision.image), key)
 	if err != nil {
 		return PreparedLocalOpen{}, fmt.Errorf("open %s: %w", path, err)
 	}
@@ -927,15 +957,16 @@ func prepareLocalOpenContent(path, target string, content []byte, key vault.Mast
 	if needsCompatibilityRepair(config) {
 		logVaultModel("vault compatibility repair started", "open", "local", model)
 		migrated, err := encodeModelWithConfig(model, key, config)
+		var published os.FileInfo
 		if err == nil {
-			err = replaceFileAtomically(target, migrated)
+			published, err = replaceFileAtomicallyWithIdentity(revision.target, migrated)
 		}
 		if err != nil {
 			slog.Warn("vault compatibility repair could not be saved", "source", "local")
 			warning = migrationDeferredWarning(err)
 		} else {
 			logVaultModel("vault compatibility repair saved", "open", "local", model)
-			content = migrated
+			revision.image, revision.file = migrated, published
 			config.LegacyMultiRootTree = false
 			config.InvalidRecycleRootTree = false
 			config.EntryIDRepairs = 0
@@ -947,10 +978,10 @@ func prepareLocalOpenContent(path, target string, content []byte, key vault.Mast
 		Config:    config,
 		Path:      path,
 		Key:       cloneMasterKey(key),
-		Encoded:   content,
+		Encoded:   revision.image,
 		VaultRoot: vaultview.KeepassRoot,
 		Warning:   warning,
-		target:    target,
+		revision:  revision,
 	}, nil
 }
 
@@ -1040,7 +1071,8 @@ func (m *Manager) ApplyPreparedLocalOpen(prepared PreparedLocalOpen) {
 	m.path = prepared.Path
 	m.key = cloneMasterKey(prepared.Key)
 	m.vaultRoot = prepared.VaultRoot
-	m.setLocalPersistedBytes(prepared.target, prepared.Encoded)
+	m.setPersistedBytes(prepared.Encoded)
+	m.localRevision = prepared.revision
 	m.locked = false
 	m.quickLocked = false
 	m.clearRemoteTarget()
@@ -1132,7 +1164,10 @@ func (m *Manager) setPersistedBytes(encoded []byte) {
 
 func (m *Manager) setLocalPersistedBytes(target string, encoded []byte) {
 	m.setPersistedBytes(encoded)
-	m.localRevision = localVaultRevision{target: target, image: encoded}
+	// Best-effort identity for ordinary writes; auto sync with an exclusion
+	// fails closed if the identity can't be verified.
+	info, _ := stagedVaultIdentity(target)
+	m.localRevision = localVaultRevision{target: target, image: encoded, file: info}
 }
 
 func writeLocalVaultImage(path string, encoded []byte) (string, error) {
@@ -1194,7 +1229,7 @@ func (m *Manager) synchronizeLocal() error {
 		return err
 	}
 
-	target, content, err := readLocalVaultImage(m.path)
+	revision, err := readLocalVaultImage(m.path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return m.saveToPath(m.path)
@@ -1202,7 +1237,7 @@ func (m *Manager) synchronizeLocal() error {
 		return err
 	}
 
-	latest, config, err := vault.LoadKDBXWithConfig(bytes.NewReader(content), m.key)
+	latest, config, err := vault.LoadKDBXWithConfig(bytes.NewReader(revision.image), m.key)
 	if err != nil {
 		return fmt.Errorf("open %s for synchronize: %w", m.path, err)
 	}
@@ -1225,16 +1260,17 @@ func (m *Manager) synchronizeLocal() error {
 	if err := vault.SaveKDBXWithConfigAndKey(&encoded, merged, m.key, config); err != nil {
 		return fmt.Errorf("encode synchronized vault: %w", err)
 	}
-	if err := m.writeLocalRevision(m.path, encoded.Bytes(), func() (string, error) {
-		return target, os.WriteFile(target, encoded.Bytes(), 0o600)
-	}); err != nil {
+	err = m.writeLocalRevision(m.path, encoded.Bytes(), func() (string, error) {
+		return revision.target, os.WriteFile(revision.target, encoded.Bytes(), 0o600)
+	})
+	if err != nil && !errors.Is(err, ErrLocalVaultNotDurable) {
 		return fmt.Errorf("write synchronized %s: %w", m.path, err)
 	}
 
 	m.model = merged
 	m.config = config
 	m.locked = false
-	return nil
+	return err
 }
 
 func (m *Manager) synchronizeRemote() error {
@@ -1440,9 +1476,10 @@ func (m *Manager) persistMergedToCurrentSource(merged vault.Model) error {
 		m.remoteVersion = version
 		m.setPersistedBytes(encoded)
 	case m.path != "":
-		if err := m.writeLocalRevision(m.path, encoded, func() (string, error) {
+		err = m.writeLocalRevision(m.path, encoded, func() (string, error) {
 			return writeLocalVaultImageWithParents(m.path, encoded)
-		}); err != nil {
+		})
+		if err != nil && !errors.Is(err, ErrLocalVaultNotDurable) {
 			return fmt.Errorf("write synchronized %s: %w", m.path, err)
 		}
 	default:
@@ -1451,7 +1488,7 @@ func (m *Manager) persistMergedToCurrentSource(merged vault.Model) error {
 	m.model = merged
 	m.vaultRoot = vaultview.KeepassRoot
 	m.locked = false
-	return nil
+	return err
 }
 
 func mergeGroupAwareModels(base, local, latest vault.Model) (vault.Model, error) {
@@ -1881,20 +1918,29 @@ func migrationDeferredWarning(err error) string {
 	return fmt.Sprintf("Opened a vault that needs KeePass compatibility repair, but the automatic repair could not be saved: %v. The vault remains open; save again to retry.", err)
 }
 
-func replaceFileAtomically(path string, content []byte) (returnErr error) {
+func replaceFileAtomically(path string, content []byte) error {
+	_, err := replaceFileAtomicallyWithIdentity(path, content)
+	return err
+}
+
+func replaceFileAtomicallyWithIdentity(path string, content []byte) (_ os.FileInfo, returnErr error) {
 	temporaryPath, err := stageVaultFile(path, content)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer func() {
 		if err := os.Remove(temporaryPath); err != nil && !errors.Is(err, os.ErrNotExist) && returnErr == nil {
 			returnErr = fmt.Errorf("remove temporary vault file: %w", err)
 		}
 	}()
-	if err := os.Rename(temporaryPath, path); err != nil {
-		return fmt.Errorf("replace vault file: %w", err)
+	info, err := stagedVaultIdentity(temporaryPath)
+	if err != nil {
+		return nil, fmt.Errorf("inspect staged vault: %w", err)
 	}
-	return nil
+	if err := os.Rename(temporaryPath, path); err != nil {
+		return nil, fmt.Errorf("replace vault file: %w", err)
+	}
+	return info, nil
 }
 
 func stageVaultFile(path string, content []byte) (_ string, returnErr error) {

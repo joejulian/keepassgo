@@ -140,6 +140,132 @@ func TestDetachedLocalWritesKeepAliasGuard(t *testing.T) {
 	}
 }
 
+func TestDetachedSaveAsAndPushKeepCapturedDestination(t *testing.T) {
+	for _, change := range []string{"missing", "redirected"} {
+		t.Run(change, func(t *testing.T) {
+			var m Manager
+			key, original := saveBellagioDetachVault(t, &m)
+			otherImage := m.EncodedBytes()
+			alias, other, _ := bellagioDetachAlias(t, original, otherImage)
+			if err := m.Open(alias, key); err != nil {
+				t.Fatal(err)
+			}
+			if err := m.RemoveRemoteBinding(alias, "bellagio", "rusty"); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Remove(original); err != nil {
+				t.Fatal(err)
+			}
+			if change == "redirected" {
+				if err := os.Symlink(other, original); err != nil {
+					t.Fatal(err)
+				}
+			}
+			before := m.EncodedBytes()
+			for name, write := range map[string]func(string) error{
+				"SaveAs": m.SaveAs, "SynchronizeToLocal": m.SynchronizeToLocal,
+			} {
+				err := write(original)
+				if change == "missing" && !errors.Is(err, os.ErrNotExist) ||
+					change == "redirected" && !errors.Is(err, errLocalVaultRetargeted) {
+					t.Errorf("%s(%s Bellagio target) = %v, want changed-destination error", name, change, err)
+				}
+				if m.LocalVaultPath() != alias || !bytes.Equal(m.EncodedBytes(), before) {
+					t.Errorf("%s(%s Bellagio target) changed the live session", name, change)
+				}
+			}
+			if change == "missing" {
+				if _, err := os.Lstat(original); !errors.Is(err, os.ErrNotExist) {
+					t.Errorf("Bellagio target after refused writes: %v, want missing", err)
+				}
+			} else if target, err := os.Readlink(original); err != nil || target != other {
+				t.Errorf("Bellagio redirect after refused writes = %q, %v, want unchanged", target, err)
+			}
+			checkBellagioDetachImages(t, otherImage, other)
+		})
+	}
+}
+
+func TestPreparedDetachedSyncAppliesVisibleReplacementDespiteDurabilityError(t *testing.T) {
+	for _, mode := range []string{"unlocked", "quick-locked", "saved-WebDAV"} {
+		t.Run(mode, func(t *testing.T) {
+			var m Manager
+			key, path := saveBellagioDetachVault(t, &m)
+			if err := m.RemoveRemoteBinding(path, "bellagio", "rusty"); err != nil {
+				t.Fatal(err)
+			}
+			before := m.EncodedBytes()
+			snapshot := m.SnapshotForSynchronization()
+			model := snapshot.model
+			const wantTitle = "Rusty's service elevator plan"
+			model.Entries[0].Title = wantTitle
+			snapshot.Replace(model)
+
+			syncFailure := errors.New("Bellagio directory sync failed")
+			snapshot.publishDetachedVault = func(string, string) (bool, error) { return false, syncFailure }
+			ready, err := PrepareSynchronization(snapshot)
+			if ready.Ready() || !errors.Is(err, syncFailure) || errors.Is(err, ErrLocalVaultNotDurable) {
+				t.Fatalf("PrepareSynchronization(Bellagio before publication) = ready %t, %v, want unready ordinary failure", ready.Ready(), err)
+			}
+			checkBellagioDetachImages(t, before, path)
+			snapshot.publishDetachedVault = func(staged, dest string) (bool, error) {
+				published, err := filecommit.Replace(staged, dest)
+				if err != nil {
+					return published, err
+				}
+				return published, syncFailure
+			}
+			if mode == "quick-locked" {
+				if err := m.QuickLock(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if mode == "saved-WebDAV" {
+				peer := &rehearsalMemoryPeer{image: before}
+				ready, err = PrepareRemoteBindingSynchronization(snapshot, peer.client(), "crew.kdbx")
+			} else {
+				ready, err = PrepareSynchronization(snapshot)
+			}
+			if !ready.Ready() || !errors.Is(err, ErrLocalVaultNotDurable) || !errors.Is(err, syncFailure) {
+				t.Fatalf("PrepareSynchronization(Bellagio after publication) = ready %t, %v, want ready durability warning", ready.Ready(), err)
+			}
+			if m.LocalDurabilityWarning() != "" {
+				t.Error("preparation mutated the live Bellagio warning")
+			}
+			m.ApplyPreparedSynchronization(ready)
+			if m.LocalDurabilityWarning() == "" {
+				t.Error("applying visible Bellagio revision lost its durability warning")
+			}
+			if mode == "quick-locked" {
+				if !m.IsLocked() || !m.QuickUnlockAvailable() {
+					t.Fatal("applying visible Bellagio revision changed Quick Lock")
+				}
+				if err := m.QuickUnlock(); err != nil {
+					t.Fatal(err)
+				}
+				if m.LocalDurabilityWarning() == "" {
+					t.Error("QuickUnlock lost the Bellagio durability warning")
+				}
+			}
+			checkBellagioDetachImages(t, m.EncodedBytes(), path)
+			var reopened Manager
+			if err := reopened.Open(path, key); err != nil {
+				t.Fatal(err)
+			}
+			for _, current := range []*Manager{&m, &reopened} {
+				entry, err := current.model.EntryByID("rusty")
+				if err != nil || entry.Title != wantTitle {
+					t.Errorf("Bellagio merged Rusty entry = %q, %v, want %q", entry.Title, err, wantTitle)
+				}
+			}
+			m.publishDetachedVault = nil
+			if err := m.Save(); err != nil || m.LocalDurabilityWarning() != "" {
+				t.Errorf("Save(Bellagio retry) = %v, warning %q, want durable success", err, m.LocalDurabilityWarning())
+			}
+		})
+	}
+}
+
 func TestApplyPreparedLocalSyncWhileQuickLockedKeepsDetachRevision(t *testing.T) {
 	var m Manager
 	_, path := saveBellagioDetachVault(t, &m)

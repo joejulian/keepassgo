@@ -44,6 +44,11 @@ func (u *ui) bannerSurface() uiBanner {
 			Dismissable: true,
 		}
 	default:
+		if session, ok := u.state.Session.(interface{ LocalDurabilityWarning() string }); ok {
+			if warning := session.LocalDurabilityWarning(); warning != "" {
+				return uiBanner{Kind: bannerError, Message: warning}
+			}
+		}
 		return uiBanner{}
 	}
 }
@@ -887,7 +892,9 @@ func (u *ui) handleDialogControlClicks(gtx layout.Context) {
 		u.remotePrefsDialogOpen = false
 	}
 	for u.runAdvancedSync.Clicked(gtx) {
-		u.runAction("advanced synchronize vault", u.advancedSyncAction)
+		if u.syncDialogOpen && !u.isVaultLocked() {
+			u.runAction("advanced synchronize vault", u.advancedSyncAction)
+		}
 	}
 	for u.saveSecuritySettings.Clicked(gtx) {
 		u.runAction("save settings", u.saveSecuritySettingsAction)
@@ -1660,7 +1667,7 @@ func (u *ui) widePrimaryContent(gtx layout.Context) layout.Dimensions {
 }
 
 func (u *ui) syncDialogOverlay(gtx layout.Context) layout.Dimensions {
-	if !u.syncDialogOpen {
+	if !u.syncDialogOpen || u.isVaultLocked() {
 		return layout.Dimensions{}
 	}
 	return u.syncDialog(gtx)
@@ -1674,7 +1681,7 @@ func (u *ui) securityDialogOverlay(gtx layout.Context) layout.Dimensions {
 }
 
 func (u *ui) remotePrefsDialogOverlay(gtx layout.Context) layout.Dimensions {
-	if !u.remotePrefsDialogOpen {
+	if !u.remotePrefsDialogOpen || u.isVaultLocked() {
 		return layout.Dimensions{}
 	}
 	return u.remotePrefsDialog(gtx)

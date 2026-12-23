@@ -113,6 +113,23 @@ func TestUIStopRemoteSyncClearsAutomaticAssociationsOnRestart(t *testing.T) {
 		t.Errorf("automatic binding via restored Bellagio alias: mode=%q, ok=%t, err=%v; want manual binding",
 			restored.SyncMode, ok, err)
 	}
+	if err := os.Remove(unavailableAlias); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(otherVault, unavailableAlias); err != nil {
+		t.Fatal(err)
+	}
+	for name, action := range map[string]func() error{
+		"automatic sync on open": restarted.synchronizeSelectedRemoteBindingOnOpen,
+		"save":                   restarted.saveAction,
+	} {
+		if err := action(); err == nil || !strings.Contains(err.Error(), "changed local vault path") {
+			t.Errorf("%s(Bellagio alias changed since open) = %v, want changed local vault path error", name, err)
+		}
+	}
+	if !bytes.Equal(readEntrySyncBytes(t, otherVault), otherImage) {
+		t.Error("Save(Bellagio alias changed since open) modified the other vault")
+	}
 	restarted.setSelectedVaultPath(binding.LocalVaultPath)
 	restarted.masterPassword.SetText(key.Password)
 	if err := restarted.openVaultAction(); err != nil {
@@ -512,6 +529,10 @@ func TestUIStopRemoteSyncRequiresVerifiedCacheForDirectRemoteOpen(t *testing.T) 
 	u.lifecycleMode = "local"
 	u.remoteBaseURL.SetText("https://mirage.example.invalid")
 	u.remotePath.SetText("vaults/mirage.kdbx")
+	u.openAdvancedSyncDialog()
+	u.syncRemoteBaseURL.SetText("https://example.invalid/BellagioDialog")
+	u.remotePrefsDialogOpen = true
+	u.state.ErrorMessage = "BellagioPreviousFailure"
 	if err := u.lockAction(); err != nil {
 		t.Fatalf("lockAction() after blocked Stop Using Remote Sync(Bellagio) = %v, want success", err)
 	}
@@ -519,9 +540,33 @@ func TestUIStopRemoteSyncRequiresVerifiedCacheForDirectRemoteOpen(t *testing.T) 
 		t.Error("currentVaultSummary() after blocked Stop and lock did not return the safe Bellagio WebDAV target")
 	}
 	checkLockedVaultChooser(t, u, "REMOTE VAULT", "bellagio.kdbx · example.invalid", "Open Different Connection", "remote",
-		"linus", "BellagioUserInfo", "BellagioBaseQuery", "BellagioBaseFragment", "BellagioPathQuery", "BellagioPathFragment")
+		"linus", "BellagioUserInfo", "BellagioBaseQuery", "BellagioBaseFragment", "BellagioPathQuery", "BellagioPathFragment",
+		"BellagioDialog", "BellagioPreviousFailure")
 	if got := peer.requests - requests; got != 0 {
 		t.Errorf("blocked Stop and lock workflow reached WebDAV %d times, want zero", got)
+	}
+}
+
+func TestQuickLockHidesWebDAVDialogAndLateError(t *testing.T) {
+	u, manager, _, _ := openAdoptedBellagioVault(t)
+	u.mobileSession.bridge = &mobileSessionBridgeStub{}
+	u.openAdvancedSyncDialog()
+	u.syncSourceMode = syncSourceRemote
+	u.syncRemoteBaseURL.SetText("https://example.invalid/BellagioDialog")
+	u.state.ErrorMessage = "BellagioPreviousFailure"
+	u.showStatusMessage("BellagioPreviousStatus")
+	if err := u.quickLockAction(); err != nil {
+		t.Fatal(err)
+	}
+	if !manager.QuickUnlockAvailable() || u.syncDialogOpen || u.bannerSurface().Message != "" || u.statusToastSurface().Message != "" {
+		t.Error("Quick Lock(Bellagio) did not clear the WebDAV dialog and prior messages")
+	}
+	u.applyBackgroundResult(backgroundActionResult{
+		label: "synchronize vault",
+		err:   errors.New("BellagioLateFailure: https://example.invalid/BellagioDialog"),
+	})
+	if got := u.bannerSurface().Message; got != "Vault synchronization failed. Unlock the vault to retry." {
+		t.Error("locked Bellagio banner after WebDAV fails did not show the generic retry message")
 	}
 }
 

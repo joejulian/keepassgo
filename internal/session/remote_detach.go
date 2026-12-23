@@ -16,16 +16,21 @@ import (
 	"git.julianfamily.org/keepassgo/internal/webdav"
 )
 
-var errLocalVaultRetargeted = errors.New("original local vault now points to a different file")
+var (
+	errLocalVaultRetargeted = errors.New("original local vault now points to a different file")
+	// ErrLocalVaultNotDurable means the new local revision is visible, but
+	// the filesystem did not confirm durability. Save again to retry.
+	ErrLocalVaultNotDurable = errors.New("the vault replacement is visible, but its durability could not be confirmed; use Save to retry")
+)
 
 // localVaultRevision is evidence for replacing a known local path, separate
 // from the WebDAV merge baseline. The image is immutable.
 type localVaultRevision struct {
-	target string
-	image  []byte
-	// Set after detach; subsequent writes to the original path must still
-	// refer to the file we published, not a replacement with identical bytes.
-	detachedFile os.FileInfo
+	target     string
+	image      []byte
+	file       os.FileInfo
+	detached   bool
+	notDurable bool
 }
 
 // Split without cleaning: a symlink immediately before ".." changes which
@@ -40,22 +45,56 @@ func splitLocalVaultPath(path string) (dir, name string) {
 
 func (m *Manager) isDetachedLocalDestination(path string) bool {
 	revision := m.localRevision
-	if revision.detachedFile == nil {
+	if !revision.detached {
 		return false
 	}
-	if path == m.path {
+	if path == m.path || path == revision.target {
+		return true
+	}
+	// Identify the destination slot even if the final component no longer
+	// exists or has become a link. Resolve the parent without cleaning "..".
+	parent, name := splitLocalVaultPath(path)
+	if dir, err := resolveLocalVaultTarget(parent); err == nil && filepath.Join(dir, name) == revision.target {
 		return true
 	}
 	if target, err := resolveLocalVaultTarget(path); err == nil && target == revision.target {
 		return true
 	}
 	info, err := os.Stat(path)
-	return err == nil && os.SameFile(revision.detachedFile, info)
+	return err == nil && os.SameFile(revision.file, info)
+}
+
+// LocalDurabilityWarning remains set until a durable local write or a new
+// session, including while the vault is locked.
+func (m *Manager) LocalDurabilityWarning() string {
+	if m.localRevision.notDurable {
+		return ErrLocalVaultNotDurable.Error()
+	}
+	return ""
+}
+
+// OpenedLocalTarget verifies that both the open alias and the binding path
+// still refer to the local revision captured by the session.
+func (m *Manager) OpenedLocalTarget(path string) (string, os.FileInfo, error) {
+	revision := m.localRevision
+	if m.IsRemote() || revision.file == nil {
+		return "", nil, errors.New("no verified opened local vault")
+	}
+	for _, alias := range []string{m.path, path} {
+		if err := revision.checkPath(alias); err != nil {
+			return "", nil, err
+		}
+	}
+	info, err := os.Lstat(revision.target)
+	if err != nil || !os.SameFile(revision.file, info) {
+		return "", nil, errLocalVaultRetargeted
+	}
+	return revision.target, revision.file, nil
 }
 
 func (m *Manager) checkDetachedLocalSource() error {
 	revision := m.localRevision
-	if revision.detachedFile == nil {
+	if !revision.detached {
 		return nil
 	}
 	if err := revision.checkPath(m.path); err != nil {
@@ -70,6 +109,12 @@ func (m *Manager) writeLocalRevision(path string, encoded []byte, write func() (
 	if m.isDetachedLocalDestination(path) {
 		return m.replaceDetachedLocalRevision(path, encoded)
 	}
+	previous := m.localRevision
+	sameSource := !m.IsRemote() && path == m.path && previous.target != ""
+	var sourceErr error
+	if sameSource {
+		_, _, sourceErr = m.OpenedLocalTarget(path)
+	}
 	target, err := write()
 	if err != nil {
 		return err
@@ -79,6 +124,12 @@ func (m *Manager) writeLocalRevision(path string, encoded []byte, write func() (
 		m.encoded = encoded
 	} else {
 		m.setLocalPersistedBytes(target, encoded)
+		if sameSource && (sourceErr != nil || target != previous.target) {
+			// A normal write cannot silently establish a new opened-file
+			// identity for saved automatic bindings. Reopen (or Save As to
+			// another path) before evaluating their exclusions again.
+			m.localRevision.file = nil
+		}
 	}
 	return nil
 }
@@ -88,12 +139,26 @@ func (m *Manager) replaceDetachedLocalRevision(path string, encoded []byte) erro
 	if err := revision.checkPath(m.path); err != nil {
 		return err
 	}
-	info, err := revision.replace(path, encoded, stageVaultFile, filecommit.Replace)
-	if info != nil {
-		m.setLocalPersistedBytes(revision.target, encoded)
-		m.localRevision.detachedFile = info
+	publish := m.publishDetachedVault
+	if publish == nil {
+		publish = filecommit.Replace
 	}
-	return err
+	info, err := revision.replace(path, encoded, stageVaultFile, publish)
+	if info == nil {
+		return err
+	}
+	m.setPublishedDetachedRevision(revision.target, encoded, info, err)
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrLocalVaultNotDurable, err)
+	}
+	return nil
+}
+
+func (m *Manager) setPublishedDetachedRevision(target string, encoded []byte, info os.FileInfo, err error) {
+	m.setPersistedBytes(encoded)
+	m.localRevision = localVaultRevision{
+		target: target, image: encoded, file: info, detached: true, notDurable: err != nil,
+	}
 }
 
 func resolveLocalVaultTarget(path string) (string, error) {
@@ -170,8 +235,7 @@ func (m *Manager) removeRemoteBindingAfter(localPath, profileID, credentialID st
 	}
 	next.path = path
 	next.clearRemoteTarget()
-	next.setLocalPersistedBytes(cache.target, encoded)
-	next.localRevision.detachedFile = info
+	next.setPublishedDetachedRevision(cache.target, encoded, info, err)
 	*m = next
 	return true, err
 }
@@ -279,7 +343,7 @@ func (cache localVaultRevision) checkRevision() error {
 	if !info.Mode().IsRegular() {
 		return errors.New("original local vault is no longer a regular file")
 	}
-	if cache.detachedFile != nil && !os.SameFile(cache.detachedFile, info) {
+	if cache.detached && !os.SameFile(cache.file, info) {
 		return errors.New("original local vault was replaced")
 	}
 	// Match normal Save permissions without truncating the file.

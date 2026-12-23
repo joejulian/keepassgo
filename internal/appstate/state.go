@@ -366,7 +366,7 @@ func (s *State) ConfigureSecurity(settings vault.SecuritySettings) error {
 	}
 	if s.autoSaveSession() != nil {
 		if err := security.ConfigureSecurityAndSave(settings); err != nil {
-			return err
+			return s.noteLocalWriteError(err)
 		}
 		s.Dirty = false
 		return nil
@@ -1274,11 +1274,18 @@ func (s *State) Save() error {
 	}
 
 	if err := session.Save(); err != nil {
-		return err
+		return s.noteLocalWriteError(err)
 	}
 
 	s.Dirty = false
 	return nil
+}
+
+func (s *State) noteLocalWriteError(err error) error {
+	if session, ok := s.Session.(interface{ LocalDurabilityWarning() string }); ok && session.LocalDurabilityWarning() != "" {
+		s.Dirty = true
+	}
+	return err
 }
 
 func (s *State) markDirtyAndAutoSave() error {
@@ -1315,7 +1322,7 @@ func (s *State) Synchronize() error {
 	}
 
 	if err := session.Synchronize(); err != nil {
-		return err
+		return s.noteLocalWriteError(err)
 	}
 
 	s.Dirty = false
@@ -1328,7 +1335,7 @@ func (s *State) SynchronizeFromLocal(path string) error {
 		return fmt.Errorf("session is not advanced-synchronizable")
 	}
 	if err := session.SynchronizeFromLocal(path); err != nil {
-		return err
+		return s.noteLocalWriteError(err)
 	}
 	s.Dirty = false
 	return nil
@@ -1340,7 +1347,7 @@ func (s *State) SynchronizeFromLocalBytes(name string, content []byte) error {
 		return fmt.Errorf("session is not advanced-synchronizable")
 	}
 	if err := session.SynchronizeFromLocalBytes(name, content); err != nil {
-		return err
+		return s.noteLocalWriteError(err)
 	}
 	s.Dirty = false
 	return nil
@@ -1352,7 +1359,7 @@ func (s *State) SynchronizeToLocal(path string) error {
 		return fmt.Errorf("session is not advanced-synchronizable")
 	}
 	if err := session.SynchronizeToLocal(path); err != nil {
-		return err
+		return s.noteLocalWriteError(err)
 	}
 	s.Dirty = true
 	return nil
@@ -1364,7 +1371,7 @@ func (s *State) SynchronizeFromRemote(client webdav.Client, path string) error {
 		return fmt.Errorf("session is not advanced-synchronizable")
 	}
 	if err := session.SynchronizeFromRemote(client, path); err != nil {
-		return err
+		return s.noteLocalWriteError(err)
 	}
 	s.Dirty = false
 	return nil
@@ -1442,7 +1449,7 @@ func (s *State) SaveAs(path string) error {
 	}
 
 	if err := session.SaveAs(path); err != nil {
-		return err
+		return s.noteLocalWriteError(err)
 	}
 
 	s.Dirty = false

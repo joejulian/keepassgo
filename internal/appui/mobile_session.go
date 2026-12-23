@@ -244,6 +244,16 @@ func (u *ui) quickLockAction() error {
 }
 
 func (u *ui) prepareLockedUI() {
+	// Dialog fields and prior messages can contain raw WebDAV targets.
+	// The locked view uses the session's redacted summary instead.
+	u.syncDialogOpen = false
+	u.remotePrefsDialogOpen = false
+	u.syncMenuOpen = false
+	u.showSyncPassword = false
+	u.syncRemotePassword.SetText("")
+	u.state.ErrorMessage = ""
+	u.state.StatusMessage = ""
+	u.statusExpiresAt = time.Time{}
 	quickUnlock := u.quickUnlockAvailable()
 	u.requestMasterPassFocus = !quickUnlock
 	u.requestQuickUnlockFocus = quickUnlock && !u.mobileSession.biometricAvailable && u.quickUnlockSuffixAvailable()
