@@ -57,6 +57,7 @@ func TestDesktopPickerDistinguishesCancelFromFailure(t *testing.T) {
 		cancel bool
 	}{
 		{"exit 1", true},
+		{"printf 'MESA-EGL: warning: no DRI3 device\\n' >&2; exit 1", true},
 		{"printf 'cannot open display\\n' >&2; exit 1", false},
 		{"exit 2", false},
 	} {

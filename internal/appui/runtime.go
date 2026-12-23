@@ -204,15 +204,25 @@ func runFilePicker(name string, args ...string) (string, error) {
 	output, err := cmd.Output()
 	if err != nil {
 		var exit *exec.ExitError
-		// Both supported dialogs return 1 for Cancel. Nonempty stderr
-		// may be just a GUI warning, but can also indicate a broken launch.
-		if errors.As(err, &exit) && exit.ExitCode() == 1 &&
-			strings.TrimSpace(string(exit.Stderr)) == "" {
+		// Both supported dialogs return 1 for Cancel and can print
+		// graphics/portal warnings even when the dialog opened normally.
+		if errors.As(err, &exit) && exit.ExitCode() == 1 && isPickerCancelDiagnostic(exit.Stderr) {
 			return "", explorer.ErrUserDecline
 		}
 		return "", err
 	}
 	return parsePickedFilePath(output)
+}
+
+func isPickerCancelDiagnostic(output []byte) bool {
+	for line := range strings.SplitSeq(string(output), "\n") {
+		line = strings.TrimSpace(line)
+		if line != "" && !strings.Contains(line, "warning:") &&
+			!strings.Contains(line, "-WARNING") && !strings.Contains(line, "-DEBUG:") {
+			return false
+		}
+	}
+	return true
 }
 
 func parsePickedFilePath(output []byte) (string, error) {
