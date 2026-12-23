@@ -1,6 +1,7 @@
 package appui
 
 import (
+	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -177,11 +178,20 @@ func (s *uiSession) Unlock(vault.MasterKey) error {
 }
 
 func pickExistingFile() (string, error) {
-	if path, err := runFilePicker("kdialog", "--getopenfilename", "--title", "Choose KeePass file"); err == nil {
-		return path, nil
+	return pickExistingFileWith(runFilePicker)
+}
+
+func pickExistingFileWith(run func(string, ...string) (string, error)) (string, error) {
+	path, first := run("kdialog", "--getopenfilename", "--title", "Choose KeePass file")
+	if first == nil || errors.Is(first, explorer.ErrUserDecline) {
+		return path, first
 	}
-	if path, err := runFilePicker("zenity", "--file-selection", "--title=Choose KeePass file"); err == nil {
-		return path, nil
+	path, second := run("zenity", "--file-selection", "--title=Choose KeePass file")
+	if second == nil || errors.Is(second, explorer.ErrUserDecline) {
+		return path, second
+	}
+	if !errors.Is(first, exec.ErrNotFound) || !errors.Is(second, exec.ErrNotFound) {
+		return "", fmt.Errorf("could not open the file picker: %w", errors.Join(first, second))
 	}
 	return "", fmt.Errorf("no supported file picker found; install kdialog or zenity")
 }
@@ -193,6 +203,13 @@ func runFilePicker(name string, args ...string) (string, error) {
 	cmd := exec.Command(name, args...)
 	output, err := cmd.Output()
 	if err != nil {
+		var exit *exec.ExitError
+		// Both supported dialogs return 1 for Cancel. Nonempty stderr
+		// may be just a GUI warning, but can also indicate a broken launch.
+		if errors.As(err, &exit) && exit.ExitCode() == 1 &&
+			strings.TrimSpace(string(exit.Stderr)) == "" {
+			return "", explorer.ErrUserDecline
+		}
 		return "", err
 	}
 	return parsePickedFilePath(output)
