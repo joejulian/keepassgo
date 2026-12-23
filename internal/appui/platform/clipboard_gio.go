@@ -49,8 +49,9 @@ func (w *clipboardCommandWriter) WriteText(text string) error {
 func (w *clipboardCommandWriter) Process(gtx layout.Context) {
 	for _, text := range w.drain() {
 		gtx.Execute(gioclipboard.WriteCmd{
-			Type: gioclipboard.SensitiveText,
-			Data: io.NopCloser(strings.NewReader(text)),
+			Type:      "application/text",
+			Data:      io.NopCloser(strings.NewReader(text)),
+			Sensitive: true,
 		})
 	}
 }
