@@ -44,16 +44,16 @@ func (u *ui) createVaultAction() error {
 	if err != nil {
 		return err
 	}
-	if err := u.state.ConfigureSecurity(vault.SecuritySettings{
+	settings := vault.SecuritySettings{
 		Cipher: strings.TrimSpace(u.securityCipher.Text()),
 		KDF:    strings.TrimSpace(u.securityKDF.Text()),
-	}); err != nil {
-		return err
-	}
-	if err := u.state.CreateVault(key); err != nil {
-		return err
 	}
 	if u.lifecycleMode == "local" {
+		useAvailableName := strings.TrimSpace(u.saveAsPath.Text()) == ""
+		path, err := u.state.CreateLocalVault(u.saveAsTargetPath(), key, settings, useAvailableName)
+		if err != nil {
+			return err
+		}
 		u.selectedVaultRemoteProfileID = ""
 		u.selectedVaultRemoteCredentialEntryID = ""
 		u.selectedVaultRemoteSyncMode = appstate.SyncModeManual
@@ -61,11 +61,15 @@ func (u *ui) createVaultAction() error {
 		u.remotePath.SetText("")
 		u.remoteUsername.SetText("")
 		u.remotePassword.SetText("")
-		if err := u.state.SaveAs(u.saveAsTargetPath()); err != nil {
+		u.setSelectedVaultPath(path)
+		u.noteRecentVault(path)
+	} else {
+		if err := u.state.ConfigureSecurity(settings); err != nil {
 			return err
 		}
-		u.setSelectedVaultPath(u.saveAsTargetPath())
-		u.noteRecentVault(u.saveAsTargetPath())
+		if err := u.state.CreateVault(key); err != nil {
+			return err
+		}
 	}
 	u.resetPasswordPeek()
 	u.adoptStateCurrentPath()
