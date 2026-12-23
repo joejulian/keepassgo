@@ -84,7 +84,9 @@ func TestUpsertCreatesAndUpdatesVaultTokenEntry(t *testing.T) {
 		CreatedAt:  time.Date(2026, 3, 29, 12, 0, 0, 0, time.UTC),
 	}
 
-	Upsert(&model, token)
+	if err := Upsert(&model, token); err != nil {
+		t.Fatal(err)
+	}
 	if len(model.Entries) != 1 {
 		t.Fatalf("len(model.Entries) = %d, want 1", len(model.Entries))
 	}
@@ -94,7 +96,9 @@ func TestUpsertCreatesAndUpdatesVaultTokenEntry(t *testing.T) {
 
 	token.ClientName = "rotated-client"
 	token.Disabled = true
-	Upsert(&model, token)
+	if err := Upsert(&model, token); err != nil {
+		t.Fatal(err)
+	}
 
 	got, err := Find(model, "token-1")
 	if err != nil {

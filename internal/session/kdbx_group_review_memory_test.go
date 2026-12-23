@@ -82,7 +82,9 @@ func TestGroupReviewLockSnapshotIsNotARevision(t *testing.T) {
 			db, key := groupReviewDatabase()
 			local, peer := openGroupReviewPeer(t, db, key)
 			model := currentGroupReviewModel(t, local)
-			model.CreateGroup([]string{"keepass"}, "Unpublished")
+			if err := model.CreateGroup([]string{"keepass"}, "Unpublished"); err != nil {
+				t.Fatal(err)
+			}
 			local.Replace(model)
 			lock, unlock := local.Lock, func() error { return local.Unlock(key) }
 			if name == "quick-lock" {
@@ -168,7 +170,9 @@ func TestGroupReviewFirstSpecialGroupsDoNotClaimOrdinaryNames(t *testing.T) {
 	}
 	local := reopenRehearsal(t, encodeRehearsal(t, db), key)
 	model := currentGroupReviewModel(t, local)
-	model.CreateGroup([]string{"Templates"}, "Sample")
+	if err := model.CreateGroup([]string{"Templates"}, "Sample"); err != nil {
+		t.Fatal(err)
+	}
 	model.UpsertTemplate(vault.Entry{ID: "rehearsal-template", Path: []string{"Templates", "Sample"}})
 	model.UpsertEntry(vault.Entry{ID: "rehearsal-removed", Path: []string{"keepass"}})
 	if err := model.DeleteEntry("rehearsal-removed"); err != nil {
@@ -253,7 +257,9 @@ func checkAdoptPushedRevision(t *testing.T, omitPutETag bool) {
 
 	// Remote setup persists local changes between the push and adoption.
 	model := currentGroupReviewModel(t, local)
-	model.CreateGroup([]string{"keepass"}, "Rehearsal")
+	if err := model.CreateGroup([]string{"keepass"}, "Rehearsal"); err != nil {
+		t.Fatal(err)
+	}
 	local.Replace(model)
 	if err := local.Save(); err != nil {
 		t.Fatal(err)

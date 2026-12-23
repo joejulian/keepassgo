@@ -15,12 +15,8 @@ var ErrRemoteEntryLocationConflict = errors.New("local and WebDAV entry location
 // differently, without a trusted shared baseline.
 var ErrRemoteProfileConflict = errors.New("local and WebDAV settings differ for the same remote profile; reconcile the profile settings before syncing")
 
-func mergeWebDAVPush(local, remote vault.Model) (vault.Model, error) {
-	tree, err := vault.ReconcileGroupTrees(vault.Model{}, local, remote, false)
-	if err != nil {
-		return vault.Model{}, err
-	}
-	local, remote = tree.Local, tree.Peer
+func mergeWebDAVPush(tree vault.GroupMerge) (vault.Model, error) {
+	local, remote := tree.Local, tree.Peer
 	resolved, err := reconcileWebDAVEntries(local, remote)
 	if err != nil {
 		return vault.Model{}, err

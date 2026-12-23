@@ -42,11 +42,15 @@ func TestDurableGroupIdentityAcrossReopenAndRepeatedSync(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	model.CreateGroup([]string{rehearsalLocalRoot, "Crew", "Rehearsals"}, "Notebook")
+	if err := model.CreateGroup([]string{rehearsalLocalRoot, "Crew", "Rehearsals"}, "Notebook"); !errors.Is(err, vault.ErrReservedGroupPath) {
+		t.Fatalf("CreateGroup(ordinary path into templates) = %v, want reserved path error", err)
+	}
 	if err := model.RenameGroup([]string{"keepass", "Crew"}, "Team"); err != nil {
 		t.Fatal(err)
 	}
-	model.CreateGroup([]string{"keepass"}, "Crew")
+	if err := model.CreateGroup([]string{"keepass"}, "Crew"); err != nil {
+		t.Fatal(err)
+	}
 	local.Replace(model)
 	local = reopenRehearsal(t, rehearsalSessionImage(t, local), key)
 	if err := local.SynchronizeToRemote(client, "rehearsal.kdbx"); err != nil {
@@ -107,7 +111,9 @@ func TestDurableGroupConflictAcrossDistinctRootsDoesNotWrite(t *testing.T) {
 	if err := model.RenameGroup([]string{"keepass", "Crew"}, "Team"); err != nil {
 		t.Fatal(err)
 	}
-	model.CreateGroup([]string{"keepass"}, "Crew")
+	if err := model.CreateGroup([]string{"keepass"}, "Crew"); err != nil {
+		t.Fatal(err)
+	}
 	local.Replace(model)
 	checkGroupPushConflict(t, local, peer)
 }
@@ -131,7 +137,9 @@ func checkGroupMoveWithPeerEdit(t *testing.T, name string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	l.CreateGroup([]string{"keepass"}, "Staging")
+	if err := l.CreateGroup([]string{"keepass"}, "Staging"); err != nil {
+		t.Fatal(err)
+	}
 	if err := l.MoveGroup([]string{"keepass", "Crew"}, []string{"keepass", "Staging"}); err != nil {
 		t.Fatal(err)
 	}
@@ -214,7 +222,9 @@ func TestDurableGroupExplicitPullPreservesUnpublishedGroup(t *testing.T) {
 		t.Fatal(err)
 	}
 	peer := local.Clone()
-	local.CreateGroup([]string{rehearsalLocalRoot}, "Unpublished")
+	if err := local.CreateGroup([]string{rehearsalLocalRoot}, "Unpublished"); err != nil {
+		t.Fatal(err)
+	}
 	merged, err := mergeWebDAVPull(local, local, peer)
 	if err != nil {
 		t.Fatal(err)
@@ -231,7 +241,9 @@ func TestDurableGroupRecreatedAfterDeletionGetsNewUUID(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	m.CreateGroup([]string{"keepass"}, "Temporary")
+	if err := m.CreateGroup([]string{"keepass"}, "Temporary"); err != nil {
+		t.Fatal(err)
+	}
 	local.Replace(m)
 	before := decodeSessionKDBX(t, rehearsalSessionImage(t, local), key.Password)
 	old := kdbxGroupAt(t, before, rehearsalLocalRoot, "Temporary").UUID
@@ -244,7 +256,9 @@ func TestDurableGroupRecreatedAfterDeletionGetsNewUUID(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	m.CreateGroup([]string{"keepass"}, "Temporary")
+	if err := m.CreateGroup([]string{"keepass"}, "Temporary"); err != nil {
+		t.Fatal(err)
+	}
 	local.Replace(m)
 	after := decodeSessionKDBX(t, rehearsalSessionImage(t, local), key.Password)
 	if kdbxGroupAt(t, after, rehearsalLocalRoot, "Temporary").UUID == old {

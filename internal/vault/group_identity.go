@@ -44,6 +44,12 @@ func (m Model) HasGroupRoot() bool {
 	return m.RootGroupName != "" || tracked
 }
 
+// SharesGroupRoot reports whether both models have the same database root UUID.
+func (m Model) SharesGroupRoot(other Model) bool {
+	root := m.groupRecords[""].uuid
+	return !isZeroUUID(root) && root == other.groupRecords[""].uuid
+}
+
 // persistedGroupPath is independent of the session's normalization of the
 // visible root and the synthetic template/recycle paths.
 func (m Model) persistedGroupPath(path []string) []string {

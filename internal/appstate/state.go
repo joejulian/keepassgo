@@ -222,7 +222,9 @@ func (s *State) IssueAPIToken(name, clientName string, expiresAt *time.Time, now
 		if err != nil {
 			return tokenMutationResult{}, err
 		}
-		apitokens.Upsert(model, token)
+		if err := apitokens.Upsert(model, token); err != nil {
+			return tokenMutationResult{}, err
+		}
 		return tokenMutationResult{token: token, secret: secret}, nil
 	})
 	if err != nil {
@@ -241,7 +243,9 @@ func (s *State) RotateAPIToken(id string, now time.Time) (apitokens.Token, strin
 		if err != nil {
 			return tokenMutationResult{}, err
 		}
-		apitokens.Upsert(model, token)
+		if err := apitokens.Upsert(model, token); err != nil {
+			return tokenMutationResult{}, err
+		}
 		return tokenMutationResult{token: token, secret: secret}, nil
 	})
 	if err != nil {
@@ -252,8 +256,7 @@ func (s *State) RotateAPIToken(id string, now time.Time) (apitokens.Token, strin
 
 func (s *State) UpsertAPIToken(token apitokens.Token) error {
 	_, err := s.mutateAPITokens(apiaudit.EventTokenUpdated, "updated API token", func(model *vault.Model) (tokenMutationResult, error) {
-		apitokens.Upsert(model, token)
-		return tokenMutationResult{token: token}, nil
+		return tokenMutationResult{token: token}, apitokens.Upsert(model, token)
 	})
 	return err
 }
@@ -265,8 +268,7 @@ func (s *State) DisableAPIToken(id string) error {
 			return tokenMutationResult{}, err
 		}
 		token = apitokens.Disable(token)
-		apitokens.Upsert(model, token)
-		return tokenMutationResult{token: token}, nil
+		return tokenMutationResult{token: token}, apitokens.Upsert(model, token)
 	})
 	return err
 }
@@ -278,8 +280,7 @@ func (s *State) RevokeAPIToken(id string, when time.Time) error {
 			return tokenMutationResult{}, err
 		}
 		token = apitokens.Revoke(token, when)
-		apitokens.Upsert(model, token)
-		return tokenMutationResult{token: token}, nil
+		return tokenMutationResult{token: token}, apitokens.Upsert(model, token)
 	})
 	return err
 }
@@ -466,6 +467,31 @@ func (s *State) VisibleEntries() ([]vault.Entry, error) {
 	}
 
 	return entriesInPath(entries, s.CurrentPath), nil
+}
+
+// SelectedEntryInSection resolves a selection outside the visible list with
+// the same display paths as entries inside it.
+func (s *State) SelectedEntryInSection() (vault.Entry, bool) {
+	if s.SelectedEntryID == "" {
+		return vault.Entry{}, false
+	}
+	model, err := s.currentModel()
+	if err != nil {
+		return vault.Entry{}, false
+	}
+	if s.Section == SectionEntries {
+		entry, err := model.EntryByID(s.SelectedEntryID)
+		if err != nil {
+			return vault.Entry{}, false
+		}
+		return logicalEntry(vaultview.VaultRoot(model).FromPhysicalEntry(entry)), true
+	}
+	for _, entry := range s.entriesForSection(model) {
+		if entry.ID == s.SelectedEntryID {
+			return entry, true
+		}
+	}
+	return vault.Entry{}, false
 }
 
 func (s *State) ChildGroups() ([]string, error) {
@@ -924,7 +950,11 @@ func (s *State) upsertEntry(entry vault.Entry, autoSave bool) error {
 		entry.Attachments = previous.Attachments
 	}
 	wasDirty := s.Dirty
-	model.UpsertEntry(vaultview.VaultRoot(model).ToPhysicalEntry(entryForModel(model, entry)))
+	entry = vaultview.VaultRoot(model).ToPhysicalEntry(entryForModel(model, entry))
+	if err := model.ValidateEntryPath(entry.Path); err != nil {
+		return err
+	}
+	model.UpsertEntry(entry)
 	session.Replace(model)
 	if !autoSave {
 		s.SelectedEntryID = entry.ID
@@ -1519,7 +1549,9 @@ func (s *State) CreateGroup(name string) error {
 	}
 
 	view := sectionGroupView(model, s.Section)
-	model.CreateGroup(view.ToPhysicalPath(sectionGroupViewPath(model, s.Section, s.CurrentPath)), name)
+	if err := model.CreateGroup(view.ToPhysicalPath(sectionGroupViewPath(model, s.Section, s.CurrentPath)), name); err != nil {
+		return err
+	}
 	session.Replace(model)
 	return s.markDirtyAndAutoSave()
 }

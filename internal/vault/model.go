@@ -13,6 +13,7 @@ var ErrEntryNotFound = errors.New("entry not found")
 var ErrGroupNotEmpty = errors.New("group is not empty")
 var ErrGroupAlreadyExists = errors.New("destination group already exists")
 var ErrGroupAnchor = errors.New("cannot move, rename, or delete a vault section root")
+var ErrReservedGroupPath = errors.New("group path belongs to another vault section")
 var ErrRemoteProfileNotFound = errors.New("remote profile not found")
 
 type RemoteBackend string
@@ -62,6 +63,9 @@ type Model struct {
 	// Root-relative group records, copied on write. Identity follows the
 	// record when a group is moved, not the old path or session config.
 	groupRecords map[string]groupRecord
+	// Imported deletion evidence can rule out independent-folder matching.
+	// It does not authorize a deletion during synchronization.
+	deletedObjectIDs map[[16]byte]bool
 }
 
 // Clone returns a deep copy whose entries and collection storage can be
@@ -75,6 +79,7 @@ func (m Model) Clone() Model {
 	clone.TemplatesPath = slices.Clone(m.TemplatesPath)
 	clone.RecycleBinPath = slices.Clone(m.RecycleBinPath)
 	clone.groupRecords = maps.Clone(m.groupRecords)
+	clone.deletedObjectIDs = maps.Clone(m.deletedObjectIDs)
 	if len(m.Groups) == 0 {
 		clone.Groups = nil
 		return clone
@@ -472,6 +477,9 @@ func (m *Model) RestoreEntry(id string) error {
 		}
 
 		entry := cloneEntry(m.RecycleBin[i])
+		if err := m.ValidateEntryPath(entry.Path); err != nil {
+			return err
+		}
 		entry.LocationChangedAt = nextLocationChanged(entry.LocationChangedAt)
 		m.Entries = append(m.Entries, entry)
 		m.RecycleBin = append(m.RecycleBin[:i], m.RecycleBin[i+1:]...)
@@ -488,6 +496,9 @@ func (m *Model) InstantiateTemplate(templateID string, overrides Entry) (Entry, 
 		}
 
 		entry := mergeEntryTemplate(m.Templates[i], overrides)
+		if err := m.ValidateEntryPath(entry.Path); err != nil {
+			return Entry{}, err
+		}
 		m.UpsertEntry(entry)
 		return cloneEntry(entry), nil
 	}
@@ -538,22 +549,33 @@ func (m *Model) RestoreEntryVersion(id string, historyIndex int) error {
 	return ErrEntryNotFound
 }
 
-func (m *Model) CreateGroup(parent []string, name string) {
-	if m.HasGroupRoot() && len(parent) > 0 {
-		m.initSpecialPathForEdit(parent[0])
+func (m *Model) CreateGroup(parent []string, name string) error {
+	parts := splitGroupPath(name)
+	if len(parts) == 0 {
+		return nil
 	}
-	m.Groups = slices.Clone(m.Groups)
-	groupPath := clonePath(m.groupEditPath(parent))
-	for _, part := range splitGroupPath(name) {
+	updated := *m
+	if updated.HasGroupRoot() && len(parent) > 0 {
+		updated.initSpecialPathForEdit(parent[0])
+	}
+	destination := append(clonePath(parent), parts...)
+	if err := updated.validateGroupEditPath(destination, updated.groupEditSection(parent)); err != nil {
+		return err
+	}
+	updated.Groups = slices.Clone(updated.Groups)
+	groupPath := clonePath(updated.groupEditPath(parent))
+	for _, part := range parts {
 		groupPath = append(groupPath, part)
-		groupPath = m.groupEditPath(groupPath)
-		if groupPathExists(m.Groups, groupPath) {
+		groupPath = updated.groupEditPath(groupPath)
+		if groupPathExists(updated.Groups, groupPath) {
 			groupPath = clonePath(groupPath)
 			continue
 		}
-		m.Groups = append(m.Groups, clonePath(groupPath))
+		updated.Groups = append(updated.Groups, clonePath(groupPath))
 	}
-	m.refreshGroupRecords()
+	updated.refreshGroupRecords()
+	*m = updated
+	return nil
 }
 
 func (m *Model) RenameGroup(path []string, newName string) error {
@@ -571,6 +593,9 @@ func (m *Model) MoveEntry(id string, path []string) error {
 		if m.Entries[i].ID != id {
 			continue
 		}
+		if err := m.ValidateEntryPath(path); err != nil {
+			return err
+		}
 		if slices.Equal(m.Entries[i].Path, path) {
 			return nil
 		}
@@ -584,6 +609,12 @@ func (m *Model) MoveEntry(id string, path []string) error {
 func (m *Model) MoveGroup(path, parent []string) error {
 	if len(path) == 0 {
 		return ErrEntryNotFound
+	}
+	// Validate before an ordinary path can be translated into a special
+	// group's alias by groupEditPath.
+	destination := append(clonePath(parent), path[len(path)-1])
+	if err := m.validateGroupEditPath(destination, m.groupEditSection(path)); err != nil {
+		return err
 	}
 	path, parent = m.groupEditPath(path), m.groupEditPath(parent)
 	groupName := path[len(path)-1]
@@ -606,6 +637,9 @@ func (m *Model) repathGroup(path, newPath []string) error {
 	}
 	if hasPathPrefix(to, from) || m.groupPathInUse(to) {
 		return ErrGroupAlreadyExists
+	}
+	if err := m.validateGroupEditPath(newPath, m.groupEditSection(path)); err != nil {
+		return err
 	}
 	m.recordGroupRepath(path, newPath)
 	m.repathGroupEntries(path, newPath)

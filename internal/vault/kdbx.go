@@ -378,6 +378,9 @@ type MasterKey struct {
 func buildGroupTree(db *gokeepasslib.Database, model Model, config *KDBXConfig) (persistenceTree, error) {
 	rootName := persistenceRootName(model)
 	model = model.withSpecialGroupPaths(rootName)
+	if err := model.validateKDBXGroupSections(rootName); err != nil {
+		return persistenceTree{}, err
+	}
 	rootPath := []string{rootName}
 	hasTemplates := len(model.TemplatesPath) > 0
 	templatesPath := specialPersistencePath(model.TemplatesPath, rootName, templatesRoot)
@@ -610,6 +613,12 @@ func LoadKDBXWithConfig(r io.Reader, key MasterKey) (Model, *KDBXConfig, error) 
 	invalidRecycleRootTree := repairInvalidRecycleRootTree(db)
 	tree := loadTreeContextForDatabase(db)
 	model := Model{RootGroupName: tree.rootName, groupRecords: make(map[string]groupRecord)}
+	if deleted := db.Content.Root.DeletedObjects; len(deleted) != 0 {
+		model.deletedObjectIDs = make(map[[16]byte]bool, len(deleted))
+		for _, object := range deleted {
+			model.deletedObjectIDs[object.UUID] = true
+		}
+	}
 	for _, group := range db.Content.Root.Groups {
 		if err := appendGroupEntries(&model, db, group, nil, nil, nil, groupCollectionEntries, &tree); err != nil {
 			return Model{}, nil, fmt.Errorf("import KDBX entries: %w", err)

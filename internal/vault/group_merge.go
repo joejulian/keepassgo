@@ -31,7 +31,8 @@ type groupAnchor struct {
 
 // ReconcileGroupTrees resolves group placements before any entry merge or
 // write. Only a baseline known to come from the same source can prove a
-// deletion. Equal names do not prove that two groups share an identity.
+// deletion. Explicit merges of independent vaults may share a logical
+// folder when its placement and metadata agree and there is no known lineage.
 func ReconcileGroupTrees(base, local, peer Model, trustBase bool) (GroupMerge, error) {
 	if local.groupRecords == nil && peer.groupRecords == nil {
 		return GroupMerge{Base: base, Local: local, Peer: peer}, nil
@@ -47,10 +48,17 @@ func ReconcileGroupTrees(base, local, peer Model, trustBase bool) (GroupMerge, e
 	if err != nil {
 		return GroupMerge{}, err
 	}
-	baseIDs, err := sharedGroupBaseline(base, local, peer, trustBase)
+	if !trustBase {
+		return reconcileIndependentGroupTrees(base, local, peer, localIDs, peerIDs)
+	}
+	baseIDs, err := sharedGroupBaseline(base, local, peer)
 	if err != nil {
 		return GroupMerge{}, err
 	}
+	return reconcileIndexedGroupTrees(base, local, peer, baseIDs, localIDs, peerIDs)
+}
+
+func reconcileIndexedGroupTrees(base, local, peer Model, baseIDs, localIDs, peerIDs map[gokeepasslib.UUID]placedGroup) (GroupMerge, error) {
 	placements, records, err := chooseGroupPlacements(baseIDs, localIDs, peerIDs)
 	if err != nil {
 		return GroupMerge{}, err
@@ -91,10 +99,10 @@ func reconcileGroupRoot(tree GroupMerge, base, local, peer Model, trusted bool) 
 	return tree, nil
 }
 
-func sharedGroupBaseline(base, local, peer Model, trusted bool) (map[gokeepasslib.UUID]placedGroup, error) {
+func sharedGroupBaseline(base, local, peer Model) (map[gokeepasslib.UUID]placedGroup, error) {
 	// A cache for an independent vault is not evidence of a deletion.
 	root := base.groupRecords[""].uuid
-	if !trusted || isZeroUUID(root) || root != local.groupRecords[""].uuid || root != peer.groupRecords[""].uuid {
+	if isZeroUUID(root) || root != local.groupRecords[""].uuid || root != peer.groupRecords[""].uuid {
 		return nil, nil
 	}
 	return indexGroupRecords(base.groupRecords)
@@ -448,7 +456,7 @@ func (m Model) ValidateGroupMerge() error {
 		}
 		used[group.uuid] = true
 	}
-	return nil
+	return m.validateKDBXGroupSections(persistenceRootName(m))
 }
 
 func historyAtGroup(history []Entry, path []string) []Entry {

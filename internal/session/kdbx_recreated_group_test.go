@@ -48,7 +48,9 @@ func TestRecreatedKDBXGroupDoesNotInheritOriginalMetadata(t *testing.T) {
 			if err := model.RenameGroup([]string{"keepass", "Crew"}, "Team"); err != nil {
 				t.Fatal(err)
 			}
-			model.CreateGroup([]string{"keepass"}, "Crew")
+			if err := model.CreateGroup([]string{"keepass"}, "Crew"); err != nil {
+				t.Fatal(err)
+			}
 			m.Replace(model)
 			remoteFixture := fixture
 			if tc.conflict {

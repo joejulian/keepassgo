@@ -1705,7 +1705,7 @@ func TestSynchronizeRemotePreservesOverwrittenRemoteVariantInHistory(t *testing.
 }
 
 // These merge tests exercise different entries in copies of one group tree.
-// Independently created groups with the same names conflict by design.
+// They do not depend on the separate compatibility rule for independent trees.
 func shareTestGroupTree(current, other vault.Model) (vault.Model, vault.Model) {
 	current = current.WithGroupRecords()
 	peer := current.Clone()
