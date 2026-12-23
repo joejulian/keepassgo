@@ -112,6 +112,8 @@ type PreparedUnlock struct {
 type PreparedSynchronization struct {
 	manager            *Manager
 	failedRemoteClient *webdav.Client
+	cache              *synchronizationCache
+	remotePut          *webdav.Version // Non-nil only after a confirmed saved-binding PUT.
 }
 
 func (m *Manager) SecuritySettings() vault.SecuritySettings {
@@ -424,7 +426,17 @@ func PrepareSynchronization(current *Manager) (PreparedSynchronization, error) {
 		return PreparedSynchronization{}, fmt.Errorf("session manager is required")
 	}
 	prepared := current.cloneForBackground()
-	if err := prepared.Synchronize(); err != nil {
+	if prepared.remoteClient == nil || prepared.remotePath == "" {
+		cache, err := captureSynchronizationCache(prepared.path)
+		if err != nil {
+			return PreparedSynchronization{}, err
+		}
+		if err := prepared.mergeLocalSynchronization(cache.original); err != nil {
+			return PreparedSynchronization{}, err
+		}
+		return PreparedSynchronization{manager: &prepared, cache: cache}, nil
+	}
+	if err := prepared.synchronizeRemote(); err != nil {
 		if prepared.requireRemoteETag {
 			return PreparedSynchronization{failedRemoteClient: prepared.remoteClient}, err
 		}
@@ -433,8 +445,8 @@ func PrepareSynchronization(current *Manager) (PreparedSynchronization, error) {
 	return PreparedSynchronization{manager: &prepared}, nil
 }
 
-// PrepareRemoteBindingSynchronization merges a single WebDAV revision and
-// commits it to the local cache only after the conditional PUT succeeds.
+// PrepareRemoteBindingSynchronization merges and publishes a single WebDAV
+// revision. Only ApplyPreparedSynchronization may publish the local cache.
 func PrepareRemoteBindingSynchronization(
 	current *Manager,
 	client webdav.Client,
@@ -444,53 +456,75 @@ func PrepareRemoteBindingSynchronization(
 		return PreparedSynchronization{}, fmt.Errorf("session manager is required")
 	}
 	prepared := current.cloneForBackground()
-	if err := prepared.synchronizeRemoteBinding(client, path); err != nil {
+	cache, err := captureSynchronizationCache(prepared.path)
+	if err != nil {
 		return PreparedSynchronization{}, err
 	}
-	return PreparedSynchronization{manager: &prepared}, nil
+	// Unlike a local-file sync, the saved-binding merge does not incorporate
+	// edits from a second local writer. Do not publish from an already stale base.
+	if !bytes.Equal(cache.original, prepared.baseline) {
+		return PreparedSynchronization{}, ErrSynchronizationTargetChanged
+	}
+	version, err := prepared.prepareRemoteBindingMerge(client, path)
+	if err != nil {
+		return PreparedSynchronization{}, err
+	}
+	return PreparedSynchronization{manager: &prepared, cache: cache, remotePut: &version}, nil
 }
 
-func (m *Manager) synchronizeRemoteBinding(client webdav.Client, path string) error {
-	if m.path == "" {
-		return ErrNoPath
-	}
-	// The local save path may be a symlink. Replace its target, not the link.
-	localPath, err := filepath.EvalSymlinks(m.path)
-	if err != nil {
-		return fmt.Errorf("resolve local vault before WebDAV sync: %w", err)
-	}
+func (m *Manager) prepareRemoteBindingMerge(client webdav.Client, path string) (webdav.Version, error) {
 	remote, config, version, err := loadRemoteSource(client, path, m.key)
 	if err != nil {
-		return err
+		return webdav.Version{}, err
 	}
 	if !isStrongWebDAVETag(version.ETag) {
-		return fmt.Errorf("saved WebDAV sync requires a strong ETag to avoid overwriting a newer remote vault")
+		return webdav.Version{}, fmt.Errorf("saved WebDAV sync requires a strong ETag to avoid overwriting a newer remote vault")
 	}
 	merged, current, err := m.mergedForWebDAVPush(remote)
 	if err != nil {
-		return err
+		return webdav.Version{}, err
 	}
 	if err := m.checkSynchronizationDraft(merged); err != nil {
-		return err
+		return webdav.Version{}, err
 	}
 	local := merged
 	copyTreeLayout(&local, current)
 	if err := local.ValidateGroupMerge(); err != nil {
-		return err
+		return webdav.Version{}, err
 	}
 	encodedLocal, err := encodeModelWithConfig(local, m.key, m.config)
 	if err != nil {
-		return err
+		return webdav.Version{}, err
 	}
-	if err := saveModelToRemote(client, path, merged, m.key, configOrCurrent(config, m.config), version); err != nil {
-		return err
-	}
-	if err := replaceFileAtomically(localPath, encodedLocal); err != nil {
-		return fmt.Errorf("remote sync succeeded but updating the local cache failed: %w", err)
+	nextVersion, err := saveModelToRemote(client, path, merged, m.key, configOrCurrent(config, m.config), version)
+	if err != nil {
+		return webdav.Version{}, err
 	}
 	m.model, m.locked = local, false
 	m.setPersistedBytes(encodedLocal)
-	return nil
+	return nextVersion, nil
+}
+
+// TargetChanged reports a stale result without implying that a confirmed PUT
+// was rolled back.
+func (p PreparedSynchronization) TargetChanged() error {
+	return p.cacheUpdateError(ErrSynchronizationTargetChanged)
+}
+
+// DiscardError reports a confirmed remote side effect when the originating
+// action is no longer current. It never applies the prepared changes.
+func (p PreparedSynchronization) DiscardError() error {
+	if p.remotePut == nil {
+		return nil
+	}
+	return p.TargetChanged()
+}
+
+func (p PreparedSynchronization) cacheUpdateError(err error) error {
+	if p.remotePut != nil {
+		return fmt.Errorf("remote vault was published, but the local cache was not updated: %w", err)
+	}
+	return err
 }
 
 func isStrongWebDAVETag(tag string) bool {
@@ -516,8 +550,13 @@ func (m *Manager) ApplyPreparedSynchronization(prepared PreparedSynchronization)
 		}
 		return nil
 	}
-	if m.remoteClient != next.remoteClient || m.localBinding != next.localBinding {
-		return ErrSynchronizationTargetChanged
+	if m.remoteClient != next.remoteClient || m.localBinding != next.localBinding || m.path != next.path {
+		return prepared.TargetChanged()
+	}
+	if prepared.cache != nil {
+		if err := prepared.cache.publish(next.encoded); err != nil {
+			return prepared.cacheUpdateError(err)
+		}
 	}
 	requireRemoteETag := next.requireRemoteETag || m.requireRemoteETag
 	if m.locked {
@@ -1192,11 +1231,9 @@ func (m *Manager) persistableBytes() ([]byte, error) {
 }
 
 func (m *Manager) synchronizeLocal() error {
-	current, err := m.currentModelForPersistence()
-	if err != nil {
-		return err
+	if m.locked {
+		return ErrLocked
 	}
-
 	content, err := os.ReadFile(m.path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -1204,7 +1241,22 @@ func (m *Manager) synchronizeLocal() error {
 		}
 		return fmt.Errorf("read %s: %w", m.path, err)
 	}
+	next := *m
+	if err := next.mergeLocalSynchronization(content); err != nil {
+		return err
+	}
+	if err := os.WriteFile(m.path, next.encoded, 0o600); err != nil {
+		return fmt.Errorf("write synchronized %s: %w", m.path, err)
+	}
+	*m = next
+	return nil
+}
 
+func (m *Manager) mergeLocalSynchronization(content []byte) error {
+	current, err := m.currentModelForPersistence()
+	if err != nil {
+		return err
+	}
 	latest, config, err := vault.LoadKDBXWithConfig(bytes.NewReader(content), m.key)
 	if err != nil {
 		return fmt.Errorf("open %s for synchronize: %w", m.path, err)
@@ -1228,10 +1280,6 @@ func (m *Manager) synchronizeLocal() error {
 	if err := vault.SaveKDBXWithConfigAndKey(&encoded, merged, m.key, config); err != nil {
 		return fmt.Errorf("encode synchronized vault: %w", err)
 	}
-	if err := os.WriteFile(m.path, encoded.Bytes(), 0o600); err != nil {
-		return fmt.Errorf("write synchronized %s: %w", m.path, err)
-	}
-
 	m.model = merged
 	m.config = config
 	m.setPersistedBytes(encoded.Bytes())
@@ -1897,7 +1945,11 @@ func migrationDeferredWarning(err error) string {
 	return fmt.Sprintf("Opened a vault that needs KeePass compatibility repair, but the automatic repair could not be saved: %v. The vault remains open; save again to retry.", err)
 }
 
-func replaceFileAtomically(path string, content []byte) (returnErr error) {
+func replaceFileAtomically(path string, content []byte) error {
+	return replaceFileAfterCheck(path, content, nil)
+}
+
+func replaceFileAfterCheck(path string, content []byte, check func() error) (returnErr error) {
 	temporaryPath, err := stageVaultFile(path, content)
 	if err != nil {
 		return err
@@ -1907,6 +1959,11 @@ func replaceFileAtomically(path string, content []byte) (returnErr error) {
 			returnErr = fmt.Errorf("remove temporary vault file: %w", err)
 		}
 	}()
+	if check != nil {
+		if err := check(); err != nil {
+			return err
+		}
+	}
 	if err := os.Rename(temporaryPath, path); err != nil {
 		return fmt.Errorf("replace vault file: %w", err)
 	}
@@ -2032,15 +2089,16 @@ func saveModelToLocal(path string, model vault.Model, key vault.MasterKey, confi
 	return nil
 }
 
-func saveModelToRemote(client webdav.Client, path string, model vault.Model, key vault.MasterKey, config *vault.KDBXConfig, version webdav.Version) error {
+func saveModelToRemote(client webdav.Client, path string, model vault.Model, key vault.MasterKey, config *vault.KDBXConfig, version webdav.Version) (webdav.Version, error) {
 	encoded, err := encodeModelWithConfig(model, key, config)
 	if err != nil {
-		return err
+		return webdav.Version{}, err
 	}
-	if _, err := client.Save(path, bytes.NewReader(encoded), version); err != nil {
-		return fmt.Errorf("save synchronized remote %s: %w", path, err)
+	nextVersion, err := client.Save(path, bytes.NewReader(encoded), version)
+	if err != nil {
+		return webdav.Version{}, fmt.Errorf("save synchronized remote %s: %w", path, err)
 	}
-	return nil
+	return nextVersion, nil
 }
 
 func configOrCurrent(config, fallback *vault.KDBXConfig) *vault.KDBXConfig {

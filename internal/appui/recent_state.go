@@ -1566,6 +1566,13 @@ func (u *ui) runAction(label string, action func() error) {
 // A non-nil apply callback runs for a current result even if prepare failed.
 // On failure it must transfer only observations, not commit prepared changes.
 func (u *ui) runBackgroundAction(label string, prepare func() (func() error, error)) {
+	u.runBackgroundActionWithDiscardReport(label, func() (func() error, error, error) {
+		apply, err := prepare()
+		return apply, err, nil
+	})
+}
+
+func (u *ui) runBackgroundActionWithDiscardReport(label string, prepare func() (apply func() error, err, discardErr error)) {
 	if strings.TrimSpace(u.loadingMessage) != "" {
 		return
 	}
@@ -1578,8 +1585,8 @@ func (u *ui) runBackgroundAction(label string, prepare func() (func() error, err
 	u.state.StatusMessage = ""
 	u.statusExpiresAt = time.Time{}
 	go func() {
-		apply, err := prepare()
-		u.backgroundResults <- backgroundActionResult{label: label, apply: apply, err: err, id: actionID}
+		apply, err, discardErr := prepare()
+		u.backgroundResults <- backgroundActionResult{label: label, apply: apply, err: err, id: actionID, discardErr: discardErr}
 		if u.invalidate != nil {
 			u.invalidate()
 		}
@@ -1588,6 +1595,9 @@ func (u *ui) runBackgroundAction(label string, prepare func() (func() error, err
 
 func (u *ui) applyBackgroundResult(result backgroundActionResult) {
 	if result.id != 0 && result.id != u.activeBackgroundAction {
+		if result.discardErr != nil {
+			u.state.ErrorMessage = u.describeActionError(result.label, result.discardErr)
+		}
 		return
 	}
 	u.activeBackgroundAction = 0

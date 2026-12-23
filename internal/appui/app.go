@@ -546,10 +546,11 @@ type ui struct {
 }
 
 type backgroundActionResult struct {
-	label string
-	apply func() error
-	err   error
-	id    int
+	label      string
+	apply      func() error
+	err        error
+	id         int
+	discardErr error
 }
 
 var (

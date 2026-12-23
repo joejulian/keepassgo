@@ -13,6 +13,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -3170,7 +3171,15 @@ func TestUISaveActionAutomaticallySynchronizesToRemoteBinding(t *testing.T) {
 
 func TestUISynchronizeActionPullsAndPushesSavedRemoteBinding(t *testing.T) {
 	t.Parallel()
+	for _, change := range []string{"ordinary apply", "same-manager reopen", "external changed bytes", "retired action", "quick lock"} {
+		t.Run(change, func(t *testing.T) {
+			exerciseSavedRemoteBindingSync(t, change)
+		})
+	}
+}
 
+func exerciseSavedRemoteBindingSync(t *testing.T, change string) {
+	t.Helper()
 	key := vault.MasterKey{Password: "eleven-person-crew"}
 	path := filepath.Join(t.TempDir(), "bellagio-local.kdbx")
 	localModel := vault.Model{
@@ -3195,9 +3204,13 @@ func TestUISynchronizeActionPullsAndPushesSavedRemoteBinding(t *testing.T) {
 	etag := `"bellagio-v1"`
 	getCount := 0
 	putCount := 0
+	var peerMu sync.Mutex
 	firstRequestStarted := make(chan struct{})
 	releaseFirstRequest := make(chan struct{})
+	release := sync.OnceFunc(func() { close(releaseFirstRequest) })
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		peerMu.Lock()
+		defer peerMu.Unlock()
 		username, password, ok := r.BasicAuth()
 		if !ok || username != "linuscaldwell" || password != "bellagio-pass-1" {
 			t.Errorf("BasicAuth() = (%q, %q, %t), want (linuscaldwell, bellagio-pass-1, true)", username, password, ok)
@@ -3213,6 +3226,9 @@ func TestUISynchronizeActionPullsAndPushesSavedRemoteBinding(t *testing.T) {
 			_, _ = w.Write(remoteBytes.Bytes())
 		case http.MethodPut:
 			putCount++
+			if got := r.Header.Get("If-Match"); got != etag {
+				t.Errorf("Bellagio PUT If-Match = %q, want %q", got, etag)
+			}
 			payload, err := io.ReadAll(r.Body)
 			if err != nil {
 				t.Errorf("ReadAll(Bellagio sync PUT body) error = %v", err)
@@ -3228,10 +3244,12 @@ func TestUISynchronizeActionPullsAndPushesSavedRemoteBinding(t *testing.T) {
 		}
 	}))
 	defer server.Close()
+	defer release()
 	localModel.RemoteProfiles[0].BaseURL = server.URL
 	writeKDBXMainTestFile(t, path, localModel, key)
 
-	u := newUIWithState("desktop", &session.Manager{}, statePaths{
+	manager := new(session.Manager)
+	u := newUIWithState("desktop", manager, statePaths{
 		DefaultSaveAsPath: filepath.Join(t.TempDir(), "bellagio-default.kdbx"),
 		RecentVaultsPath:  filepath.Join(t.TempDir(), "bellagio-recent-vaults.json"),
 		RecentRemotesPath: filepath.Join(t.TempDir(), "bellagio-recent-remotes.json"),
@@ -3271,12 +3289,44 @@ func TestUISynchronizeActionPullsAndPushesSavedRemoteBinding(t *testing.T) {
 			t.Error("Current().EntryByID(remote-route) while WebDAV is blocked error = nil, want worker result unapplied")
 		}
 	}
-	close(releaseFirstRequest)
-	result := waitForBackgroundResult(t, u)
-	u.applyBackgroundResult(result)
-	if got := u.state.ErrorMessage; got != "" {
-		t.Fatalf("startSynchronizeAction(Bellagio saved remote binding).ErrorMessage = %q, want empty", got)
+	// Reopen the exact same bytes to isolate the binding-generation check.
+	// For the external case, modify one byte in place without changing size.
+	expectedDisk, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("ReadFile(Bellagio cache before apply) = %v", err)
 	}
+	switch change {
+	case "same-manager reopen":
+		if err := manager.Open(path, key); err != nil {
+			t.Fatalf("Open(same Bellagio cache during HTTP) = %v", err)
+		}
+	case "external changed bytes":
+		expectedDisk[len(expectedDisk)-1] ^= 1
+		if err := os.WriteFile(path, expectedDisk, 0o600); err != nil {
+			t.Fatalf("WriteFile(external Bellagio revision) = %v", err)
+		}
+	case "retired action":
+		u.activeBackgroundAction = 0
+	case "quick lock":
+		if err := manager.QuickLock(); err != nil {
+			t.Fatalf("QuickLock(Bellagio during HTTP) = %v", err)
+		}
+	}
+	release()
+	result := waitForBackgroundResult(t, u)
+	if result.err != nil {
+		t.Fatalf("prepare saved Bellagio sync = %v, want success", result.err)
+	}
+	if got, err := os.ReadFile(path); err != nil || !bytes.Equal(got, expectedDisk) {
+		t.Errorf("ReadFile(Bellagio after preparation) error = %v, unchanged = %t, want unchanged cache", err, bytes.Equal(got, expectedDisk))
+	}
+	u.state.Dirty = true
+	u.applyBackgroundResult(result)
+	if stages, err := filepath.Glob(filepath.Join(filepath.Dir(path), ".keepassgo-vault-*")); err != nil || len(stages) != 0 {
+		t.Errorf("applyBackgroundResult(Bellagio) left %d staging files (glob error %v), want none", len(stages), err)
+	}
+	peerMu.Lock()
+	defer peerMu.Unlock()
 	if getCount != 1 {
 		t.Errorf("synchronizeAction(Bellagio saved remote binding) GET count = %d, want 1", getCount)
 	}
@@ -3292,6 +3342,40 @@ func TestUISynchronizeActionPullsAndPushesSavedRemoteBinding(t *testing.T) {
 		if _, err := remoteModel.EntryByID(id); err != nil {
 			t.Errorf("synchronized Bellagio remote EntryByID(%q) error = %v, want merged entry", id, err)
 		}
+	}
+	if change != "ordinary apply" && change != "quick lock" {
+		if got := u.state.ErrorMessage; !strings.Contains(got, "remote vault was published, but the local cache was not updated") {
+			t.Errorf("applyBackgroundResult(stale Bellagio) error = %q, want partial-success report", got)
+		}
+		if got, err := os.ReadFile(path); err != nil || !bytes.Equal(got, expectedDisk) {
+			t.Errorf("ReadFile(stale Bellagio after apply) error = %v, unchanged = %t, want unchanged cache", err, bytes.Equal(got, expectedDisk))
+		}
+		if !u.state.Dirty {
+			t.Error("applyBackgroundResult(stale Bellagio) cleared dirty state, want dirty")
+		}
+		return
+	}
+	if got := u.state.ErrorMessage; got != "" || u.state.Dirty {
+		t.Fatalf("applyBackgroundResult(Bellagio) error = %q, dirty = %t, want no error and clean", got, u.state.Dirty)
+	}
+	if change == "quick lock" {
+		if !manager.IsLocked() {
+			t.Fatal("applyBackgroundResult(locked Bellagio) unlocked the vault")
+		}
+		if err := manager.QuickUnlock(); err != nil {
+			t.Fatalf("QuickUnlock(Bellagio after apply) = %v", err)
+		}
+	}
+	var reopened session.Manager
+	if err := reopened.Open(path, key); err != nil {
+		t.Fatalf("Open(Bellagio cache after apply) = %v", err)
+	}
+	cache, err := reopened.Current()
+	if err != nil {
+		t.Fatalf("Current(reopened Bellagio cache) = %v", err)
+	}
+	if _, err := cache.EntryByID("remote-route"); err != nil {
+		t.Errorf("EntryByID(remote-route) in reopened Bellagio cache = %v, want merged entry", err)
 	}
 	liveModel, err = u.state.Session.Current()
 	if err != nil {

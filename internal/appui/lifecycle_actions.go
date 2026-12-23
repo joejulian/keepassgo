@@ -518,7 +518,7 @@ func (u *ui) startSynchronize(draft *vault.Entry) {
 			return
 		}
 	}
-	u.runBackgroundAction("synchronize vault", func() (func() error, error) {
+	u.runBackgroundActionWithDiscardReport("synchronize vault", func() (func() error, error, error) {
 		var (
 			prepared session.PreparedSynchronization
 			err      error
@@ -555,7 +555,7 @@ func (u *ui) startSynchronize(draft *vault.Entry) {
 			}
 			u.syncMenuOpen = false
 			return nil
-		}, err
+		}, err, prepared.DiscardError()
 	})
 }
 
@@ -570,7 +570,7 @@ func (u *ui) applySynchronizationResult(
 	if prepareErr != nil {
 		return nil // The background result already carries the preparation error.
 	}
-	return session.ErrSynchronizationTargetChanged
+	return prepared.TargetChanged()
 }
 
 func (u *ui) stageSynchronizationDraft(manager *session.Manager, draft vault.Entry) (string, error) {
