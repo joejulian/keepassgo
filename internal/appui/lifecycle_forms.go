@@ -991,10 +991,6 @@ func (u *ui) entryEditorPanel(gtx layout.Context) layout.Dimensions {
 								layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 									return tonedButton(gtx, u.theme, &u.copyUser, "Copy Username")
 								}),
-								layout.Rigid(layout.Spacer{Height: unit.Dp(6)}.Layout),
-								layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-									return tonedButton(gtx, u.theme, &u.copyURL, "Copy URL")
-								}),
 							)
 						}
 						return layout.Flex{Spacing: layout.SpaceStart}.Layout(gtx,
@@ -1004,10 +1000,6 @@ func (u *ui) entryEditorPanel(gtx layout.Context) layout.Dimensions {
 							layout.Rigid(layout.Spacer{Width: unit.Dp(6)}.Layout),
 							layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 								return tonedButton(gtx, u.theme, &u.copyUser, "Copy Username")
-							}),
-							layout.Rigid(layout.Spacer{Width: unit.Dp(6)}.Layout),
-							layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-								return tonedButton(gtx, u.theme, &u.copyURL, "Copy URL")
 							}),
 						)
 					}),
@@ -1476,31 +1468,64 @@ func labeledEditorWithRealFocus(
 	focused bool,
 ) layout.Widget {
 	return func(gtx layout.Context) layout.Dimensions {
-		return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
-			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-				lbl := material.Label(th, unit.Sp(12), strings.ToUpper(label))
-				lbl.Color = mutedColor
-				return lbl.Layout(gtx)
-			}),
-			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-				return outlinedFieldStateWithPrefs(gtx, prefs, focused, func(gtx layout.Context) layout.Dimensions {
-					mask := editor.Mask
-					if sensitive {
-						editor.Mask = '•'
-					}
-					defer func() { editor.Mask = mask }()
-					gtx.Constraints.Min.X = gtx.Constraints.Max.X
-					ed := material.Editor(th, editor, label)
-					dims := layout.UniformInset(unit.Dp(8)).Layout(gtx, ed.Layout)
-					if u != nil {
-						u.recordEntryEditorLayout(editor, dims)
-						u.requestEditorFocusIfPending(gtx, editor)
-					}
-					return dims
-				})
-			}),
+		heading := func(gtx layout.Context) layout.Dimensions {
+			lbl := material.Label(th, unit.Sp(12), strings.ToUpper(label))
+			lbl.Color = mutedColor
+			return lbl.Layout(gtx)
+		}
+		field := func(gtx layout.Context) layout.Dimensions {
+			return outlinedFieldStateWithPrefs(gtx, prefs, focused, func(gtx layout.Context) layout.Dimensions {
+				mask := editor.Mask
+				if sensitive {
+					editor.Mask = '•'
+				}
+				defer func() { editor.Mask = mask }()
+				gtx.Constraints.Min.X = gtx.Constraints.Max.X
+				ed := material.Editor(th, editor, label)
+				dims := layout.UniformInset(unit.Dp(8)).Layout(gtx, ed.Layout)
+				if u != nil {
+					u.recordEntryEditorLayout(editor, dims)
+					u.requestEditorFocusIfPending(gtx, editor)
+				}
+				return dims
+			})
+		}
+		return u.layoutEntryField(gtx, editor, heading, field)
+	}
+}
+
+func (u *ui) layoutEntryField(gtx layout.Context, editor *widget.Editor, heading, field layout.Widget) layout.Dimensions {
+	column := layout.Flex{Axis: layout.Vertical}
+	if u == nil || (editor != &u.entryURL && editor != &u.detailURL) {
+		return column.Layout(gtx, layout.Rigid(heading), layout.Rigid(field))
+	}
+
+	compact := u.usesCompactViewport()
+	copyURL := func(gtx layout.Context) layout.Dimensions {
+		if compact && editor == &u.detailURL {
+			return compactTonedButton(gtx, u.theme, &u.copyURL, "Copy URL")
+		}
+		return tonedButton(gtx, u.theme, &u.copyURL, "Copy URL")
+	}
+	if compact || gtx.Constraints.Max.X < gtx.Dp(unit.Dp(240)) {
+		return column.Layout(gtx,
+			layout.Rigid(heading),
+			layout.Rigid(field),
+			layout.Rigid(layout.Spacer{Height: unit.Dp(4)}.Layout),
+			layout.Rigid(copyURL),
 		)
 	}
+	// Share the label row, not the value row, so long URLs keep the full width.
+	return column.Layout(gtx,
+		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+			return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
+				layout.Rigid(heading),
+				layout.Rigid(layout.Spacer{Width: unit.Dp(8)}.Layout),
+				layout.Rigid(copyURL),
+			)
+		}),
+		layout.Rigid(field),
+	)
 }
 
 // labeledMultilineEditorWithRealFocus mirrors labeledEditorWithRealFocus for
