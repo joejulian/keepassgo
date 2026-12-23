@@ -236,7 +236,7 @@ func (u *ui) selectHistoryVersion(index int) error {
 }
 
 func (u *ui) saveEntryAction() error {
-	entry, err := u.editorEntry()
+	entry, err := u.entryDraftForSave()
 	if err != nil {
 		return err
 	}
@@ -249,6 +249,22 @@ func (u *ui) saveEntryAction() error {
 	u.loadSelectedEntryIntoEditor()
 	u.showEntrySaveStatus()
 	return nil
+}
+
+func (u *ui) entryDraftForSave() (vault.Entry, error) {
+	entry, err := u.editorEntry()
+	if err != nil {
+		return vault.Entry{}, err
+	}
+	// A group path is prefilled for a new draft. It isn't entry content.
+	// Allow intentional title-less entries and editing imported entries.
+	if u.state.SelectedEntryID == "" && entry.Title == "" &&
+		entry.Username == "" && entry.Password == "" && entry.URL == "" &&
+		entry.Notes == "" && len(entry.Tags) == 0 && len(entry.Fields) == 0 {
+		u.setKeyboardFocus(detailFocusID(detailFieldTitle))
+		return vault.Entry{}, fmt.Errorf("enter at least one field before saving a new entry")
+	}
+	return entry, nil
 }
 
 func (u *ui) showEntrySaveStatus() {

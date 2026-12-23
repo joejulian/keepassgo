@@ -475,7 +475,7 @@ func (u *ui) startSynchronizeAction() {
 }
 
 func (u *ui) startSynchronizeWithDraft() {
-	entry, err := u.editorEntry()
+	entry, err := u.entryDraftForSave()
 	if err != nil {
 		u.state.ErrorMessage = u.describeActionError("save entry", err)
 		return
