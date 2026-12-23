@@ -11,6 +11,17 @@ import (
 // pointer-backed values when handing them to the encoder, which may mutate
 // their format (for example, timestamp wrappers).
 type databaseKDBXMetadata struct {
+	name                     string
+	nameChanged              *w.TimeWrapper
+	description              string
+	descriptionChanged       *w.TimeWrapper
+	defaultUserName          string
+	defaultUserNameChanged   *w.TimeWrapper
+	color                    string
+	memoryProtection         gokeepasslib.MemProtection
+	maintenanceHistoryDays   int64
+	historyMaxItems          int64
+	historyMaxSize           int64
 	forceMasterKeyChangeOnce *w.BoolWrapper
 	customIcons              []gokeepasslib.CustomIcon
 	customData               []gokeepasslib.CustomData
@@ -29,6 +40,17 @@ func databaseMetadataFromKDBX(meta *gokeepasslib.MetaData) *databaseKDBXMetadata
 		}
 	}
 	return &databaseKDBXMetadata{
+		name:                     meta.DatabaseName,
+		nameChanged:              cloneOptional(meta.DatabaseNameChanged),
+		description:              meta.DatabaseDescription,
+		descriptionChanged:       cloneOptional(meta.DatabaseDescriptionChanged),
+		defaultUserName:          meta.DefaultUserName,
+		defaultUserNameChanged:   cloneOptional(meta.DefaultUserNameChanged),
+		color:                    meta.Color,
+		memoryProtection:         meta.MemoryProtection,
+		maintenanceHistoryDays:   meta.MaintenanceHistoryDays,
+		historyMaxItems:          meta.HistoryMaxItems,
+		historyMaxSize:           meta.HistoryMaxSize,
 		forceMasterKeyChangeOnce: meta.MasterKeyChangeForceOnce,
 		customIcons:              meta.CustomIcons,
 		customData:               customData,
@@ -39,6 +61,13 @@ func (m *databaseKDBXMetadata) applyTo(dst *gokeepasslib.MetaData) {
 	if m == nil {
 		return
 	}
+	dst.DatabaseName, dst.DatabaseNameChanged = m.name, cloneOptional(m.nameChanged)
+	dst.DatabaseDescription, dst.DatabaseDescriptionChanged = m.description, cloneOptional(m.descriptionChanged)
+	dst.DefaultUserName, dst.DefaultUserNameChanged = m.defaultUserName, cloneOptional(m.defaultUserNameChanged)
+	dst.Color = m.color
+	dst.MemoryProtection = m.memoryProtection
+	dst.MaintenanceHistoryDays = m.maintenanceHistoryDays
+	dst.HistoryMaxItems, dst.HistoryMaxSize = m.historyMaxItems, m.historyMaxSize
 	dst.MasterKeyChangeForceOnce = cloneOptional(m.forceMasterKeyChangeOnce)
 	dst.CustomIcons = slices.Clone(m.customIcons)
 	for i := range dst.CustomIcons {
@@ -48,6 +77,9 @@ func (m *databaseKDBXMetadata) applyTo(dst *gokeepasslib.MetaData) {
 }
 
 type groupKDBXMetadata struct {
+	notes               string
+	autoTypeSequence    string
+	enableAutoType      w.NullableBoolWrapper
 	customIconUUID      gokeepasslib.UUID
 	previousParentGroup *gokeepasslib.UUID
 	tags                string
@@ -56,6 +88,9 @@ type groupKDBXMetadata struct {
 
 func groupMetadataFromKDBX(group gokeepasslib.Group) groupKDBXMetadata {
 	return groupKDBXMetadata{
+		notes:               group.Notes,
+		autoTypeSequence:    group.DefaultAutoTypeSequence,
+		enableAutoType:      group.EnableAutoType,
 		customIconUUID:      group.CustomIconUUID,
 		previousParentGroup: group.PreviousParentGroup,
 		tags:                group.Tags,
@@ -64,6 +99,9 @@ func groupMetadataFromKDBX(group gokeepasslib.Group) groupKDBXMetadata {
 }
 
 func (m groupKDBXMetadata) applyTo(dst *gokeepasslib.Group) {
+	dst.Notes = m.notes
+	dst.DefaultAutoTypeSequence = m.autoTypeSequence
+	dst.EnableAutoType = m.enableAutoType
 	dst.CustomIconUUID = m.customIconUUID
 	dst.PreviousParentGroup = cloneOptional(m.previousParentGroup)
 	dst.Tags = m.tags
@@ -71,6 +109,9 @@ func (m groupKDBXMetadata) applyTo(dst *gokeepasslib.Group) {
 }
 
 type entryKDBXMetadata struct {
+	expires             w.BoolWrapper
+	expiryTime          *w.TimeWrapper
+	autoType            gokeepasslib.AutoTypeData
 	customIconUUID      gokeepasslib.UUID
 	qualityCheck        *w.BoolWrapper
 	previousParentGroup *gokeepasslib.UUID
@@ -91,10 +132,13 @@ func entryMetadataFromKDBX(entry gokeepasslib.Entry, attachments map[string]atta
 		protectedFields[field.Key] = struct{}{}
 	}
 	if isZeroUUID(entry.CustomIconUUID) && entry.QualityCheck == nil && entry.PreviousParentGroup == nil &&
-		len(entry.CustomData) == 0 && len(attachments) == 0 && len(protectedFields) == 0 {
+		len(entry.CustomData) == 0 && len(attachments) == 0 && len(protectedFields) == 0 && !hasEntryPreferences(entry) {
 		return nil
 	}
 	return &entryKDBXMetadata{
+		expires:             entry.Times.Expires,
+		expiryTime:          cloneOptional(entry.Times.ExpiryTime),
+		autoType:            cloneAutoType(entry.AutoType),
 		customIconUUID:      entry.CustomIconUUID,
 		qualityCheck:        entry.QualityCheck,
 		previousParentGroup: entry.PreviousParentGroup,
@@ -104,10 +148,19 @@ func entryMetadataFromKDBX(entry gokeepasslib.Entry, attachments map[string]atta
 	}
 }
 
+func hasEntryPreferences(entry gokeepasslib.Entry) bool {
+	return entry.Times.Expires.Bool || entry.Times.ExpiryTime != nil ||
+		entry.AutoType.Enabled.Bool || entry.AutoType.DataTransferObfuscation != 0 ||
+		entry.AutoType.DefaultSequence != "" || len(entry.AutoType.Associations) != 0
+}
+
 func (m *entryKDBXMetadata) applyTo(dst *gokeepasslib.Entry) {
 	if m == nil {
 		return
 	}
+	// Expiration is a preference, not an edit or movement timestamp.
+	dst.Times.Expires, dst.Times.ExpiryTime = m.expires, cloneOptional(m.expiryTime)
+	dst.AutoType = cloneAutoType(m.autoType)
 	dst.CustomIconUUID = m.customIconUUID
 	dst.QualityCheck = cloneOptional(m.qualityCheck)
 	dst.PreviousParentGroup = cloneOptional(m.previousParentGroup)
@@ -118,6 +171,11 @@ func (m *entryKDBXMetadata) applyTo(dst *gokeepasslib.Entry) {
 			field.Value.Protected = w.NewBoolWrapper(true)
 		}
 	}
+}
+
+func cloneAutoType(src gokeepasslib.AutoTypeData) gokeepasslib.AutoTypeData {
+	src.Associations = slices.Clone(src.Associations)
+	return src
 }
 
 func cloneCustomData(src []gokeepasslib.CustomData) []gokeepasslib.CustomData {

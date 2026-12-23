@@ -936,7 +936,9 @@ func marshalGroup(db *gokeepasslib.Database, node *groupNode, config *KDBXConfig
 	group.UUID = node.uuid
 	group.Name = node.name
 	if config != nil {
-		config.groupMetadata[node.uuid].applyTo(&group)
+		if metadata, ok := config.groupMetadata[node.uuid]; ok {
+			metadata.applyTo(&group)
+		}
 	}
 	entries, err := marshalEntries(db, node.entries)
 	if err != nil {

@@ -168,6 +168,15 @@ func TestKDBXUpgradeExternalReaderRoundTrip(t *testing.T) {
 				}
 			}
 			roundTrip()
+			if tc.format41 {
+				initial, err := os.ReadFile(path)
+				if err != nil {
+					t.Fatalf("read KeePass-written Bellagio fixture: %v", err)
+				}
+				imported := decodeSessionKDBX(t, initial, key.Password)
+				group := imported.Content.Root.Groups[0]
+				verifyInteropPreferences(t, "KeePass-written fixture", imported.Content.Meta, group, group.Entries[0], stamp.AddDate(30, 0, 0))
+			}
 			var manager Manager
 			if err := manager.Open(path, key); err != nil {
 				t.Fatalf("Open(externally saved Bellagio) error = %v", err)
@@ -213,11 +222,23 @@ func writeInteropDatabase(t *testing.T, path string, key vault.MasterKey, format
 	entry.Binaries = []gokeepasslib.BinaryReference{binary.CreateReference("blueprint.txt")}
 	if format41 {
 		group.Tags = "rehearsal"
+		group.Notes = "Watch the Bellagio loading dock"
+		db.Content.Meta.DatabaseName = "Bellagio Rehearsal Vault"
+		db.Content.Meta.DatabaseDescription = "Ocean's crew plans"
+		db.Content.Meta.HistoryMaxItems = 12
 		db.Content.Meta.CustomData = []gokeepasslib.CustomData{{
 			Key: "crew.blueprint", Value: "Bellagio",
 			LastModificationTime: &w.TimeWrapper{Time: stamp},
 		}}
 		entry.QualityCheck = new(w.NewBoolWrapper(false))
+		entry.Times.Expires = w.NewBoolWrapper(true)
+		entry.Times.ExpiryTime = &w.TimeWrapper{Time: stamp.AddDate(30, 0, 0)}
+		entry.AutoType = gokeepasslib.AutoTypeData{
+			Enabled: w.NewBoolWrapper(true),
+			Associations: []gokeepasslib.AutoTypeAssociation{
+				{Window: "Bellagio Rehearsal Console", KeystrokeSequence: "{USERNAME}{TAB}{PASSWORD}"},
+			},
+		}
 	}
 	group.Entries = []gokeepasslib.Entry{entry}
 	db.Content.Root.Groups = []gokeepasslib.Group{group}
@@ -272,6 +293,7 @@ func verifyInteropDatabase(t *testing.T, path string, key vault.MasterKey, forma
 		t.Errorf("GetContentBytes(blueprint.txt) = %q, %v; want QUJDRA==, nil", data, err)
 	}
 	if format41 {
+		verifyInteropPreferences(t, "round-tripped vault", db.Content.Meta, group, entry, stamp.AddDate(30, 0, 0))
 		if !db.Header.IsKdbx41() || group.Tags != "rehearsal" || entry.QualityCheck == nil || entry.QualityCheck.Bool {
 			t.Error("Bellagio round trip lost KDBX 4.1 format, group tags or entry quality flag")
 		}
@@ -282,5 +304,36 @@ func verifyInteropDatabase(t *testing.T, path string, key vault.MasterKey, forma
 			}
 		}
 		t.Error("Bellagio round trip lost the database custom data timestamp")
+	}
+}
+
+func verifyInteropPreferences(t *testing.T, stage string, meta *gokeepasslib.MetaData, group gokeepasslib.Group, entry gokeepasslib.Entry, expiry time.Time) {
+	t.Helper()
+	if meta.DatabaseName != "Bellagio Rehearsal Vault" || meta.DatabaseDescription != "Ocean's crew plans" {
+		t.Errorf("%s: database name/description differ from the fixture", stage)
+	}
+	// KeePass can normalize memory-protection preferences when it writes.
+	// The synthetic vault test checks exact preservation by KeePassGO.
+	if meta.HistoryMaxItems != 12 {
+		t.Errorf("%s: HistoryMaxItems = %d, want 12", stage, meta.HistoryMaxItems)
+	}
+	if group.Notes != "Watch the Bellagio loading dock" {
+		t.Errorf("%s: group notes differ from the fixture", stage)
+	}
+	check := func(item gokeepasslib.Entry, label string) {
+		t.Helper()
+		if !item.Times.Expires.Bool || item.Times.ExpiryTime == nil || !item.Times.ExpiryTime.Time.Equal(expiry) {
+			t.Errorf("%s: %s lost the KeePass expiration preference", stage, label)
+		}
+		if !item.AutoType.Enabled.Bool || len(item.AutoType.Associations) != 1 ||
+			item.AutoType.Associations[0] != (gokeepasslib.AutoTypeAssociation{
+				Window: "Bellagio Rehearsal Console", KeystrokeSequence: "{USERNAME}{TAB}{PASSWORD}",
+			}) {
+			t.Errorf("%s: %s lost the KeePass auto-type preference", stage, label)
+		}
+	}
+	check(entry, "live entry")
+	if len(entry.Histories) == 1 && len(entry.Histories[0].Entries) == 1 {
+		check(entry.Histories[0].Entries[0], "history snapshot")
 	}
 }
