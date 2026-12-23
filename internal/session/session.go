@@ -25,12 +25,15 @@ var (
 	ErrNoPath                 = errors.New("no vault path configured")
 	ErrQuickUnlockUnavailable = errors.New("quick unlock is unavailable")
 	ErrQuickUnlockFailed      = errors.New("quick unlock failed; full master key required")
+	// ErrSynchronizationTargetChanged means a completed sync no longer matches the live vault.
+	ErrSynchronizationTargetChanged = errors.New("vault changed before synchronization finished")
 )
 
 type Manager struct {
 	model          vault.Model
 	config         *vault.KDBXConfig
 	path           string
+	localBinding   *localVaultBinding
 	key            vault.MasterKey
 	vaultRoot      string
 	locked         bool
@@ -55,6 +58,10 @@ type Manager struct {
 	syncDraftID       string
 	syncTemplate      bool
 }
+
+// localVaultBinding identifies a local binding generation independently of its path.
+// It must have nonzero size so distinct bindings have distinct addresses.
+type localVaultBinding struct{ _ byte }
 
 // A successful push is a common revision for its target, even if setup
 // saves a different image to the local source before adopting the target.
@@ -256,6 +263,7 @@ func (m *Manager) Create(model vault.Model, key vault.MasterKey) error {
 
 	m.model = model
 	m.key = cloneMasterKey(key)
+	m.localBinding = new(localVaultBinding)
 	m.vaultRoot = root
 	m.encoded = encoded.Bytes()
 	m.baseline = nil
@@ -488,18 +496,21 @@ func isStrongWebDAVETag(tag string) bool {
 	return true
 }
 
-// ApplyPreparedSynchronization transfers a successful snapshot, or just the
-// validator requirement from a failed sync of the same remote binding.
-// Callers must invoke it on the UI thread.
-func (m *Manager) ApplyPreparedSynchronization(prepared PreparedSynchronization) {
+// ApplyPreparedSynchronization transfers a successful snapshot only if it still
+// matches the live binding. A failed sync can only latch a validator requirement
+// on the same remote binding. Callers must invoke it on the UI thread.
+func (m *Manager) ApplyPreparedSynchronization(prepared PreparedSynchronization) error {
 	next := prepared.manager
 	if next == nil {
 		if prepared.failedRemoteClient != nil && m.remoteClient == prepared.failedRemoteClient {
 			m.requireRemoteETag = true
 		}
-		return
+		return nil
 	}
-	requireRemoteETag := next.requireRemoteETag || (m.remoteClient == next.remoteClient && m.requireRemoteETag)
+	if m.remoteClient != next.remoteClient || m.localBinding != next.localBinding {
+		return ErrSynchronizationTargetChanged
+	}
+	requireRemoteETag := next.requireRemoteETag || m.requireRemoteETag
 	if m.locked {
 		m.encoded = next.encoded
 		m.baseline = next.baseline
@@ -507,12 +518,13 @@ func (m *Manager) ApplyPreparedSynchronization(prepared PreparedSynchronization)
 		m.remoteVersion = next.remoteVersion
 		m.requireRemoteETag = requireRemoteETag
 		m.lockedSettings = next.SecuritySettings()
-		return
+		return nil
 	}
 	*m = *next
 	m.requireRemoteETag = requireRemoteETag
 	m.syncDraftID = ""
 	m.syncTemplate = false
+	return nil
 }
 
 // SnapshotForSynchronization creates an isolated session on which callers
@@ -695,6 +707,7 @@ func (m *Manager) AdoptRemoteTarget(client webdav.Client, path string) error {
 		return fmt.Errorf("cannot adopt remote %s without a matching successful push", path)
 	}
 	m.remoteClient = &client
+	m.localBinding = nil
 	m.remotePath = path
 	m.requireRemoteETag = true
 	m.recordRemoteRevision(pushed.image, pushed.version)
@@ -709,6 +722,9 @@ func (m *Manager) SaveAs(path string) error {
 		return err
 	}
 
+	if !m.IsRemote() && m.path != path {
+		m.localBinding = new(localVaultBinding)
+	}
 	m.path = path
 	return nil
 }
@@ -1000,6 +1016,7 @@ func (m *Manager) ApplyPreparedLocalOpen(prepared PreparedLocalOpen) {
 	m.model = prepared.Model
 	m.config = prepared.Config
 	m.path = prepared.Path
+	m.localBinding = new(localVaultBinding)
 	m.key = cloneMasterKey(prepared.Key)
 	m.vaultRoot = prepared.VaultRoot
 	m.setPersistedBytes(prepared.Encoded)
@@ -1023,6 +1040,7 @@ func (m *Manager) ApplyPreparedRemoteOpen(prepared PreparedRemoteOpen) {
 	m.locked = false
 	m.quickLocked = false
 	m.remoteClient = &prepared.Client
+	m.localBinding = nil
 	m.remotePath = prepared.Path
 	m.requireRemoteETag = prepared.requireRemoteETag
 	m.recordRemoteRevision(prepared.Encoded, prepared.RemoteVersion)

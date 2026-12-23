@@ -1,6 +1,7 @@
 package appui
 
 import (
+	"bytes"
 	"image"
 	"os"
 	"path/filepath"
@@ -377,7 +378,12 @@ func TestVaultLockRetainsCompletedSynchronizationWithoutUnlocking(t *testing.T) 
 	if err := u.quickLockAction(); err != nil {
 		t.Fatalf("quickLockAction() = %v", err)
 	}
+	u.state.Dirty = true
 	u.applyBackgroundResult(result)
+	if u.state.ErrorMessage != "" || u.state.Dirty {
+		t.Errorf("applying matching Bellagio sync while locked: error = %q, dirty = %t, want no error and clean state",
+			u.state.ErrorMessage, u.state.Dirty)
+	}
 	if !manager.IsLocked() {
 		t.Fatal("apply sync result after quick lock: vault unexpectedly unlocked")
 	}
@@ -391,6 +397,67 @@ func TestVaultLockRetainsCompletedSynchronizationWithoutUnlocking(t *testing.T) 
 	got, err := model.EntryByID(id)
 	if err != nil || got.Title != "Revised Bellagio Plan" {
 		t.Errorf("entry after QuickUnlock = %q, %v, want synchronized draft", got.Title, err)
+	}
+}
+
+func TestSynchronizeRejectsReboundLocalVaultWithoutClearingDirty(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		lock   bool
+		saveAs bool
+	}{
+		{name: "reopened unlocked"},
+		{name: "reopened locked", lock: true},
+		{name: "saved under a new path", saveAs: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "bellagio.kdbx")
+			key := vault.MasterKey{Password: "bellagio-rehearsal"}
+			writeKDBXMainTestFile(t, path, vault.Model{Entries: []vault.Entry{{ID: "danny", Title: "Danny Ocean"}}}, key)
+			manager := new(session.Manager)
+			if err := manager.Open(path, key); err != nil {
+				t.Fatalf("Open(Bellagio) = %v, want success", err)
+			}
+			u := newUIWithState("desktop", manager, statePaths{})
+			draft := u.visible[0]
+			draft.Title = "Old Bellagio Plan"
+			u.startSynchronize(&draft)
+			result := waitForBackgroundResult(t, u)
+			if result.err != nil {
+				t.Fatalf("prepare sync of Old Bellagio Plan = %v, want success", result.err)
+			}
+
+			if tt.saveAs {
+				if err := manager.SaveAs(filepath.Join(filepath.Dir(path), "mirage.kdbx")); err != nil {
+					t.Fatalf("SaveAs(Mirage) = %v, want success", err)
+				}
+			} else {
+				writeKDBXMainTestFile(t, path, vault.Model{Entries: []vault.Entry{{ID: "linus", Title: "New Bellagio Plan"}}}, key)
+				if err := manager.Open(path, key); err != nil {
+					t.Fatalf("Open(replacement at same Bellagio path) = %v, want success", err)
+				}
+			}
+			if tt.lock {
+				if err := manager.Lock(); err != nil {
+					t.Fatalf("Lock(reopened Bellagio) = %v, want success", err)
+				}
+			}
+			before := manager.EncodedBytes()
+			u.state.Dirty = true
+			u.syncMenuOpen = true
+			u.applyBackgroundResult(result)
+			if u.state.ErrorMessage != session.ErrSynchronizationTargetChanged.Error() ||
+				u.state.StatusMessage != "" || !u.state.Dirty || !u.syncMenuOpen {
+				t.Errorf("applying stale Bellagio sync: error = %q, status = %q, dirty = %t, menu open = %t; want rejection with dirty state and menu retained",
+					u.state.ErrorMessage, u.state.StatusMessage, u.state.Dirty, u.syncMenuOpen)
+			}
+			if got := manager.IsLocked(); got != tt.lock {
+				t.Errorf("IsLocked() after stale Bellagio sync = %t, want %t", got, tt.lock)
+			}
+			if !bytes.Equal(manager.EncodedBytes(), before) {
+				t.Error("applying stale Bellagio sync replaced the current vault's encoded image")
+			}
+		})
 	}
 }
 

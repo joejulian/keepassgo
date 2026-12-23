@@ -2244,35 +2244,11 @@ func TestRemoteBindingSynchronizationPropagatesDeletedEntryAfterRestart(t *testi
 	if err := vault.SaveKDBXWithConfigAndKey(&remoteBytes, initialModel, key, config); err != nil {
 		t.Fatalf("SaveKDBXWithConfigAndKey(initial remote) error = %v", err)
 	}
-	etag := `"v1"`
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.Method {
-		case http.MethodGet:
-			w.Header().Set("ETag", etag)
-			_, _ = w.Write(remoteBytes.Bytes())
-		case http.MethodPut:
-			if got := r.Header.Get("If-Match"); got != etag {
-				t.Errorf("PUT If-Match = %q, want %q", got, etag)
-				w.WriteHeader(http.StatusPreconditionFailed)
-				return
-			}
-			payload, err := io.ReadAll(r.Body)
-			if err != nil {
-				t.Errorf("ReadAll(PUT body) error = %v", err)
-				w.WriteHeader(http.StatusBadRequest)
-				return
-			}
-			remoteBytes.Reset()
-			_, _ = remoteBytes.Write(payload)
-			etag = `"v2"`
-			w.Header().Set("ETag", etag)
-			w.WriteHeader(http.StatusNoContent)
-		default:
-			t.Errorf("remote binding sync method = %s, want GET or PUT", r.Method)
-			w.WriteHeader(http.StatusMethodNotAllowed)
-		}
-	}))
-	t.Cleanup(server.Close)
+	client := validatorPeer(t, remoteBytes.Bytes(), []validatorStep{
+		{method: http.MethodGet, tag: `"bellagio-rehearsal"`},
+		{method: http.MethodPut, tag: `"bellagio-rehearsal"`, putTag: `"bellagio-finale"`},
+		{method: http.MethodGet, tag: `"bellagio-finale"`},
+	})
 
 	var local Manager
 	if err := local.Open(localPath, key); err != nil {
@@ -2295,14 +2271,16 @@ func TestRemoteBindingSynchronizationPropagatesDeletedEntryAfterRestart(t *testi
 		t.Fatalf("Open(local cache after restart) error = %v", err)
 	}
 	prepared, err := PrepareRemoteBindingSynchronization(
-		&restarted,
-		webdav.Client{BaseURL: server.URL},
-		"vault.kdbx",
+		restarted.SnapshotForSynchronization(),
+		client,
+		validatorVaultPath,
 	)
 	if err != nil {
 		t.Fatalf("PrepareRemoteBindingSynchronization() error = %v", err)
 	}
-	restarted.ApplyPreparedSynchronization(prepared)
+	if err := restarted.ApplyPreparedSynchronization(prepared); err != nil {
+		t.Fatalf("ApplyPreparedSynchronization(local cache) error = %v", err)
+	}
 
 	current, err := restarted.Current()
 	if err != nil {
@@ -2315,7 +2293,11 @@ func TestRemoteBindingSynchronizationPropagatesDeletedEntryAfterRestart(t *testi
 		t.Errorf("Current().RecycleBin = %#v, want one fifth-avenue-decoy entry", current.RecycleBin)
 	}
 
-	remoteModel, err := vault.LoadKDBXWithKey(bytes.NewReader(remoteBytes.Bytes()), key)
+	syncedRemote, _, err := client.Open(validatorVaultPath)
+	if err != nil {
+		t.Fatalf("Open(Bellagio after deletion sync) = %v, want success", err)
+	}
+	remoteModel, err := vault.LoadKDBXWithKey(bytes.NewReader(syncedRemote), key)
 	if err != nil {
 		t.Fatalf("LoadKDBXWithKey(remote after deletion sync) error = %v", err)
 	}
@@ -2325,7 +2307,7 @@ func TestRemoteBindingSynchronizationPropagatesDeletedEntryAfterRestart(t *testi
 	if got := len(remoteModel.RecycleBin); got != 1 || remoteModel.RecycleBin[0].ID != "fifth-avenue-decoy" {
 		t.Errorf("remote RecycleBin = %#v, want one fifth-avenue-decoy entry", remoteModel.RecycleBin)
 	}
-	checkKDBXWithExternalReaders(t, remoteBytes.Bytes(), key.Password)
+	checkKDBXWithExternalReaders(t, syncedRemote, key.Password)
 }
 
 func TestMergePeerModelsKeepsNewerRestoredEntryLocation(t *testing.T) {

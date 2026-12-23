@@ -532,19 +532,10 @@ func (u *ui) startSynchronize(draft *vault.Entry) {
 		} else {
 			prepared, err = session.PrepareSynchronization(manager)
 		}
-		if err != nil {
-			return func() error {
-				if u.state.Session == liveManager {
-					liveManager.ApplyPreparedSynchronization(prepared)
-				}
-				return nil
-			}, err
-		}
 		return func() error {
-			if u.state.Session != liveManager {
-				return errors.New("vault changed before synchronization finished")
+			if applyErr := u.applySynchronizationResult(liveManager, prepared, err); applyErr != nil || err != nil {
+				return applyErr
 			}
-			liveManager.ApplyPreparedSynchronization(prepared)
 			u.state.Dirty = false
 			if liveManager.IsLocked() {
 				return nil
@@ -564,8 +555,22 @@ func (u *ui) startSynchronize(draft *vault.Entry) {
 			}
 			u.syncMenuOpen = false
 			return nil
-		}, nil
+		}, err
 	})
+}
+
+func (u *ui) applySynchronizationResult(
+	manager *session.Manager,
+	prepared session.PreparedSynchronization,
+	prepareErr error,
+) error {
+	if u.state.Session == manager {
+		return manager.ApplyPreparedSynchronization(prepared)
+	}
+	if prepareErr != nil {
+		return nil // The background result already carries the preparation error.
+	}
+	return session.ErrSynchronizationTargetChanged
 }
 
 func (u *ui) stageSynchronizationDraft(manager *session.Manager, draft vault.Entry) (string, error) {

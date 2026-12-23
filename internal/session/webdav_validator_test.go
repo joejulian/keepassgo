@@ -186,9 +186,91 @@ func TestFailedPreparedConfiguredSyncIgnoresReopenedBinding(t *testing.T) {
 	if err := m.OpenRemote(client, validatorVaultPath, key); err != nil {
 		t.Fatalf("OpenRemote(reopen untagged binding) = %v, want success", err)
 	}
-	m.ApplyPreparedSynchronization(prepared)
+	if err := m.ApplyPreparedSynchronization(prepared); err != nil {
+		t.Errorf("ApplyPreparedSynchronization(stale failure) = %v, want no error", err)
+	}
 	if err := m.Save(); err != nil {
 		t.Fatalf("Save(reopened untagged binding) = %v, want legacy save unaffected by the old result", err)
+	}
+}
+
+func TestPreparedConfiguredSyncAppliesOnlyToCurrentBinding(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		reopen bool
+		lock   bool
+	}{
+		{name: "matching unlocked binding"},
+		{name: "matching locked binding", lock: true},
+		{name: "reopened unlocked binding", reopen: true},
+		{name: "reopened locked binding", reopen: true, lock: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			db, key := groupReviewDatabase()
+			original := encodeRehearsal(t, db)
+			steps := []validatorStep{
+				{method: http.MethodGet},
+				{method: http.MethodGet, tag: `"bellagio-rehearsal"`},
+				{method: http.MethodPut, tag: `"bellagio-rehearsal"`, putTag: `"bellagio-finale"`},
+			}
+			if tt.reopen {
+				steps = append(steps, validatorStep{method: http.MethodGet, image: original})
+			}
+			client := validatorPeer(t, original, steps)
+			var m Manager
+			if err := m.OpenRemote(client, validatorVaultPath, key); err != nil {
+				t.Fatalf("OpenRemote(Bellagio) = %v, want success", err)
+			}
+			snapshot := m.SnapshotForSynchronization()
+			addValidatorGroup(t, snapshot, "Lookouts")
+			prepared, err := PrepareSynchronization(snapshot)
+			if err != nil {
+				t.Fatalf("PrepareSynchronization(Lookouts) = %v, want success", err)
+			}
+			if tt.reopen {
+				if err := m.OpenRemote(client, validatorVaultPath, key); err != nil {
+					t.Fatalf("OpenRemote(same Bellagio target) = %v, want success", err)
+				}
+			}
+			if tt.lock {
+				if err := m.Lock(); err != nil {
+					t.Fatalf("Lock(Bellagio) = %v, want success", err)
+				}
+			}
+			wantEncoded, wantBaseline, wantRemote := m.EncodedBytes(), m.baseline, m.remoteImage
+			wantVersion, wantValidator := m.remoteVersion, m.requireRemoteETag
+			if !tt.reopen {
+				wantEncoded, wantBaseline, wantRemote = prepared.manager.EncodedBytes(), prepared.manager.baseline, prepared.manager.remoteImage
+				wantVersion, wantValidator = webdav.Version{ETag: `"bellagio-finale"`}, true
+			}
+			var wantErr error
+			if tt.reopen {
+				wantErr = ErrSynchronizationTargetChanged
+			}
+			if err := m.ApplyPreparedSynchronization(prepared); !errors.Is(err, wantErr) {
+				t.Errorf("ApplyPreparedSynchronization(%s) = %v, want %v", tt.name, err, wantErr)
+			}
+			if got := m.IsLocked(); got != tt.lock {
+				t.Errorf("IsLocked() after applying Bellagio sync = %t, want %t", got, tt.lock)
+			}
+			if !bytes.Equal(m.EncodedBytes(), wantEncoded) ||
+				!bytes.Equal(m.baseline, wantBaseline) || !bytes.Equal(m.remoteImage, wantRemote) {
+				t.Errorf("applying Bellagio sync kept the wrong encoded image, merge baseline, or remote image (%s)", tt.name)
+			}
+			if m.remoteVersion != wantVersion || m.requireRemoteETag != wantValidator {
+				t.Errorf("Bellagio remote revision, validator requirement = %v, %t, want %v, %t",
+					m.remoteVersion, m.requireRemoteETag, wantVersion, wantValidator)
+			}
+			if m.IsLocked() {
+				if err := m.Unlock(key); err != nil {
+					t.Fatalf("Unlock(Bellagio) after apply = %v, want success", err)
+				}
+			}
+			groups := currentGroupReviewModel(t, &m).ChildGroups([]string{"keepass"})
+			if got := slices.Contains(groups, "Lookouts"); got != !tt.reopen {
+				t.Errorf("Bellagio model contains Lookouts = %t, want %t", got, !tt.reopen)
+			}
+		})
 	}
 }
 
