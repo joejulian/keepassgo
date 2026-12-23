@@ -628,9 +628,17 @@ func (u *ui) attachmentList(gtx layout.Context) layout.Dimensions {
 			index := i
 			itemName := item.Name
 			selected := strings.TrimSpace(u.attachmentName.Text()) == itemName
+			if usesAttachmentDocumentPicker() {
+				key, ok := u.attachmentImportName(replaceAttachmentFromFile)
+				selected = ok && key == itemName
+			}
 			children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 				for u.attachmentClicks[index].Clicked(gtx) {
-					u.attachmentName.SetText(itemName)
+					if usesAttachmentDocumentPicker() {
+						u.selectEditorAttachment(itemName)
+					} else {
+						u.attachmentName.SetText(itemName)
+					}
 				}
 				return u.attachmentClicks[index].Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 					return layout.Stack{}.Layout(gtx,
@@ -1031,7 +1039,7 @@ func (u *ui) entryEditorPanel(gtx layout.Context) layout.Dimensions {
 					layout.Rigid(layout.Spacer{Height: unit.Dp(8)}.Layout),
 					layout.Rigid(labeledEditor(u.theme, "Attachment Name", &u.attachmentName, false)),
 					layout.Rigid(layout.Spacer{Height: unit.Dp(6)}.Layout),
-					layout.Rigid(labeledEditor(u.theme, "Attachment Path", &u.attachmentPath, false)),
+					layout.Rigid(u.attachmentImportInput),
 					layout.Rigid(layout.Spacer{Height: unit.Dp(6)}.Layout),
 					layout.Rigid(labeledEditor(u.theme, "Export Attachment Path", &u.exportAttachmentPath, false)),
 					layout.Rigid(layout.Spacer{Height: unit.Dp(8)}.Layout),
@@ -1077,6 +1085,17 @@ func (u *ui) entryEditorPanel(gtx layout.Context) layout.Dimensions {
 			})
 		}),
 	)
+}
+
+func (u *ui) attachmentImportInput(gtx layout.Context) layout.Dimensions {
+	if !usesAttachmentDocumentPicker() {
+		return labeledEditor(u.theme, "Attachment Path", &u.attachmentPath, false)(gtx)
+	}
+	message := "Add and Replace open the system file picker. Leave Attachment Name blank to use the filename for Add. " +
+		"Select an attachment above to replace it without renaming it."
+	label := material.Label(u.theme, unit.Sp(11), message)
+	label.Color = mutedColor
+	return label.Layout(gtx)
 }
 
 func (u *ui) entryEditorSaveBar(gtx layout.Context) layout.Dimensions {

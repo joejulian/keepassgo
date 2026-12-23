@@ -316,6 +316,48 @@ func (m *Manager) Save() error {
 	return m.saveToPath(m.path)
 }
 
+// SaveReplacement publishes a proposed model to the live session only after
+// persistence succeeds. An unconfirmed PUT leaves the live session unchanged,
+// but the remote may already have committed the proposed image.
+func (m *Manager) SaveReplacement(model vault.Model) error {
+	if m.locked {
+		return ErrLocked
+	}
+	staged := *m
+	// Replace normalizes a copy of the model. Save only installs a new
+	// encoded image, baseline and remote version on the staged manager.
+	staged.Replace(model)
+	if staged.IsRemote() {
+		if err := staged.SaveRemote(); err != nil {
+			return err
+		}
+	} else if err := staged.saveLocalReplacement(); err != nil {
+		return err
+	}
+	*m = staged
+	return nil
+}
+
+func (m *Manager) saveLocalReplacement() error {
+	if m.path == "" {
+		return ErrNoPath
+	}
+	// Follow the configured file's symlink, as an ordinary local Save does.
+	path, err := filepath.EvalSymlinks(m.path)
+	if err != nil {
+		return fmt.Errorf("resolve vault save target: %w", err)
+	}
+	encoded, err := m.persistableBytes()
+	if err != nil {
+		return err
+	}
+	if err := replaceFileAtomically(path, encoded); err != nil {
+		return err
+	}
+	m.setPersistedBytes(encoded)
+	return nil
+}
+
 func (m *Manager) OpenRemote(client webdav.Client, path string, key vault.MasterKey) error {
 	prepared, err := PrepareRemoteOpen(client, path, key)
 	if err != nil {

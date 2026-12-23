@@ -91,13 +91,25 @@ func run(w *app.Window, mode string, paths statePaths, grpcAddr string) error {
 		e := w.Event()
 		ui.fileExplorer.ListenEvents(e)
 		switch e := e.(type) {
+		case app.ViewEvent:
+			// On Android this is AndroidViewEvent: a view attach/detach,
+			// not a pause, Home, or return with the same view.
+			if usesAttachmentDocumentPicker() {
+				ui.cancelAttachmentImport()
+			}
 		case app.DestroyEvent:
+			ui.cancelAttachmentImport()
 			ui.stopMobileSession()
 			return e.Err
 		case app.FrameEvent:
 			gtx := app.NewContext(&ops, e)
 			ui.processBackgroundActions()
 			ui.layout(gtx)
+			// Apply a picked attachment only after this frame's lock, entry,
+			// and editor events have had a chance to retire its target.
+			if ui.processAttachmentImportResult() {
+				w.Invalidate()
+			}
 			platform.ProcessClipboardWrites(gtx, ui.clipboardWriter)
 			e.Frame(gtx.Ops)
 		}

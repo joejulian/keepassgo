@@ -536,6 +536,7 @@ type ui struct {
 	backgroundResults                    chan backgroundActionResult
 	backgroundActionSerial               int
 	activeBackgroundAction               int
+	pendingAttachmentImport              pendingAttachmentImport
 	lastLifecycleAction                  string
 	pendingLifecycleOpenIntent           lifecycleOpenIntent
 	requestMasterPassFocus               bool

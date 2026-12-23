@@ -10,6 +10,16 @@ import (
 
 var ErrConflict = errors.New("webdav conflict")
 
+// ErrWriteUnconfirmed means a PUT may have committed without a success response.
+var ErrWriteUnconfirmed = errors.New("WebDAV write unconfirmed")
+
+// Preserve the original diagnostic for callers that do not handle uncertainty.
+type unconfirmedWriteError struct{ cause error }
+
+func (e unconfirmedWriteError) Error() string        { return e.cause.Error() }
+func (e unconfirmedWriteError) Unwrap() error        { return e.cause }
+func (e unconfirmedWriteError) Is(target error) bool { return target == ErrWriteUnconfirmed }
+
 type Version struct {
 	ETag string
 }
@@ -58,7 +68,7 @@ func (c Client) Save(path string, content io.Reader, version Version) (Version, 
 
 	resp, err := c.httpClient().Do(req)
 	if err != nil {
-		return Version{}, fmt.Errorf("PUT %s: %w", path, err)
+		return Version{}, unconfirmedWriteError{fmt.Errorf("PUT %s: %w", path, err)}
 	}
 	defer resp.Body.Close()
 
@@ -66,7 +76,12 @@ func (c Client) Save(path string, content io.Reader, version Version) (Version, 
 		return Version{}, ErrConflict
 	}
 	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusCreated && resp.StatusCode != http.StatusNoContent {
-		return Version{}, fmt.Errorf("PUT %s: unexpected status %d", path, resp.StatusCode)
+		err := fmt.Errorf("PUT %s: unexpected status %d", path, resp.StatusCode)
+		// A gateway or server can fail after the write has landed.
+		if resp.StatusCode >= http.StatusInternalServerError {
+			return Version{}, unconfirmedWriteError{err}
+		}
+		return Version{}, err
 	}
 
 	return Version{ETag: resp.Header.Get("ETag")}, nil

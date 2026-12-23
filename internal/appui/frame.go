@@ -846,6 +846,7 @@ func (u *ui) handleHeaderActionClicks(gtx layout.Context) {
 		u.remotePrefsDialogOpen = true
 	}
 	for u.lockVault.Clicked(gtx) {
+		u.cancelAttachmentImport()
 		u.runAction("lock vault", u.lockAction)
 	}
 }
@@ -1364,10 +1365,10 @@ func (u *ui) handleEntryMutationClicks(gtx layout.Context) {
 
 func (u *ui) handleAttachmentAndCopyClicks(gtx layout.Context) {
 	for u.addAttachment.Clicked(gtx) {
-		u.runAction("add attachment", u.addAttachmentAction)
+		u.startAttachmentAction(addAttachmentFromFile)
 	}
 	for u.replaceAttachment.Clicked(gtx) {
-		u.runAction("replace attachment", u.replaceAttachmentAction)
+		u.startAttachmentAction(replaceAttachmentFromFile)
 	}
 	for u.removeAttachment.Clicked(gtx) {
 		u.runAction("remove attachment", u.removeAttachmentAction)
@@ -1488,6 +1489,9 @@ func (u *ui) handleEntryInputUpdates(gtx layout.Context) entrySelectionCopy {
 	editors := []*widget.Editor{
 		&u.entryID,
 		&u.historyIndex,
+	}
+	if usesAttachmentDocumentPicker() {
+		editors = append(editors, &u.attachmentName)
 	}
 	editors = append(editors, u.draftSelectionEditors()...)
 	editors = append(editors, u.viewSelectionEditors()...)

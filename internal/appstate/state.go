@@ -1,6 +1,7 @@
 package appstate
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"maps"
@@ -1698,6 +1699,81 @@ func (s *State) ReplaceAttachmentOnSelectedEntry(name string, content []byte) er
 	}
 
 	return vault.ErrEntryNotFound
+}
+
+// ImportAttachment commits an exact attachment key from a picker. When
+// autosaving, it leaves the live model and dirty flag intact until the save
+// succeeds. An unconfirmed remote write must be checked before retrying.
+func (s *State) ImportAttachment(name string, content []byte, replace bool) (bool, error) {
+	transaction, err := s.attachmentImportAutoSave()
+	if err != nil {
+		return false, err
+	}
+	sess, ok := s.Session.(MutableSession)
+	if !ok {
+		return false, errors.New("session is not mutable")
+	}
+	model, err := sess.Current()
+	if err != nil {
+		return false, err
+	}
+	index := slices.IndexFunc(model.Entries, func(entry vault.Entry) bool { return entry.ID == s.SelectedEntryID })
+	if index < 0 {
+		return false, vault.ErrEntryNotFound
+	}
+	files := model.Entries[index].Attachments
+	old, exists := files[name]
+	switch {
+	case !replace && exists:
+		return false, ErrAttachmentAlreadyExists
+	case replace && !exists:
+		return false, ErrAttachmentNotFound
+	case replace && bytes.Equal(old, content):
+		return false, nil
+	}
+
+	// Current may share its entry slice and maps with the live model.
+	model.Entries = slices.Clone(model.Entries)
+	next := maps.Clone(files)
+	if next == nil {
+		next = make(map[string][]byte)
+	}
+	next[name] = slices.Clone(content)
+	model.Entries[index].Attachments = next
+	if transaction != nil {
+		if err := transaction.SaveReplacement(model); err != nil {
+			clear(next[name])
+			return false, err
+		}
+		s.Dirty = false
+	} else {
+		sess.Replace(model)
+		s.Dirty = true
+	}
+	return true, nil
+}
+
+type attachmentImportSaver interface {
+	SaveReplacement(vault.Model) error
+}
+
+// CheckAttachmentImportStorage rejects an unsupported autosave before
+// asking the user to disclose a file. ImportAttachment repeats the check.
+func (s *State) CheckAttachmentImportStorage() error {
+	_, err := s.attachmentImportAutoSave()
+	return err
+}
+
+func (s *State) attachmentImportAutoSave() (attachmentImportSaver, error) {
+	save := s.autoSaveSession()
+	if save == nil {
+		return nil, nil
+	}
+	transaction, ok := save.(attachmentImportSaver)
+	if !ok {
+		return nil, errors.New("attachment autosave requires transactional vault storage")
+	}
+	return transaction, nil
 }
 
 func (s *State) DeleteAttachmentFromSelectedEntry(name string) error {
