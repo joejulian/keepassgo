@@ -58,6 +58,16 @@ func (u *ui) refreshPasskeyAvailability() {
 	}
 }
 
+func (u *ui) startPasskeyEnrollmentAction(kind passkey.Kind) {
+	if !u.securityDialogOpen {
+		return
+	}
+	u.passkeyEnrollmentError = ""
+	if err := u.startPasskeyEnrollment(kind); err != nil {
+		u.showPasskeyEnrollmentError(kind, u.describeActionError("enroll passkey", err))
+	}
+}
+
 func (u *ui) startPasskeyEnrollment(kind passkey.Kind) error {
 	if !u.passkeySupported || u.passkeyBridge == nil {
 		return errors.New("passkeys require Android 14 or newer with Credential Manager enabled")
@@ -101,7 +111,6 @@ func (u *ui) startPasskeyEnrollment(kind passkey.Kind) error {
 		u.clearPasskeyFlow()
 		return err
 	}
-	u.showStatusMessage("Waiting for Android to create the passkey…")
 	return nil
 }
 
@@ -235,7 +244,6 @@ func (u *ui) handlePasskeyRegistrationResponse(response string) {
 		u.failPasskeyFlow(requestErr.Error())
 		return
 	}
-	u.showStatusMessage("Passkey created. Confirm it once more to finish setup…")
 }
 
 func (u *ui) handlePasskeyEnrollmentAssertion(response string) {
@@ -262,7 +270,7 @@ func (u *ui) completePasskeyEnrollment(prfOutput []byte) {
 	label := enrollment.Label
 	u.clearPasskeyFlow()
 	u.passkeyLabel.SetText("")
-	u.state.ErrorMessage = ""
+	u.passkeyEnrollmentError = ""
 	u.showStatusMessage("Passkey \"" + label + "\" can now unlock this vault.")
 }
 
@@ -358,10 +366,22 @@ func (u *ui) openLocalVaultWithPasskey(manager *session.Manager, path string, cr
 }
 
 func (u *ui) failPasskeyFlow(message string) {
+	flowKind, enrollmentKind := u.passkeyFlow.kind, u.passkeyFlow.enrollment.Kind
 	u.clearPasskeyFlow()
+	switch flowKind {
+	case passkeyFlowEnrollmentCreate, passkeyFlowEnrollmentAssertion:
+		u.showPasskeyEnrollmentError(enrollmentKind, message)
+		return
+	}
 	u.state.StatusMessage = ""
 	u.statusExpiresAt = time.Time{}
 	u.state.ErrorMessage = strings.TrimSpace(message)
+}
+
+func (u *ui) showPasskeyEnrollmentError(kind passkey.Kind, message string) {
+	if u.securityDialogOpen {
+		u.passkeyEnrollmentError = "Couldn't add " + passkeyKindLabel(kind) + ": " + strings.TrimSpace(message)
+	}
 }
 
 func (u *ui) clearPasskeyFlow() {
@@ -411,6 +431,7 @@ func (u *ui) passkeySettingsCard(gtx layout.Context) layout.Dimensions {
 			layout.Rigid(layout.Spacer{Height: unit.Dp(8)}.Layout),
 			layout.Rigid(labeledEditorHelp(u.theme, "Authenticator name", "Use a name that identifies the phone or physical key.", &u.passkeyLabel, false)),
 			layout.Rigid(layout.Spacer{Height: unit.Dp(8)}.Layout),
+			layout.Rigid(u.passkeyEnrollmentFeedback),
 			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 				return tonedButton(gtx, u.theme, &u.enrollPlatformPasskey, "Add Phone Passkey")
 			}),
@@ -449,6 +470,21 @@ func (u *ui) passkeySettingsCard(gtx layout.Context) layout.Dimensions {
 			return layout.Flex{Axis: layout.Vertical}.Layout(gtx, rows...)
 		})
 	})
+}
+
+func (u *ui) passkeyEnrollmentFeedback(gtx layout.Context) layout.Dimensions {
+	message := u.passkeyEnrollmentError
+	if message == "" {
+		switch u.passkeyFlow.kind {
+		case passkeyFlowEnrollmentCreate:
+			message = "Waiting for Android to create the passkey…"
+		case passkeyFlowEnrollmentAssertion:
+			message = "Passkey created. Confirm it once more to finish setup…"
+		default:
+			return layout.Dimensions{}
+		}
+	}
+	return layout.Inset{Bottom: unit.Dp(8)}.Layout(gtx, material.Body2(u.theme, message).Layout)
 }
 
 func (u *ui) ensurePasskeyRemoveClickables(count int) []widget.Clickable {

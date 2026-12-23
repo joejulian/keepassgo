@@ -506,6 +506,7 @@ type ui struct {
 	debugLogHeaderBounds                 bool
 	mobileSuffixQuickUnlock              bool
 	mobileSession                        mobileSessionState
+	passkeyEnrollmentError               string
 	passkeyBridge                        passkeyPlatform
 	passkeySupported                     bool
 	passkeyFlow                          pendingPasskeyFlow

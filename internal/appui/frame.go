@@ -841,6 +841,7 @@ func (u *ui) handleHeaderActionClicks(gtx layout.Context) {
 		u.loadSettingsDraft()
 		u.mainMenuOpen = false
 		u.securityDialogOpen = true
+		u.passkeyEnrollmentError = ""
 	}
 	for u.openRemotePrefsHelp.Clicked(gtx) {
 		u.remotePrefsDialogOpen = true
@@ -882,14 +883,10 @@ func (u *ui) handleSettingsClicks(gtx layout.Context) {
 		u.runAction("open Android filling setup", u.openAndroidFillingSettingsAction)
 	}
 	for u.enrollPlatformPasskey.Clicked(gtx) {
-		if err := u.startPasskeyEnrollment(passkey.KindPlatform); err != nil {
-			u.state.ErrorMessage = u.describeActionError("enroll phone passkey", err)
-		}
+		u.startPasskeyEnrollmentAction(passkey.KindPlatform)
 	}
 	for u.enrollSecurityKey.Clicked(gtx) {
-		if err := u.startPasskeyEnrollment(passkey.KindSecurityKey); err != nil {
-			u.state.ErrorMessage = u.describeActionError("enroll security key", err)
-		}
+		u.startPasskeyEnrollmentAction(passkey.KindSecurityKey)
 	}
 	authenticators := u.state.PasskeyAuthenticators()
 	removeClicks := u.ensurePasskeyRemoveClickables(len(authenticators))

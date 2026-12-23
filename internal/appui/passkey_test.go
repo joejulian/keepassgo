@@ -4,13 +4,18 @@ import (
 	"bytes"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"image"
 	"path/filepath"
 	"testing"
 	"time"
 
+	"gioui.org/io/input"
+	"gioui.org/io/semantic"
 	"gioui.org/layout"
 	"gioui.org/op"
+	"gioui.org/op/clip"
+	"gioui.org/unit"
 	"git.julianfamily.org/keepassgo/internal/passkey"
 	"git.julianfamily.org/keepassgo/internal/session"
 	"git.julianfamily.org/keepassgo/internal/vault"
@@ -23,18 +28,26 @@ type passkeyBridgeStub struct {
 	result         string
 	errorMessage   string
 	pending        bool
+	createErr      error
+	getErr         error
 }
 
 func (s *passkeyBridgeStub) PasskeyAvailable() (bool, error) { return s.available, nil }
 
 func (s *passkeyBridgeStub) RequestPasskeyCreate(request string) error {
 	s.createRequests = append(s.createRequests, request)
+	if s.createErr != nil {
+		return s.createErr
+	}
 	s.pending = true
 	return nil
 }
 
 func (s *passkeyBridgeStub) RequestPasskeyGet(request string) error {
 	s.getRequests = append(s.getRequests, request)
+	if s.getErr != nil {
+		return s.getErr
+	}
 	s.pending = true
 	return nil
 }
@@ -56,6 +69,133 @@ func (s *passkeyBridgeStub) PasskeyPending() (bool, error) { return s.pending, n
 func (s *passkeyBridgeStub) complete(response string) {
 	s.result = response
 	s.pending = false
+}
+
+func TestPasskeyEnrollmentStartFailureStaysInSettings(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		kind passkey.Kind
+	}{
+		{name: "phone passkey", kind: passkey.KindPlatform},
+		{name: "security key", kind: passkey.KindSecurityKey},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			u, _, bridge, _ := newPasskeyTestUI(t)
+			gtx := passkeyTestContext()
+			u.openSecuritySettings.Click()
+			u.handleHeaderAndDialogClicks(gtx)
+			bridge.createErr = errors.New("Bellagio prompt could not start")
+			if tt.kind == passkey.KindPlatform {
+				u.enrollPlatformPasskey.Click()
+			} else {
+				u.enrollSecurityKey.Click()
+			}
+			u.handleSettingsClicks(gtx)
+
+			want := "Couldn't add " + tt.name + ": Bellagio prompt could not start"
+			if got := u.passkeyEnrollmentError; got != want {
+				t.Errorf("Settings feedback after starting %s = %q, want %q", tt.name, got, want)
+			}
+			if got := u.state.ErrorMessage; got != "" {
+				t.Errorf("vault error after starting %s = %q, want empty", tt.name, got)
+			}
+			if got := u.passkeyFlow.kind; got != passkeyFlowNone {
+				t.Errorf("flow after starting %s = %v, want none", tt.name, got)
+			}
+		})
+	}
+}
+
+func TestPhonePasskeyAsyncFailureIsRenderedAndClearedOnReopen(t *testing.T) {
+	u, _, bridge, _ := newPasskeyTestUI(t)
+	gtx := passkeyTestContext()
+	u.openSecuritySettings.Click()
+	u.handleHeaderAndDialogClicks(gtx)
+	u.enrollPlatformPasskey.Click()
+	u.handleSettingsClicks(gtx)
+	bridge.errorMessage = "  Bellagio provider denied the request  "
+	bridge.pending = false
+	u.processPasskeyResult(gtx)
+
+	const want = "Couldn't add phone passkey: Bellagio provider denied the request"
+	gtx.Reset()
+	gtx.Constraints = layout.Constraints{Max: image.Pt(320, 700)}
+	gtx.Metric = unit.Metric{PxPerDp: 1, PxPerSp: 1}
+	viewport := clip.Rect{Max: gtx.Constraints.Max}.Push(gtx.Ops)
+	semantic.DescriptionOp("Bellagio passkey controls").Add(gtx.Ops)
+	u.passkeySettingsCard(gtx)
+	viewport.Pop()
+	var router input.Router
+	router.Frame(gtx.Ops)
+	var errorBounds, phoneBounds, securityKeyBounds image.Rectangle
+	for _, node := range router.AppendSemantics(nil) {
+		switch node.Desc.Label {
+		case want:
+			errorBounds = node.Desc.Bounds
+		case "Add Phone Passkey":
+			phoneBounds = node.Desc.Bounds
+		case "Add Security Key / YubiKey":
+			securityKeyBounds = node.Desc.Bounds
+		}
+	}
+	if errorBounds.Empty() || phoneBounds.Empty() || securityKeyBounds.Empty() ||
+		errorBounds.Min.Y >= phoneBounds.Min.Y || errorBounds.Min.Y >= securityKeyBounds.Min.Y {
+		t.Errorf("passkey card after Android failure = error %v, phone %v, security key %v; want the error above both controls", errorBounds, phoneBounds, securityKeyBounds)
+	}
+	if got := u.state.ErrorMessage; got != "" {
+		t.Errorf("vault error after Android enrollment failure = %q, want empty", got)
+	}
+	u.handlePhoneBack()
+	u.openSecuritySettings.Click()
+	u.handleHeaderAndDialogClicks(gtx)
+	if got := u.passkeyEnrollmentError; got != "" || !u.securityDialogOpen {
+		t.Errorf("reopen Settings = (open %t, feedback %q), want (true, empty)", u.securityDialogOpen, got)
+	}
+}
+
+func TestPasskeyEnrollmentFailureAfterLeavingSettingsDoesNotLeak(t *testing.T) {
+	u, _, bridge, _ := newPasskeyTestUI(t)
+	gtx := passkeyTestContext()
+	u.openSecuritySettings.Click()
+	u.handleHeaderAndDialogClicks(gtx)
+	u.enrollPlatformPasskey.Click()
+	u.handleSettingsClicks(gtx)
+	u.closeSecuritySettings.Click()
+	u.handleHeaderAndDialogClicks(gtx)
+	bridge.errorMessage = "Bellagio provider responded after Close"
+	u.processPasskeyResult(gtx)
+	if got := u.state.ErrorMessage; got != "" {
+		t.Errorf("vault error after Android enrollment failure with Settings closed = %q, want empty", got)
+	}
+	u.openSecuritySettings.Click()
+	u.handleHeaderAndDialogClicks(gtx)
+	if got := u.passkeyEnrollmentError; got != "" {
+		t.Errorf("reopen Settings after a late enrollment failure = %q, want empty", got)
+	}
+}
+
+func TestSecurityKeyFollowUpInvokeFailureStaysInSettings(t *testing.T) {
+	u, _, bridge, _ := newPasskeyTestUI(t)
+	gtx := passkeyTestContext()
+	u.openSecuritySettings.Click()
+	u.handleHeaderAndDialogClicks(gtx)
+	u.enrollSecurityKey.Click()
+	u.handleSettingsClicks(gtx)
+	bridge.getErr = errors.New("Rusty's key confirmation could not start")
+	bridge.complete(passkeyCredentialResponse(t, "webauthn.create", u.passkeyFlow.ceremony.Challenge, []byte("rusty-bellagio-key"), nil, false))
+	u.processPasskeyResult(gtx)
+	const want = "Couldn't add security key: Rusty's key confirmation could not start"
+	if got := u.passkeyEnrollmentError; got != want {
+		t.Errorf("Settings feedback after security key confirmation failure = %q, want %q", got, want)
+	}
+	if got := u.state.ErrorMessage; got != "" {
+		t.Errorf("vault error after security key confirmation failure = %q, want empty", got)
+	}
+	u.enrollSecurityKey.Click()
+	u.handleSettingsClicks(gtx)
+	if got := u.passkeyEnrollmentError; got != "" || u.passkeyFlow.kind != passkeyFlowEnrollmentCreate {
+		t.Errorf("retry security key enrollment = (feedback %q, flow %v), want (empty, enrollment create)", got, u.passkeyFlow.kind)
+	}
 }
 
 func TestPhonePasskeyEnrollmentAndFullUnlock(t *testing.T) {
@@ -84,8 +224,19 @@ func TestPhonePasskeyEnrollmentAndFullUnlock(t *testing.T) {
 		t.Fatalf("Lock() error = %v", err)
 	}
 	u.startPasskeyUnlockAction()
-	if len(bridge.getRequests) != 1 {
-		t.Fatalf("get requests = %d, want 1", len(bridge.getRequests))
+	const bridgeUnlockFailure = "Bellagio unlock confirmation failed"
+	bridge.errorMessage = bridgeUnlockFailure
+	bridge.pending = false
+	u.processPasskeyResult(passkeyTestContext())
+	if got := u.state.ErrorMessage; got != bridgeUnlockFailure {
+		t.Errorf("vault error after passkey unlock failure = %q, want %q", got, bridgeUnlockFailure)
+	}
+	if got := u.passkeyEnrollmentError; got != "" {
+		t.Errorf("Settings feedback after passkey unlock failure = %q, want empty", got)
+	}
+	u.startPasskeyUnlockAction()
+	if len(bridge.getRequests) != 2 {
+		t.Fatalf("get requests = %d, want 2", len(bridge.getRequests))
 	}
 	bridge.complete(passkeyCredentialResponse(t, "webauthn.get", u.passkeyFlow.ceremony.Challenge, credentialID, prfOutput, true))
 	u.processPasskeyResult(passkeyTestContext())
@@ -100,8 +251,8 @@ func TestPhonePasskeyEnrollmentAndFullUnlock(t *testing.T) {
 	restarted.passkeySupported = true
 	restarted.vaultPath.SetText(path)
 	restarted.startPasskeyUnlockAction()
-	if len(bridge.getRequests) != 2 {
-		t.Fatalf("get requests after restart = %d, want 2", len(bridge.getRequests))
+	if len(bridge.getRequests) != 3 {
+		t.Fatalf("get requests after restart = %d, want 3", len(bridge.getRequests))
 	}
 	bridge.complete(passkeyCredentialResponse(t, "webauthn.get", restarted.passkeyFlow.ceremony.Challenge, credentialID, prfOutput, true))
 	restarted.processPasskeyResult(passkeyTestContext())
