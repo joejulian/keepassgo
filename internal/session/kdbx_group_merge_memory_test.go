@@ -318,8 +318,9 @@ func checkRehearsalTree(t *testing.T, db *gokeepasslib.Database, root, name stri
 }
 
 type rehearsalMemoryPeer struct {
-	image  []byte
-	writes int
+	image       []byte
+	writes      int
+	omitPutETag bool
 }
 
 func (p *rehearsalMemoryPeer) client() webdav.Client {
@@ -344,6 +345,9 @@ func (p *rehearsalMemoryPeer) RoundTrip(req *http.Request) (*http.Response, erro
 		p.image = image
 		p.writes++
 		headers.Set("ETag", tag())
+		if p.omitPutETag {
+			headers.Del("ETag")
+		}
 		return &http.Response{StatusCode: http.StatusNoContent, Header: headers, Body: http.NoBody}, nil
 	default:
 		return nil, fmt.Errorf("unexpected synthetic method %q", req.Method)

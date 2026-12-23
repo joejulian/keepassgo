@@ -84,8 +84,25 @@ func (m Model) groupEditSection(path []string) groupCollection {
 }
 
 func (m Model) isGroupAnchor(path []string) bool {
-	return m.HasGroupRoot() && len(path) == 1 &&
-		(path[0] == m.RootGroupName || path[0] == keepassRoot || m.groupEditSection(path) != groupCollectionEntries)
+	if !m.HasGroupRoot() || len(path) == 0 {
+		return false
+	}
+	if len(path) == 1 && (path[0] == m.RootGroupName || path[0] == keepassRoot || m.groupEditSection(path) != groupCollectionEntries) {
+		return true
+	}
+	physical := m.persistedGroupPath(path)
+	return m.hasSpecialGroupAnchor(slices.Equal[[]string], physical)
+}
+
+// Special groups can have identities and physical paths without any visible
+// groups or entries, for example just after restoring the last recycled item.
+func (m Model) hasSpecialGroupAnchor(matches func([]string, []string) bool, path []string) bool {
+	for _, anchor := range [][]string{m.TemplatesPath, m.RecycleBinPath} {
+		if len(anchor) != 0 && matches(specialPersistencePath(anchor, m.RootGroupName, anchor[len(anchor)-1]), path) {
+			return true
+		}
+	}
+	return false
 }
 
 func (m Model) hasGroupDescendant(path []string) bool {
@@ -99,6 +116,9 @@ func (m Model) hasGroupDescendant(path []string) bool {
 }
 
 func (m Model) groupPathInUse(path []string) bool {
+	if m.hasSpecialGroupAnchor(hasPathPrefix, path) {
+		return true
+	}
 	for _, group := range m.Groups {
 		if hasPathPrefix(m.persistedGroupPath(group), path) {
 			return true

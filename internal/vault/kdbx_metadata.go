@@ -126,6 +126,26 @@ type entryKDBXMetadata struct {
 	protectedFields     map[string]struct{}
 }
 
+// WithLocationFrom preserves the entry's contents and takes the placement,
+// timestamp and KDBX previous-parent reference from the same source.
+func (e Entry) WithLocationFrom(source Entry) Entry {
+	e.Path, e.LocationChangedAt = slices.Clone(source.Path), source.LocationChangedAt
+	var parent *gokeepasslib.UUID
+	if source.kdbxMetadata != nil {
+		parent = source.kdbxMetadata.previousParentGroup
+	}
+	if e.kdbxMetadata == nil {
+		if parent != nil {
+			e.kdbxMetadata = &entryKDBXMetadata{previousParentGroup: cloneOptional(parent)}
+		}
+	} else if !sameOptionalValue(e.kdbxMetadata.previousParentGroup, parent) {
+		metadata := *e.kdbxMetadata
+		metadata.previousParentGroup = cloneOptional(parent)
+		e.kdbxMetadata = &metadata
+	}
+	return e
+}
+
 func entryMetadataFromKDBX(entry gokeepasslib.Entry, attachments map[string]attachmentProtection) *entryKDBXMetadata {
 	var protectedFields map[string]struct{}
 	for _, field := range entry.Values {

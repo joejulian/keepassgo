@@ -1545,6 +1545,12 @@ func (s *Server) persistApprovalRule(tokenID string, rule apitokens.PolicyRule) 
 func (s *Server) syncMutationLocked() {
 	if lifecycle, ok := s.lifecycle.(modelReplaceableLifecycle); ok {
 		lifecycle.Replace(s.model)
+		// Replacement can assign identities to groups implied by entry
+		// paths. Feed those records into the next API mutation without
+		// guessing identity by path after a deliberate delete or recreate.
+		if normalized, err := lifecycle.Current(); err == nil {
+			s.model = normalized.Clone()
+		}
 	}
 	if s.notify != nil {
 		s.notify()

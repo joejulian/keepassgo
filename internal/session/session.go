@@ -43,9 +43,21 @@ type Manager struct {
 	remoteClient  *webdav.Client
 	remotePath    string
 	remoteVersion webdav.Version
-	warning       string
-	syncDraftID   string
-	syncTemplate  bool
+	// An adopted push uses conditional writes even if the server only
+	// supplies an ETag on GET.
+	requireRemoteETag bool
+	lastRemotePush    *remotePushRevision
+	warning           string
+	syncDraftID       string
+	syncTemplate      bool
+}
+
+// A successful push is a common revision for its target, even if setup
+// saves a different image to the local source before adopting the target.
+type remotePushRevision struct {
+	baseURL, path, username string
+	image                   []byte
+	version                 webdav.Version
 }
 
 type PreparedLocalOpen struct {
@@ -239,6 +251,7 @@ func (m *Manager) Create(model vault.Model, key vault.MasterKey) error {
 	m.vaultRoot = root
 	m.encoded = encoded.Bytes()
 	m.baseline = nil
+	m.lastRemotePush = nil
 	m.locked = false
 	m.warning = ""
 	return nil
@@ -322,7 +335,11 @@ func (m *Manager) SaveRemote() error {
 		return err
 	}
 
-	version, err := m.remoteClient.Save(m.remotePath, bytes.NewReader(encoded), m.remoteVersion)
+	expected, err := m.expectedRemoteWriteVersion()
+	if err != nil {
+		return err
+	}
+	version, err := m.remoteClient.Save(m.remotePath, bytes.NewReader(encoded), expected)
 	if err != nil {
 		return fmt.Errorf("save remote %s: %w", m.remotePath, err)
 	}
@@ -330,6 +347,22 @@ func (m *Manager) SaveRemote() error {
 	m.setPersistedBytes(encoded)
 	m.remoteVersion = version
 	return nil
+}
+
+func (m *Manager) expectedRemoteWriteVersion() (webdav.Version, error) {
+	if !m.requireRemoteETag || isStrongWebDAVETag(m.remoteVersion.ETag) {
+		return m.remoteVersion, nil
+	}
+	// A GET-only ETag is safe to use for a direct save only if the
+	// fetched file is the exact revision already represented in the model.
+	image, version, err := m.remoteClient.Open(m.remotePath)
+	if err != nil {
+		return webdav.Version{}, fmt.Errorf("verify remote %s before save: %w", m.remotePath, err)
+	}
+	if !bytes.Equal(image, m.baseline) || !isStrongWebDAVETag(version.ETag) {
+		return webdav.Version{}, fmt.Errorf("cannot verify revision of remote %s for save: %w", m.remotePath, webdav.ErrConflict)
+	}
+	return version, nil
 }
 
 func (m *Manager) Synchronize() error {
@@ -600,8 +633,16 @@ func (m *Manager) SynchronizeToRemote(client webdav.Client, path string) error {
 	if _, err := encodeModelWithConfig(local, m.key, m.config); err != nil {
 		return fmt.Errorf("encode current vault before WebDAV push: %w", err)
 	}
-	if err := saveModelToRemote(client, path, merged, m.key, configOrCurrent(config, m.config), version); err != nil {
+	image, err := encodeModelWithConfig(merged, m.key, configOrCurrent(config, m.config))
+	if err != nil {
 		return err
+	}
+	written, err := client.Save(path, bytes.NewReader(image), version)
+	if err != nil {
+		return fmt.Errorf("save synchronized remote %s: %w", path, err)
+	}
+	m.lastRemotePush = &remotePushRevision{
+		baseURL: client.BaseURL, path: path, username: client.Username, image: image, version: written,
 	}
 	m.model = local
 	m.locked = false
@@ -609,27 +650,23 @@ func (m *Manager) SynchronizeToRemote(client webdav.Client, path string) error {
 	return nil
 }
 
-// AdoptRemoteTarget switches the session's ongoing save-and-synchronize
-// target to client/path, refreshing the remote version from the content
-// already stored there. Callers use this after SynchronizeToRemote has
-// just written the in-memory model to that target (for example, when a
-// user finishes "Set Up Remote Sync"), so that later Save and Synchronize
-// calls keep reaching the remote instead of silently falling back to
-// whatever local path (or no path at all) the session had before.
+// AdoptRemoteTarget binds to the revision actually written by the preceding
+// push. A newer peer revision must be merged, never adopted as the baseline.
 func (m *Manager) AdoptRemoteTarget(client webdav.Client, path string) error {
-	content, version, err := client.Open(path)
-	if err != nil {
-		return fmt.Errorf("open remote %s to adopt as sync target: %w", path, err)
+	if m.locked {
+		return ErrLocked
 	}
-
+	pushed := m.lastRemotePush
+	if pushed == nil || pushed.baseURL != client.BaseURL || pushed.path != path || pushed.username != client.Username {
+		return fmt.Errorf("cannot adopt remote %s without a matching successful push", path)
+	}
 	m.remoteClient = &client
 	m.remotePath = path
-	m.remoteVersion = version
+	m.remoteVersion = pushed.version
+	m.requireRemoteETag = true
 	m.path = ""
-	m.baseline = nil
-	if len(content) != 0 {
-		m.setPersistedBytes(content)
-	}
+	m.baseline = pushed.image
+	m.lastRemotePush = nil
 	return nil
 }
 
@@ -932,6 +969,8 @@ func (m *Manager) ApplyPreparedLocalOpen(prepared PreparedLocalOpen) {
 	m.remoteClient = nil
 	m.remotePath = ""
 	m.remoteVersion = webdav.Version{}
+	m.requireRemoteETag = false
+	m.lastRemotePush = nil
 	m.warning = prepared.Warning
 }
 
@@ -946,6 +985,8 @@ func (m *Manager) ApplyPreparedRemoteOpen(prepared PreparedRemoteOpen) {
 	m.remoteClient = &prepared.Client
 	m.remotePath = prepared.Path
 	m.remoteVersion = prepared.RemoteVersion
+	m.requireRemoteETag = false
+	m.lastRemotePush = nil
 	m.path = ""
 	m.warning = prepared.Warning
 }
@@ -989,6 +1030,7 @@ func (m *Manager) ChangeMasterKey(key vault.MasterKey) error {
 	m.config = config
 	m.encoded = encoded.Bytes()
 	m.baseline = nil // The persisted revision still uses the previous key.
+	m.lastRemotePush = nil
 	if m.locked {
 		m.clearQuickUnlockKey()
 		m.dropDecodedConfig()
@@ -1104,6 +1146,9 @@ func (m *Manager) synchronizeRemote() error {
 	content, version, err := m.remoteClient.Open(m.remotePath)
 	if err != nil {
 		return fmt.Errorf("open remote %s for synchronize: %w", m.remotePath, err)
+	}
+	if m.requireRemoteETag && !isStrongWebDAVETag(version.ETag) {
+		return fmt.Errorf("cannot synchronize remote %s without a strong ETag: %w", m.remotePath, webdav.ErrConflict)
 	}
 
 	latest, config, err := vault.LoadKDBXWithConfig(bytes.NewReader(content), m.key)
@@ -1249,7 +1294,11 @@ func (m *Manager) persistMergedToCurrentSource(merged vault.Model) error {
 	}
 	switch {
 	case m.remoteClient != nil && m.remotePath != "":
-		version, err := m.remoteClient.Save(m.remotePath, bytes.NewReader(encoded), m.remoteVersion)
+		expected, err := m.expectedRemoteWriteVersion()
+		if err != nil {
+			return err
+		}
+		version, err := m.remoteClient.Save(m.remotePath, bytes.NewReader(encoded), expected)
 		if err != nil {
 			return fmt.Errorf("save synchronized remote %s: %w", m.remotePath, err)
 		}
@@ -1399,7 +1448,7 @@ func mergeEntryEditAndPlacement(base, local, peer vault.Entry) vault.Entry {
 	out := mergeConflictedEntry(local, peer)
 	if slices.Equal(local.Path, base.Path) && !slices.Equal(peer.Path, base.Path) {
 		// A local content edit did not undo the peer's move.
-		out.Path, out.LocationChangedAt = peer.Path, peer.LocationChangedAt
+		out = out.WithLocationFrom(peer)
 	}
 	return out
 }

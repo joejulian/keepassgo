@@ -130,9 +130,7 @@ func reconcileWebDAVEntry(local, remote vault.Entry) (vault.Entry, error) {
 	if entryAncestry(remote, local) > entryAncestry(local, remote) {
 		head, peer = remote, local
 	}
-	head = mergeConflictedEntry(head, peer)
-	head.Path, head.LocationChangedAt = location.Path, location.LocationChangedAt
-	return head, nil
+	return mergeConflictedEntry(head, peer).WithLocationFrom(location), nil
 }
 
 type ancestry int
