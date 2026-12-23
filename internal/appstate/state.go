@@ -220,12 +220,27 @@ func (s *State) RemoteCredentialEntries() ([]vault.Entry, error) {
 	return entries, nil
 }
 
+// APITokenIssueOptions describes the initial state of a new API token.
+type APITokenIssueOptions struct {
+	Name       string
+	ClientName string
+	ExpiresAt  *time.Time
+	Disabled   bool
+}
+
+// IssueAPIToken stores a new, enabled token with no policy rules.
 func (s *State) IssueAPIToken(name, clientName string, expiresAt *time.Time, now time.Time) (apitokens.Token, string, error) {
+	return s.IssueAPITokenWithOptions(APITokenIssueOptions{Name: name, ClientName: clientName, ExpiresAt: expiresAt}, now)
+}
+
+// IssueAPITokenWithOptions stores a new token with its initial disabled state in a single mutation.
+func (s *State) IssueAPITokenWithOptions(options APITokenIssueOptions, now time.Time) (apitokens.Token, string, error) {
 	result, err := s.mutateAPITokens(apiaudit.EventTokenIssued, "issued API token", func(model *vault.Model) (tokenMutationResult, error) {
-		token, secret, err := apitokens.Issue(name, clientName, expiresAt, now)
+		token, secret, err := apitokens.Issue(options.Name, options.ClientName, options.ExpiresAt, now)
 		if err != nil {
 			return tokenMutationResult{}, err
 		}
+		token.Disabled = options.Disabled
 		if err := apitokens.Upsert(model, token); err != nil {
 			return tokenMutationResult{}, err
 		}

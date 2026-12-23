@@ -12,6 +12,7 @@ import (
 	"gioui.org/widget/material"
 	"git.julianfamily.org/keepassgo/internal/apiaudit"
 	"git.julianfamily.org/keepassgo/internal/apitokens"
+	"git.julianfamily.org/keepassgo/internal/appstate"
 	apiui "git.julianfamily.org/keepassgo/internal/appui/api"
 )
 
@@ -179,7 +180,12 @@ func (u *ui) issueAPITokenAction() error {
 	if err != nil {
 		return err
 	}
-	token, secret, err := u.state.IssueAPIToken(strings.TrimSpace(u.apiTokenName.Text()), strings.TrimSpace(u.apiTokenClientName.Text()), expiresAt, u.now())
+	token, secret, err := u.state.IssueAPITokenWithOptions(appstate.APITokenIssueOptions{
+		Name:       u.apiTokenName.Text(),
+		ClientName: u.apiTokenClientName.Text(),
+		ExpiresAt:  expiresAt,
+		Disabled:   u.apiTokenDisabled.Value,
+	}, u.now())
 	if err != nil {
 		return err
 	}
@@ -228,6 +234,7 @@ func (u *ui) revokeAPITokenAction() error {
 	if err := u.state.RevokeAPIToken(strings.TrimSpace(u.state.SelectedEntryID), u.now()); err != nil {
 		return err
 	}
+	u.apiTokenSecret = ""
 	u.loadSelectedAPITokenIntoEditor()
 	return nil
 }
@@ -834,6 +841,10 @@ func (u *ui) auditQuickFilterButton(gtx layout.Context, click *widget.Clickable,
 	return btn.Layout(gtx)
 }
 
+func (u *ui) issueAPITokenButton(gtx layout.Context) layout.Dimensions {
+	return tonedButton(gtx, u.theme, &u.issueAPIToken, "Issue API Token")
+}
+
 func (u *ui) apiTokenDetailPanel(gtx layout.Context) layout.Dimensions {
 	token, ok := u.selectedAPIToken()
 	var editClicks []widget.Clickable
@@ -886,6 +897,12 @@ func (u *ui) apiTokenDetailPanel(gtx layout.Context) layout.Dimensions {
 					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 						return material.CheckBox(u.theme, &u.apiTokenDisabled, "Disabled").Layout(gtx)
 					}),
+				}
+				if u.usesCompactViewport() {
+					content = append(content,
+						layout.Rigid(layout.Spacer{Height: unit.Dp(10)}.Layout),
+						layout.Rigid(u.issueAPITokenButton),
+					)
 				}
 				if ok {
 					content = append(content,
@@ -1038,12 +1055,17 @@ func (u *ui) apiTokenDetailPanel(gtx layout.Context) layout.Dimensions {
 					})
 				})
 			},
-			layout.Spacer{Height: unit.Dp(10)}.Layout,
 		)
 	}
 	rows = append(rows,
+		layout.Spacer{Height: unit.Dp(10)}.Layout,
 		func(gtx layout.Context) layout.Dimensions {
 			return card(gtx, func(gtx layout.Context) layout.Dimensions {
+				if !ok {
+					lbl := material.Label(u.theme, unit.Sp(12), "Issue or select an API token before adding policy rules.")
+					lbl.Color = mutedColor
+					return lbl.Layout(gtx)
+				}
 				actionLabel := "Add Rule"
 				title := "Policy Composer"
 				description := "Rules are evaluated per operation. Explicit deny rules override allow rules."

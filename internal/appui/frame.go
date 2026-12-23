@@ -1114,6 +1114,10 @@ func (u *ui) handleApprovalClicks(gtx layout.Context) {
 }
 
 func (u *ui) handleAPITokenClicks(gtx layout.Context) {
+	if u.state.Section == appstate.SectionAPITokens {
+		// Apply a queued checkbox click before issuance or save reads its value.
+		u.apiTokenDisabled.Update(gtx)
+	}
 	for u.issueAPIToken.Clicked(gtx) {
 		u.runAction("issue API token", u.issueAPITokenAction)
 	}

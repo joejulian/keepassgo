@@ -1813,7 +1813,8 @@ func (u *ui) listPanelTopSections() []listlayout.TopSection {
 	if !u.isVaultLocked() && u.state.Section == appstate.SectionEntries {
 		sections = append(sections, listlayout.TopGroup, listlayout.TopGroupTools)
 	}
-	if !u.isVaultLocked() {
+	issueInDetail := u.usesCompactViewport() && u.state.Section == appstate.SectionAPITokens
+	if !u.isVaultLocked() && !issueInDetail {
 		sections = append(sections, listlayout.TopPrimary)
 	}
 	return sections
@@ -1852,7 +1853,7 @@ func (u *ui) listPanelPrimaryActionRow(gtx layout.Context) layout.Dimensions {
 		btn := material.Button(u.theme, &u.addEntry, label)
 		return btn.Layout(gtx)
 	case appstate.SectionAPITokens:
-		return tonedButton(gtx, u.theme, &u.issueAPIToken, "Issue API Token")
+		return u.issueAPITokenButton(gtx)
 	default:
 		return layout.Dimensions{}
 	}
