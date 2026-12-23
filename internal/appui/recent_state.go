@@ -483,6 +483,8 @@ func (u *ui) showRemoteConnectionChooser() bool {
 }
 
 func (u *ui) switchToLifecycleSelection(mode string) {
+	// Stop the outgoing session before clearing its credentials or replacing it.
+	u.stopMobileSession()
 	u.androidKeyFiles.clear()
 	if manager, ok := u.state.Session.(*session.Manager); u.androidKeyFiles != nil && ok && manager.IsLocked() {
 		// Lock on an already locked manager only clears its Quick Unlock copy.
