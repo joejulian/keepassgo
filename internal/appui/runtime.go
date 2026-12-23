@@ -218,7 +218,8 @@ func isPickerCancelDiagnostic(output []byte) bool {
 	for line := range strings.SplitSeq(string(output), "\n") {
 		line = strings.TrimSpace(line)
 		if line != "" && !strings.Contains(line, "warning:") &&
-			!strings.Contains(line, "-WARNING") && !strings.Contains(line, "-DEBUG:") {
+			!strings.Contains(line, "-WARNING") && !strings.Contains(line, "-DEBUG:") &&
+			!(strings.HasPrefix(line, "Gtk-Message:") && strings.Contains(line, "GtkDialog mapped without a transient parent")) {
 			return false
 		}
 	}

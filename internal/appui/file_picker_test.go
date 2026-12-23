@@ -58,6 +58,7 @@ func TestDesktopPickerDistinguishesCancelFromFailure(t *testing.T) {
 	}{
 		{"exit 1", true},
 		{"printf 'MESA-EGL: warning: no DRI3 device\\n' >&2; exit 1", true},
+		{"printf 'Gtk-Message: 01:21:31.471: GtkDialog mapped without a transient parent. This is discouraged.\\n' >&2; exit 1", true},
 		{"printf 'cannot open display\\n' >&2; exit 1", false},
 		{"exit 2", false},
 	} {
