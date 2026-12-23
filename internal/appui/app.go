@@ -2495,23 +2495,23 @@ func (u *ui) syncDetailEditor(editor *widget.Editor, text string, singleLine boo
 func (u *ui) detailSelectableLine(label, value string, editor *widget.Editor, singleLine bool) layout.Widget {
 	u.syncDetailEditor(editor, value, singleLine)
 	return func(gtx layout.Context) layout.Dimensions {
-		return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
-			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+		return u.layoutEntryField(gtx, editor,
+			func(gtx layout.Context) layout.Dimensions {
 				if label == "" {
 					return layout.Dimensions{}
 				}
 				lbl := material.Label(u.theme, unit.Sp(12), strings.ToUpper(label))
 				lbl.Color = mutedColor
 				return lbl.Layout(gtx)
-			}),
-			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+			},
+			func(gtx layout.Context) layout.Dimensions {
 				ed := material.Editor(u.theme, editor, "")
 				ed.TextSize = unit.Sp(16)
 				if gtx.Constraints.Max.X <= gtx.Dp(unit.Dp(460)) {
 					ed.TextSize = unit.Sp(15)
 				}
 				return u.recordEntryEditorLayout(editor, ed.Layout(gtx))
-			}),
+			},
 		)
 	}
 }
@@ -2521,7 +2521,6 @@ func (u *ui) detailPasswordCard(password string) layout.Widget {
 		return compactCard(gtx, func(gtx layout.Context) layout.Dimensions {
 			return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 				layout.Rigid(u.passwordLine("Password", password)),
-				layout.Rigid(layout.Spacer{Height: unit.Dp(8)}.Layout),
 				layout.Rigid(u.detailCopyActionRow),
 			)
 		})
@@ -2530,21 +2529,19 @@ func (u *ui) detailPasswordCard(password string) layout.Widget {
 
 func (u *ui) detailCopyActionRow(gtx layout.Context) layout.Dimensions {
 	if u.usesCompactViewport() {
-		return compactTonedButton(gtx, u.theme, &u.copyURL, "Copy URL")
+		return layout.Dimensions{}
 	}
-	return layout.Flex{Spacing: layout.SpaceStart}.Layout(gtx,
-		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-			return tonedButton(gtx, u.theme, &u.copyPass, "Copy Password")
-		}),
-		layout.Rigid(layout.Spacer{Width: unit.Dp(6)}.Layout),
-		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-			return tonedButton(gtx, u.theme, &u.copyUser, "Copy Username")
-		}),
-		layout.Rigid(layout.Spacer{Width: unit.Dp(6)}.Layout),
-		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-			return tonedButton(gtx, u.theme, &u.copyURL, "Copy URL")
-		}),
-	)
+	return layout.Inset{Top: unit.Dp(8)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+		return layout.Flex{Spacing: layout.SpaceStart}.Layout(gtx,
+			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+				return tonedButton(gtx, u.theme, &u.copyPass, "Copy Password")
+			}),
+			layout.Rigid(layout.Spacer{Width: unit.Dp(6)}.Layout),
+			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+				return tonedButton(gtx, u.theme, &u.copyUser, "Copy Username")
+			}),
+		)
+	})
 }
 
 func (u *ui) detailNotesCard(item entry) layout.Widget {
