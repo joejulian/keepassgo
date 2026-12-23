@@ -727,12 +727,14 @@ func (u *ui) layout(gtx layout.Context) layout.Dimensions {
 	u.handleHeaderAndDialogClicks(gtx)
 	u.handleSettingsClicks(gtx)
 	u.handleSectionAndSyncClicks(gtx)
-	u.handleApprovalAndAPIClicks(gtx)
+	u.handleApprovalClicks(gtx)
 	u.handleSelectionClicks(gtx)
 	u.handleVaultAndEntryClicks(gtx)
 	u.handleGroupClicks(gtx)
+	u.handleAPITokenClicks(gtx)
 	u.handleInputUpdates(gtx)
 	u.updateViewportLayoutMode(gtx)
+	u.prepareAPITokenButtons()
 	u.entryCopyAwaitingLayout = selectionCopy.editor
 	u.frameInsetPx = gtx.Dp(unit.Dp(16))
 	inset := layout.UniformInset(unit.Dp(16))
@@ -1079,12 +1081,6 @@ func (u *ui) handleRemoteBindingClicks(gtx layout.Context) {
 	}
 }
 
-func (u *ui) handleApprovalAndAPIClicks(gtx layout.Context) {
-	u.handleApprovalClicks(gtx)
-	u.handleAPITokenClicks(gtx)
-	u.handleAPIPolicyClicks(gtx)
-}
-
 func (u *ui) handleApprovalClicks(gtx layout.Context) {
 	for u.allowApprovalOnce.Clicked(gtx) {
 		u.runAction("allow API request", func() error {
@@ -1110,78 +1106,6 @@ func (u *ui) handleApprovalClicks(gtx layout.Context) {
 		u.runAction("cancel API request", func() error {
 			return u.resolvePendingApproval(apiapproval.OutcomeCancel)
 		})
-	}
-}
-
-func (u *ui) handleAPITokenClicks(gtx layout.Context) {
-	if u.state.Section == appstate.SectionAPITokens {
-		// Apply a queued checkbox click before issuance or save reads its value.
-		u.apiTokenDisabled.Update(gtx)
-	}
-	for u.issueAPIToken.Clicked(gtx) {
-		u.runAction("issue API token", u.issueAPITokenAction)
-	}
-	for u.saveAPIToken.Clicked(gtx) {
-		u.runAction("save API token", u.saveAPITokenAction)
-	}
-	for u.rotateAPIToken.Clicked(gtx) {
-		u.runAction("rotate API token", u.rotateAPITokenAction)
-	}
-	for u.disableAPIToken.Clicked(gtx) {
-		u.runAction("disable API token", u.disableAPITokenAction)
-	}
-	for u.revokeAPIToken.Clicked(gtx) {
-		u.runAction("revoke API token", u.revokeAPITokenAction)
-	}
-	for u.deleteAPIToken.Clicked(gtx) {
-		u.runAction("delete API token", u.deleteAPITokenAction)
-	}
-	for u.copyAPITokenSecret.Clicked(gtx) {
-		secret := u.apiTokenSecret
-		u.runAction("copy API token secret", func() error {
-			if strings.TrimSpace(secret) == "" {
-				return fmt.Errorf("no API token secret to copy")
-			}
-			if u.clipboardWriter != nil {
-				return u.clipboardWriter.WriteText(secret)
-			}
-			return clipboard.WriteText(secret)
-		})
-	}
-}
-
-func (u *ui) handleAPIPolicyClicks(gtx layout.Context) {
-	for u.addAPIPolicyRule.Clicked(gtx) {
-		u.runAction("add API policy rule", u.addAPIPolicyRuleAction)
-	}
-	for u.saveAPIPolicyRule.Clicked(gtx) {
-		u.runAction("save API policy rule", u.saveAPIPolicyRuleAction)
-	}
-	for u.cancelAPIPolicyEdit.Clicked(gtx) {
-		u.runAction("cancel API policy edit", u.cancelAPIPolicyEditAction)
-	}
-	for u.useCurrentGroupForPolicy.Clicked(gtx) {
-		u.runAction("use current group for API policy", u.useCurrentGroupForPolicyAction)
-	}
-	for u.useSelectedEntryForPolicy.Clicked(gtx) {
-		u.runAction("use selected entry for API policy", u.useSelectedEntryForPolicyAction)
-	}
-	for u.clearAPIPolicyTarget.Clicked(gtx) {
-		u.runAction("clear API policy target", u.clearAPIPolicyTargetAction)
-	}
-	editClicks := u.apiPolicyEdits
-	for i := range editClicks {
-		for editClicks[i].Clicked(gtx) {
-			index := i
-			u.runAction("edit API policy rule", func() error { return u.editAPIPolicyRuleAction(index) })
-		}
-	}
-	removeClicks := u.apiPolicyRemoves
-	for i := range removeClicks {
-		for removeClicks[i].Clicked(gtx) {
-			index := i
-			u.runAction("remove API policy rule", func() error { return u.removeAPIPolicyRuleAction(index) })
-		}
 	}
 }
 

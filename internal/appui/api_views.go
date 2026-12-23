@@ -81,9 +81,6 @@ func (u *ui) apiTokens() []apitokens.Token {
 	}
 	query := strings.ToLower(strings.TrimSpace(u.search.Text()))
 	if query == "" {
-		if len(u.apiTokenClicks) < len(tokens) {
-			u.apiTokenClicks = make([]widget.Clickable, len(tokens))
-		}
 		return tokens
 	}
 	filtered := make([]apitokens.Token, 0, len(tokens))
@@ -97,9 +94,6 @@ func (u *ui) apiTokens() []apitokens.Token {
 			filtered = append(filtered, token)
 		}
 	}
-	if len(u.apiTokenClicks) < len(filtered) {
-		u.apiTokenClicks = make([]widget.Clickable, len(filtered))
-	}
 	return filtered
 }
 
@@ -108,71 +102,58 @@ func (u *ui) selectedAPIToken() (apitokens.Token, bool) {
 	if err != nil {
 		return apitokens.Token{}, false
 	}
+	token := apiTokenByID(tokens, u.state.SelectedEntryID)
+	return token, token.ID != ""
+}
+
+func apiTokenByID(tokens []apitokens.Token, id string) apitokens.Token {
+	id = strings.TrimSpace(id)
 	for _, token := range tokens {
-		if token.ID == strings.TrimSpace(u.state.SelectedEntryID) {
-			return token, true
+		if token.ID == id {
+			return token
 		}
 	}
-	return apitokens.Token{}, false
+	return apitokens.Token{}
 }
 
-func (u *ui) ensureAPIPolicyRemoveClickables(count int) []widget.Clickable {
-	if count <= 0 {
-		u.apiPolicyRemoves = nil
-		return nil
-	}
-	if len(u.apiPolicyRemoves) == count {
-		return u.apiPolicyRemoves
-	}
-	clicks := make([]widget.Clickable, count)
-	copy(clicks, u.apiPolicyRemoves)
-	u.apiPolicyRemoves = clicks
-	return clicks
+func (u *ui) resetAPIPolicyComposer() {
+	u.selectedAPIPolicyIndex = -1
+	u.apiPolicyComposer = newAPIPolicyComposer()
+	u.apiPolicyOperation.SetText(string(apitokens.OperationListEntries))
+	u.apiPolicyPath.SetText(strings.Join(u.displayPath(), " / "))
+	u.apiPolicyGroupScope = true
 }
 
-func (u *ui) ensureAPIPolicyEditClickables(count int) []widget.Clickable {
-	if count <= 0 {
-		u.apiPolicyEdits = nil
-		return nil
+func (u *ui) selectedAPITokenSecret() string {
+	if u.state.Section == appstate.SectionAPITokens && u.state.SelectedEntryID == u.apiTokenSecretID {
+		return u.apiTokenSecret
 	}
-	if len(u.apiPolicyEdits) == count {
-		return u.apiPolicyEdits
-	}
-	clicks := make([]widget.Clickable, count)
-	copy(clicks, u.apiPolicyEdits)
-	u.apiPolicyEdits = clicks
-	return clicks
+	return ""
+}
+
+func (u *ui) clearAPITokenSecret() {
+	u.apiTokenSecret, u.apiTokenSecretID = "", ""
 }
 
 func (u *ui) loadSelectedAPITokenIntoEditor() {
-	u.selectedAPIPolicyIndex = -1
+	if u.apiTokenButtons != nil {
+		u.apiTokenButtons.retired = true
+	}
+	u.apiTokenIdentity = newAPITokenIdentity()
+	if u.selectedAPIPolicyIndex >= 0 {
+		u.resetAPIPolicyComposer()
+	}
 	token, ok := u.selectedAPIToken()
 	if !ok {
-		u.apiTokenSecret = ""
-		u.apiTokenName.SetText("")
-		u.apiTokenClientName.SetText("")
-		u.apiTokenExpiresAt.SetText("")
-		u.apiTokenDisabled.Value = false
-		u.apiPolicyOperation.SetText(string(apitokens.OperationListEntries))
-		u.apiPolicyPath.SetText(strings.Join(u.displayPath(), " / "))
-		u.apiPolicyEntryID.SetText("")
-		u.apiPolicyAllow.Value = true
-		u.apiPolicyGroupScope = true
-		u.apiPolicyGroupScopeW.Value = true
-		u.ensureAPIPolicyEditClickables(0)
-		u.ensureAPIPolicyRemoveClickables(0)
+		u.resetAPIPolicyComposer()
 		return
 	}
 	u.apiTokenName.SetText(token.Name)
 	u.apiTokenClientName.SetText(token.ClientName)
 	if token.ExpiresAt != nil {
 		u.apiTokenExpiresAt.SetText(token.ExpiresAt.UTC().Format(time.RFC3339))
-	} else {
-		u.apiTokenExpiresAt.SetText("")
 	}
 	u.apiTokenDisabled.Value = token.Disabled
-	u.ensureAPIPolicyEditClickables(len(token.Policies))
-	u.ensureAPIPolicyRemoveClickables(len(token.Policies))
 }
 
 func (u *ui) issueAPITokenAction() error {
@@ -190,7 +171,8 @@ func (u *ui) issueAPITokenAction() error {
 		return err
 	}
 	u.state.SelectedEntryID = token.ID
-	u.apiTokenSecret = secret
+	u.apiTokenSecret, u.apiTokenSecretID = secret, token.ID
+	u.resetAPIPolicyComposer()
 	u.loadSelectedAPITokenIntoEditor()
 	return nil
 }
@@ -217,7 +199,7 @@ func (u *ui) rotateAPITokenAction() error {
 		return err
 	}
 	u.state.SelectedEntryID = token.ID
-	u.apiTokenSecret = secret
+	u.apiTokenSecret, u.apiTokenSecretID = secret, token.ID
 	u.loadSelectedAPITokenIntoEditor()
 	return nil
 }
@@ -231,12 +213,17 @@ func (u *ui) disableAPITokenAction() error {
 }
 
 func (u *ui) revokeAPITokenAction() error {
-	if err := u.state.RevokeAPIToken(strings.TrimSpace(u.state.SelectedEntryID), u.now()); err != nil {
-		return err
+	id := strings.TrimSpace(u.state.SelectedEntryID)
+	applied, err := u.state.RevokeAPIToken(id, u.now())
+	if applied {
+		if u.apiTokenSecretID == id {
+			u.clearAPITokenSecret()
+		}
+		if strings.TrimSpace(u.state.SelectedEntryID) == id {
+			u.loadSelectedAPITokenIntoEditor()
+		}
 	}
-	u.apiTokenSecret = ""
-	u.loadSelectedAPITokenIntoEditor()
-	return nil
+	return err
 }
 
 func (u *ui) deleteAPITokenAction() error {
@@ -246,6 +233,9 @@ func (u *ui) deleteAPITokenAction() error {
 	}
 	if err := u.state.DeleteAPIToken(id); err != nil {
 		return err
+	}
+	if u.apiTokenSecretID == id {
+		u.clearAPITokenSecret()
 	}
 	u.state.SelectedEntryID = ""
 	u.loadSelectedAPITokenIntoEditor()
@@ -331,6 +321,7 @@ func (u *ui) editAPIPolicyRuleAction(index int) error {
 		return fmt.Errorf("policy index %d out of range", index)
 	}
 	rule := token.Policies[index]
+	u.apiPolicyComposer = newAPIPolicyComposer()
 	u.selectedAPIPolicyIndex = index
 	u.apiPolicyOperation.SetText(string(rule.Operation))
 	u.apiPolicyAllow.Value = rule.Effect == apitokens.EffectAllow
@@ -545,12 +536,7 @@ func uiHasPolicyRule(rules []apitokens.PolicyRule, target apitokens.PolicyRule) 
 	return false
 }
 
-func (u *ui) apiTokenRow(gtx layout.Context, click *widget.Clickable, idx int, token apitokens.Token) layout.Dimensions {
-	for click.Clicked(gtx) {
-		u.state.SelectedEntryID = token.ID
-		u.apiTokenSecret = ""
-		u.loadSelectedAPITokenIntoEditor()
-	}
+func (u *ui) apiTokenRow(gtx layout.Context, click *widget.Clickable, token apitokens.Token) layout.Dimensions {
 	selected := strings.TrimSpace(u.state.SelectedEntryID) == token.ID
 	return click.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 		row := func(gtx layout.Context) layout.Dimensions {
@@ -691,7 +677,8 @@ func (u *ui) apiTokenListPanel(gtx layout.Context) layout.Dimensions {
 				return emptyStatePanel(gtx, u.theme, u.listEmptyState())
 			}
 			return material.List(u.theme, &u.list).Layout(gtx, len(tokens), func(gtx layout.Context, i int) layout.Dimensions {
-				return u.apiTokenRow(gtx, &u.apiTokenClicks[i], i, tokens[i])
+				token := tokens[i]
+				return u.apiTokenRow(gtx, u.apiTokenButtons.rowClick(token.ID), token)
 			})
 		}),
 	)
@@ -842,17 +829,14 @@ func (u *ui) auditQuickFilterButton(gtx layout.Context, click *widget.Clickable,
 }
 
 func (u *ui) issueAPITokenButton(gtx layout.Context) layout.Dimensions {
-	return tonedButton(gtx, u.theme, &u.issueAPIToken, "Issue API Token")
+	return tonedButton(gtx, u.theme, &u.apiTokenButtons.issueAPIToken, "Issue API Token")
 }
 
 func (u *ui) apiTokenDetailPanel(gtx layout.Context) layout.Dimensions {
-	token, ok := u.selectedAPIToken()
-	var editClicks []widget.Clickable
-	var removeClicks []widget.Clickable
-	if ok {
-		editClicks = u.ensureAPIPolicyEditClickables(len(token.Policies))
-		removeClicks = u.ensureAPIPolicyRemoveClickables(len(token.Policies))
-	}
+	buttons := u.apiTokenButtons
+	token := buttons.token
+	ok := token.ID != ""
+	editClicks, removeClicks := buttons.apiPolicyEdits, buttons.apiPolicyRemoves
 	rows := []layout.Widget{
 		func(gtx layout.Context) layout.Dimensions {
 			return card(gtx, func(gtx layout.Context) layout.Dimensions {
@@ -942,15 +926,15 @@ func (u *ui) apiTokenDetailPanel(gtx layout.Context) layout.Dimensions {
 						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 							return layout.Flex{Spacing: layout.SpaceStart}.Layout(gtx,
 								layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-									return tonedButton(gtx, u.theme, &u.saveAPIToken, "Save Token")
+									return tonedButton(gtx, u.theme, &buttons.saveAPIToken, "Save Token")
 								}),
 								layout.Rigid(layout.Spacer{Width: unit.Dp(6)}.Layout),
 								layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-									return tonedButton(gtx, u.theme, &u.rotateAPIToken, "Rotate")
+									return tonedButton(gtx, u.theme, &buttons.rotateAPIToken, "Rotate")
 								}),
 								layout.Rigid(layout.Spacer{Width: unit.Dp(6)}.Layout),
 								layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-									return tonedButton(gtx, u.theme, &u.disableAPIToken, "Disable")
+									return tonedButton(gtx, u.theme, &buttons.disableAPIToken, "Disable")
 								}),
 							)
 						}),
@@ -958,16 +942,17 @@ func (u *ui) apiTokenDetailPanel(gtx layout.Context) layout.Dimensions {
 						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 							return layout.Flex{Spacing: layout.SpaceStart}.Layout(gtx,
 								layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-									return tonedButton(gtx, u.theme, &u.revokeAPIToken, "Revoke")
+									return tonedButton(gtx, u.theme, &buttons.revokeAPIToken, "Revoke")
 								}),
 								layout.Rigid(layout.Spacer{Width: unit.Dp(6)}.Layout),
 								layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-									return tonedButton(gtx, u.theme, &u.deleteAPIToken, "Delete")
+									return tonedButton(gtx, u.theme, &buttons.deleteAPIToken, "Delete")
 								}),
 							)
 						}),
 						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-							if strings.TrimSpace(u.apiTokenSecret) == "" {
+							secret := u.selectedAPITokenSecret()
+							if strings.TrimSpace(secret) == "" {
 								return layout.Dimensions{}
 							}
 							return layout.Inset{Top: unit.Dp(10)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
@@ -980,13 +965,13 @@ func (u *ui) apiTokenDetailPanel(gtx layout.Context) layout.Dimensions {
 										}),
 										layout.Rigid(layout.Spacer{Height: unit.Dp(4)}.Layout),
 										layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-											lbl := material.Label(u.theme, unit.Sp(15), u.apiTokenSecret)
+											lbl := material.Label(u.theme, unit.Sp(15), secret)
 											lbl.Color = accentColor
 											return lbl.Layout(gtx)
 										}),
 										layout.Rigid(layout.Spacer{Height: unit.Dp(6)}.Layout),
 										layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-											return tonedButton(gtx, u.theme, &u.copyAPITokenSecret, "Copy Secret")
+											return tonedButton(gtx, u.theme, &buttons.copyAPITokenSecret, "Copy Secret")
 										}),
 									)
 								})
@@ -1106,11 +1091,11 @@ func (u *ui) apiTokenDetailPanel(gtx layout.Context) layout.Dimensions {
 									layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 										return layout.Flex{Spacing: layout.SpaceStart}.Layout(gtx,
 											layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-												return tonedButton(gtx, u.theme, &u.useCurrentGroupForPolicy, "Use Current Group")
+												return tonedButton(gtx, u.theme, &buttons.useCurrentGroupForPolicy, "Use Current Group")
 											}),
 											layout.Rigid(layout.Spacer{Width: unit.Dp(6)}.Layout),
 											layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-												return tonedButton(gtx, u.theme, &u.clearAPIPolicyTarget, "Clear")
+												return tonedButton(gtx, u.theme, &buttons.clearAPIPolicyTarget, "Clear")
 											}),
 										)
 									}),
@@ -1124,11 +1109,11 @@ func (u *ui) apiTokenDetailPanel(gtx layout.Context) layout.Dimensions {
 								layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 									return layout.Flex{Spacing: layout.SpaceStart}.Layout(gtx,
 										layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-											return tonedButton(gtx, u.theme, &u.useSelectedEntryForPolicy, "Use Selected Entry")
+											return tonedButton(gtx, u.theme, &buttons.useSelectedEntryForPolicy, "Use Selected Entry")
 										}),
 										layout.Rigid(layout.Spacer{Width: unit.Dp(6)}.Layout),
 										layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-											return tonedButton(gtx, u.theme, &u.clearAPIPolicyTarget, "Clear")
+											return tonedButton(gtx, u.theme, &buttons.clearAPIPolicyTarget, "Clear")
 										}),
 									)
 								}),
@@ -1140,16 +1125,16 @@ func (u *ui) apiTokenDetailPanel(gtx layout.Context) layout.Dimensions {
 						return layout.Flex{Spacing: layout.SpaceStart}.Layout(gtx,
 							layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 								if 0 <= u.selectedAPIPolicyIndex {
-									return tonedButton(gtx, u.theme, &u.saveAPIPolicyRule, actionLabel)
+									return tonedButton(gtx, u.theme, &buttons.saveAPIPolicyRule, actionLabel)
 								}
-								return tonedButton(gtx, u.theme, &u.addAPIPolicyRule, actionLabel)
+								return tonedButton(gtx, u.theme, &buttons.addAPIPolicyRule, actionLabel)
 							}),
 							layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 								if u.selectedAPIPolicyIndex < 0 {
 									return layout.Dimensions{}
 								}
 								return layout.Inset{Left: unit.Dp(6)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-									return tonedButton(gtx, u.theme, &u.cancelAPIPolicyEdit, "Cancel Edit")
+									return tonedButton(gtx, u.theme, &buttons.cancelAPIPolicyEdit, "Cancel Edit")
 								})
 							}),
 						)
