@@ -1,45 +1,53 @@
 package vault
 
 import (
-	"fmt"
+	"errors"
 	"maps"
 	"slices"
+	"strings"
+	"time"
 
 	"github.com/tobischo/gokeepasslib/v3"
 )
 
-// groupIdentityEdit overrides a path in the opened KDBX config for local
-// group edits. It either points to the original immutable record or reserves a
-// fresh identity (including for vacated paths that might be recreated).
-type groupIdentityEdit struct {
-	freshUUID    gokeepasslib.UUID
-	sourceUUID   gokeepasslib.UUID
-	previousUUID gokeepasslib.UUID
-	metadata     *groupKDBXMetadata
+// ErrGroupIdentityConflict indicates that saving would conflate distinct
+// group identities or choose an ambiguous group location.
+var ErrGroupIdentityConflict = errors.New("vault groups cannot be reconciled")
+
+type groupRecord struct {
+	uuid     gokeepasslib.UUID
+	metadata *groupKDBXMetadata
+	location time.Time
 }
 
-// MergeGroupPathEdits carries the winning path's identity change through the
-// existing path-based group merge. It does not change which paths win.
-func (m *Model) MergeGroupPathEdits(primary, secondary Model) {
-	edits := maps.Clone(secondary.groupIdentityEdits)
-	if len(primary.groupIdentityEdits) != 0 {
-		if edits == nil {
-			edits = make(map[string]groupIdentityEdit)
-		}
-		maps.Copy(edits, primary.groupIdentityEdits)
+// Keys omit the database root's name. A prefix distinguishes the root from
+// a group with an empty name. KDBX names are literal XML strings, not paths.
+func logicalGroupKey(relative []string) string {
+	if len(relative) == 0 {
+		return ""
 	}
-	m.groupIdentityEdits = edits
+	return "\x00" + groupPathKey(relative)
 }
 
-func (m Model) freshGroupIdentity(key string) groupIdentityEdit {
-	return groupIdentityEdit{freshUUID: gokeepasslib.NewUUID(), previousUUID: m.loadedGroupUUIDs[key]}
+func logicalGroupPath(key string) []string {
+	if key == "" {
+		return nil
+	}
+	return strings.Split(key[1:], "\x00")
+}
+
+// HasGroupRoot distinguishes an imported, literally empty root name from
+// a model that has not yet been assigned a root.
+func (m Model) HasGroupRoot() bool {
+	_, tracked := m.groupRecords[""]
+	return m.RootGroupName != "" || tracked
 }
 
 // persistedGroupPath is independent of the session's normalization of the
 // visible root and the synthetic template/recycle paths.
 func (m Model) persistedGroupPath(path []string) []string {
 	root := m.RootGroupName
-	if root == "" {
+	if !m.HasGroupRoot() {
 		return path
 	}
 	return groupPersistencePath(path, root,
@@ -48,7 +56,7 @@ func (m Model) persistedGroupPath(path []string) []string {
 }
 
 func (m Model) groupEditPath(path []string) []string {
-	if m.RootGroupName == "" {
+	if !m.HasGroupRoot() {
 		return path
 	}
 	canonical := m.persistedGroupPath(path)
@@ -61,7 +69,7 @@ func (m Model) groupEditPath(path []string) []string {
 }
 
 func (m Model) groupEditSection(path []string) groupCollection {
-	if len(path) == 0 || path[0] == m.RootGroupName {
+	if len(path) == 0 {
 		return groupCollectionEntries
 	}
 	switch path[0] {
@@ -75,7 +83,7 @@ func (m Model) groupEditSection(path []string) groupCollection {
 }
 
 func (m Model) isGroupAnchor(path []string) bool {
-	return m.RootGroupName != "" && len(path) == 1 &&
+	return m.HasGroupRoot() && len(path) == 1 &&
 		(path[0] == m.RootGroupName || path[0] == keepassRoot || m.groupEditSection(path) != groupCollectionEntries)
 }
 
@@ -101,7 +109,7 @@ func (m Model) groupPathInUse(path []string) bool {
 func (m Model) groupHasEntries(path []string) bool {
 	for _, entry := range m.Entries {
 		entryPath := entry.Path
-		if m.RootGroupName != "" {
+		if m.HasGroupRoot() {
 			entryPath = regularPersistencePath(entryPath, m.RootGroupName)
 		}
 		if hasPathPrefix(entryPath, path) {
@@ -138,46 +146,137 @@ func (m *Model) repathRecycleEntries(path, newPath []string) {
 		}
 		out[i].Path = append([]string{root}, newPath[1:]...)
 		out[i].Path = append(out[i].Path, alias[len(path):]...)
-		out[i].LocationChangedAt = nextLocationChanged(entry.LocationChangedAt)
+		if m.groupRecords == nil {
+			out[i].LocationChangedAt = nextLocationChanged(entry.LocationChangedAt)
+		}
 	}
 	m.RecycleBin = out
 }
 
-func (m *Model) copyGroupIdentityEdits() map[string]groupIdentityEdit {
-	edits := maps.Clone(m.groupIdentityEdits)
-	if edits == nil {
-		edits = make(map[string]groupIdentityEdit)
+func (m Model) copyGroupRecords() map[string]groupRecord {
+	records := maps.Clone(m.groupRecords)
+	if records == nil {
+		records = make(map[string]groupRecord)
 	}
-	return edits
+	return records
+}
+
+func retainGroupPath(records, previous map[string]groupRecord, path []string) {
+	for length := 1; length <= len(path); length++ {
+		key := logicalGroupKey(path[1:length])
+		if _, exists := records[key]; exists {
+			continue
+		}
+		record, exists := previous[key]
+		if !exists {
+			record = groupRecord{uuid: gokeepasslib.NewUUID(), location: nextLocationChanged(time.Time{})}
+		}
+		records[key] = record
+	}
+}
+
+// WithGroupRecords gives newly built groups (including parents implied by an
+// entry path) identities before the session can save or synchronize them.
+func (m Model) WithGroupRecords() Model {
+	return m.WithGroupRecordsFrom(Model{})
+}
+
+func (m *Model) refreshGroupRecords() {
+	if m.groupRecords != nil {
+		*m = m.WithGroupRecords()
+	}
+}
+
+// WithGroupRecordsFrom also permits an entry-only replacement within the
+// same session to retain the existing identities of the paths it still uses.
+// An identity-bearing model always supplies its own records.
+func (m Model) WithGroupRecordsFrom(previous Model) Model {
+	if !m.HasGroupRoot() {
+		m.RootGroupName = persistenceRootName(m)
+		if previous.HasGroupRoot() {
+			m.RootGroupName = previous.RootGroupName
+		}
+	}
+	retained := m.groupRecords
+	if retained == nil && m.RootGroupName == previous.RootGroupName {
+		retained = previous.groupRecords
+	}
+	m.groupRecords = make(map[string]groupRecord, len(retained))
+	add := func(path []string) {
+		retainGroupPath(m.groupRecords, retained, path)
+	}
+	add([]string{m.RootGroupName})
+	for _, path := range m.Groups {
+		add(m.persistedGroupPath(path))
+	}
+	if len(m.Templates) != 0 || len(m.TemplatesPath) != 0 || hasSyntheticGroupPath(m.Groups, templatesRoot) {
+		m.TemplatesPath = specialPersistencePath(m.TemplatesPath, m.RootGroupName, templatesRoot)
+		add(m.TemplatesPath)
+	}
+	if len(m.RecycleBin) != 0 || len(m.RecycleBinPath) != 0 || hasSyntheticGroupPath(m.Groups, recycleBinRoot) {
+		m.RecycleBinPath = specialPersistencePath(m.RecycleBinPath, m.RootGroupName, recycleBinRoot)
+		add(m.RecycleBinPath)
+	}
+	for section, entries := range [...][]Entry{
+		groupCollectionEntries:    m.Entries,
+		groupCollectionTemplates:  m.Templates,
+		groupCollectionRecycleBin: m.RecycleBin,
+	} {
+		for _, entry := range entries {
+			add(m.entryGroupPath(entry.Path, groupCollection(section)))
+		}
+	}
+	return m
+}
+
+func (m Model) entryGroupPath(path []string, collection groupCollection) []string {
+	switch collection {
+	case groupCollectionTemplates:
+		return append(specialPersistencePath(m.TemplatesPath, m.RootGroupName, templatesRoot), templateRelativePath(path)...)
+	case groupCollectionRecycleBin:
+		return append(specialPersistencePath(m.RecycleBinPath, m.RootGroupName, recycleBinRoot), recycleRelativePath(path, m.RootGroupName)...)
+	default:
+		return regularPersistencePath(path, m.RootGroupName)
+	}
+}
+
+// UseGroupRootFrom changes only the destination's database root, leaving
+// the reconciled descendant placements and special anchors intact.
+func (m *Model) UseGroupRootFrom(source Model) bool {
+	if m.groupRecords == nil {
+		return false
+	}
+	if source.HasGroupRoot() {
+		m.RootGroupName = source.RootGroupName
+	}
+	if root, ok := source.groupRecords[""]; ok {
+		m.groupRecords = m.copyGroupRecords()
+		m.groupRecords[""] = root
+	}
+	return true
 }
 
 func (m *Model) recordGroupRepath(path, newPath []string) {
-	if m.RootGroupName == "" {
+	if m.groupRecords == nil {
 		return
 	}
 	from, to := m.persistedGroupPath(path), m.persistedGroupPath(newPath)
-	edits := m.copyGroupIdentityEdits()
-	// Test each group's persisted path. Special groups can have an unchanged
-	// synthetic model path while their physical ancestor moves.
-	for _, group := range append([][]string{path}, m.Groups...) {
-		oldPath := m.persistedGroupPath(group)
-		if !hasPathPrefix(oldPath, from) {
+	records := m.copyGroupRecords()
+	// A special group's visible path can remain unchanged when its physical
+	// ancestor moves, so move records in the actual root-relative hierarchy.
+	for key, record := range m.groupRecords {
+		oldPath := logicalGroupPath(key)
+		if !hasPathPrefix(oldPath, from[1:]) {
 			continue
 		}
-		oldKey := groupPathKey(oldPath)
-		identity, ok := m.groupIdentityEdits[oldKey]
-		if !ok {
-			identity.sourceUUID = m.loadedGroupUUIDs[oldKey]
-			if metadata, exists := m.loadedGroupMetadata[oldKey]; exists {
-				identity.metadata = &metadata
-			}
+		delete(records, key)
+		if slices.Equal(oldPath, from[1:]) {
+			record.location = nextLocationChanged(record.location)
 		}
-		edits[oldKey] = m.freshGroupIdentity(oldKey)
-		newKey := groupPathKey(append(clonePath(to), oldPath[len(from):]...))
-		identity.previousUUID = m.loadedGroupUUIDs[newKey]
-		edits[newKey] = identity
+		newKey := logicalGroupKey(append(clonePath(to[1:]), oldPath[len(from)-1:]...))
+		records[newKey] = record
 	}
-	m.groupIdentityEdits = edits
+	m.groupRecords = records
 	shiftAnchor := func(anchor []string) []string {
 		if len(anchor) == 0 {
 			return anchor
@@ -194,42 +293,27 @@ func (m *Model) recordGroupRepath(path, newPath []string) {
 
 type groupIdentityResolver struct {
 	config    *KDBXConfig
-	edits     map[string]groupIdentityEdit
+	records   map[string]groupRecord
 	preferred map[string]gokeepasslib.UUID
 	used      map[[16]byte]bool
 }
 
-func (r groupIdentityResolver) checkConflicts() error {
-	if r.config == nil {
-		return nil
-	}
-	for key, edit := range r.edits {
-		existing := r.config.GroupUUIDs[key]
-		if isZeroUUID(existing) || existing == edit.previousUUID ||
-			existing == edit.sourceUUID || existing == edit.freshUUID {
-			continue
+func (r groupIdentityResolver) resolve(path []string) groupRecord {
+	record := r.records[logicalGroupKey(path[1:])]
+	// Only callers which have no tracked model tree use the legacy config.
+	if r.records == nil && r.config != nil {
+		key := groupPathKey(path)
+		record.uuid = r.preferred[key]
+		if isZeroUUID(record.uuid) {
+			record.uuid = r.config.GroupUUIDs[key]
 		}
-		return fmt.Errorf("cannot save group changes: the other vault has a different group at a changed path")
-	}
-	return nil
-}
-
-func (r groupIdentityResolver) resolve(path []string) (gokeepasslib.UUID, string, *groupKDBXMetadata) {
-	key := groupPathKey(path)
-	candidate := r.preferred[key]
-	var metadata *groupKDBXMetadata
-	if edit, ok := r.edits[key]; ok {
-		key, candidate = "", edit.freshUUID
-		if isZeroUUID(candidate) {
-			candidate, metadata = edit.sourceUUID, edit.metadata
+		if metadata, ok := r.config.groupMetadata[key]; ok {
+			record.metadata = &metadata
 		}
 	}
-	if key != "" && r.config != nil && isZeroUUID(candidate) {
-		candidate = r.config.GroupUUIDs[key]
+	for isZeroUUID(record.uuid) || r.used[record.uuid] {
+		record.uuid = gokeepasslib.NewUUID()
 	}
-	for isZeroUUID(candidate) || r.used[candidate] {
-		candidate = gokeepasslib.NewUUID()
-	}
-	r.used[candidate] = true
-	return candidate, key, metadata
+	r.used[record.uuid] = true
+	return record
 }

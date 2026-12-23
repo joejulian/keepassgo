@@ -221,11 +221,11 @@ func (m *Manager) UnlockWithPasskey(credentialID, prfOutput []byte) error {
 
 func (m *Manager) Create(model vault.Model, key vault.MasterKey) error {
 	storageRoot := vaultRootForModel(model)
-	if model.RootGroupName == "" {
+	if !model.HasGroupRoot() {
 		model.RootGroupName = storageRoot
 	}
 	root := vaultview.KeepassRoot
-	model = normalizeUnderRoot(model, root)
+	model = normalizeUnderRoot(model, root).WithGroupRecords()
 	var encoded bytes.Buffer
 	if err := vault.SaveKDBXWithConfigAndKey(&encoded, model, key, m.config); err != nil {
 		return fmt.Errorf("encode new vault: %w", err)
@@ -630,7 +630,7 @@ func (m *Manager) Replace(model vault.Model) {
 	if root == "" {
 		root = vaultview.KeepassRoot
 	}
-	if model.RootGroupName == "" {
+	if !model.HasGroupRoot() {
 		model.RootGroupName = m.model.RootGroupName
 	}
 	if len(model.TemplatesPath) == 0 {
@@ -639,7 +639,7 @@ func (m *Manager) Replace(model vault.Model) {
 	if len(model.RecycleBinPath) == 0 {
 		model.RecycleBinPath = slices.Clone(m.model.RecycleBinPath)
 	}
-	m.model = normalizeUnderRoot(model, root)
+	m.model = normalizeUnderRoot(model, root).WithGroupRecordsFrom(m.model)
 	m.vaultRoot = root
 	m.locked = false
 }
@@ -1044,7 +1044,10 @@ func (m *Manager) synchronizeLocal() error {
 		return err
 	}
 
-	merged := mergeModels(base, current, latest)
+	merged, err := mergeGroupAwareModels(base, current, latest)
+	if err != nil {
+		return err
+	}
 	if err := m.checkSynchronizationDraft(merged); err != nil {
 		return err
 	}
@@ -1086,7 +1089,10 @@ func (m *Manager) synchronizeRemote() error {
 		return err
 	}
 
-	merged := mergeModels(base, current, latest)
+	merged, err := mergeGroupAwareModels(base, current, latest)
+	if err != nil {
+		return err
+	}
 	if err := m.checkSynchronizationDraft(merged); err != nil {
 		return err
 	}
@@ -1135,8 +1141,12 @@ func (m *Manager) mergedToPeer(other vault.Model) (vault.Model, vault.Model, err
 	if err != nil {
 		return vault.Model{}, vault.Model{}, err
 	}
-	merged := mergePeerModels(current, other)
-	if other.RootGroupName == "" {
+	tree, err := vault.ReconcileGroupTrees(vault.Model{}, current, other, false)
+	if err != nil {
+		return vault.Model{}, vault.Model{}, err
+	}
+	merged := mergePeerModels(tree.Local, tree.Peer)
+	if !other.HasGroupRoot() {
 		copyTreeLayout(&merged, current)
 	}
 	return merged, current, nil
@@ -1152,7 +1162,7 @@ func (m *Manager) mergedForWebDAVPush(other vault.Model) (vault.Model, vault.Mod
 	if err != nil {
 		return vault.Model{}, vault.Model{}, err
 	}
-	if other.RootGroupName == "" {
+	if !other.HasGroupRoot() {
 		copyTreeLayout(&merged, current)
 	}
 	return merged, current, nil
@@ -1182,12 +1192,19 @@ func (m *Manager) mergedFromPeer(other vault.Model) (vault.Model, error) {
 	if err != nil {
 		return vault.Model{}, err
 	}
-	merged := mergePeerModels(current, other)
+	tree, err := vault.ReconcileGroupTrees(vault.Model{}, current, other, false)
+	if err != nil {
+		return vault.Model{}, err
+	}
+	merged := mergePeerModels(tree.Local, tree.Peer)
 	copyTreeLayout(&merged, current)
 	return merged, nil
 }
 
 func copyTreeLayout(destination *vault.Model, source vault.Model) {
+	if destination.UseGroupRootFrom(source) {
+		return
+	}
 	destination.RootGroupName = source.RootGroupName
 	destination.TemplatesPath = slices.Clone(source.TemplatesPath)
 	destination.RecycleBinPath = slices.Clone(source.RecycleBinPath)
@@ -1245,13 +1262,20 @@ func (m *Manager) reloadCurrentRemote(merged vault.Model) error {
 	return nil
 }
 
+func mergeGroupAwareModels(base, local, latest vault.Model) (vault.Model, error) {
+	tree, err := vault.ReconcileGroupTrees(base, local, latest, true)
+	if err != nil {
+		return vault.Model{}, err
+	}
+	return mergeModels(tree.Base, tree.Local, tree.Peer), nil
+}
+
 func mergeModels(base, local, latest vault.Model) vault.Model {
 	merged := latest
 	merged.Entries = mergeEntrySet(base.Entries, local.Entries, latest.Entries, local.RecycleBin)
 	merged.Templates = mergeEntrySet(base.Templates, local.Templates, latest.Templates, nil)
 	merged.RecycleBin = mergeEntrySet(base.RecycleBin, local.RecycleBin, latest.RecycleBin, local.Entries)
 	merged.Groups = mergeGroups(base.Groups, local.Groups, latest.Groups)
-	merged.MergeGroupPathEdits(local, latest)
 	resolveEntryLocations(&merged)
 	return merged
 }
@@ -1262,7 +1286,6 @@ func mergePeerModels(primary, secondary vault.Model) vault.Model {
 	merged.Templates = mergePeerEntrySet(primary.Templates, secondary.Templates)
 	merged.RecycleBin = mergePeerEntrySet(primary.RecycleBin, secondary.RecycleBin)
 	merged.Groups = mergePeerGroups(primary.Groups, secondary.Groups)
-	merged.MergeGroupPathEdits(primary, secondary)
 	resolveEntryLocations(&merged)
 	return merged
 }
@@ -1596,11 +1619,13 @@ func normalizeStoragePath(path []string, originalRoot, root string) []string {
 	switch {
 	case len(path) == 0:
 		return []string{root}
-	case originalRoot != "" && path[0] == originalRoot:
+	case path[0] == "Templates", path[0] == "Recycle Bin":
+		return path
+	case path[0] == originalRoot:
 		return replacePathRoot(path, root)
 	case path[0] == "Root":
 		return replacePathRoot(path, root)
-	case path[0] == root, path[0] == "Templates", path[0] == "Recycle Bin":
+	case path[0] == root:
 		return path
 	default:
 		return append([]string{root}, path...)

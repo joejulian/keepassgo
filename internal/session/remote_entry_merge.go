@@ -16,6 +16,11 @@ var ErrRemoteEntryLocationConflict = errors.New("local and WebDAV entry location
 var ErrRemoteProfileConflict = errors.New("local and WebDAV settings differ for the same remote profile; reconcile the profile settings before syncing")
 
 func mergeWebDAVPush(local, remote vault.Model) (vault.Model, error) {
+	tree, err := vault.ReconcileGroupTrees(vault.Model{}, local, remote, false)
+	if err != nil {
+		return vault.Model{}, err
+	}
+	local, remote = tree.Local, tree.Peer
 	resolved, err := reconcileWebDAVEntries(local, remote)
 	if err != nil {
 		return vault.Model{}, err
@@ -30,6 +35,12 @@ func mergeWebDAVPush(local, remote vault.Model) (vault.Model, error) {
 }
 
 func mergeWebDAVPull(base, local, remote vault.Model) (vault.Model, error) {
+	// The saved local cache can contain changes never published to WebDAV.
+	tree, err := vault.ReconcileGroupTrees(base, local, remote, false)
+	if err != nil {
+		return vault.Model{}, err
+	}
+	base, local, remote = tree.Base, tree.Local, tree.Peer
 	resolved, err := reconcileWebDAVEntries(local, remote)
 	if err != nil {
 		return vault.Model{}, err

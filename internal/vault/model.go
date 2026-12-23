@@ -7,8 +7,6 @@ import (
 	"slices"
 	"strings"
 	"time"
-
-	"github.com/tobischo/gokeepasslib/v3"
 )
 
 var ErrEntryNotFound = errors.New("entry not found")
@@ -61,13 +59,9 @@ type Model struct {
 	RootGroupName  string
 	TemplatesPath  []string
 	RecycleBinPath []string
-	// Published maps are immutable so session value copies and storage-root
-	// normalization can share them without losing local group edits.
-	groupIdentityEdits map[string]groupIdentityEdit
-	// Immutable records from the decoded file. Keep them with the model so a
-	// rename never fetches its metadata from an unrelated peer's old path.
-	loadedGroupUUIDs    map[string]gokeepasslib.UUID
-	loadedGroupMetadata map[string]groupKDBXMetadata
+	// Root-relative group records, copied on write. Identity follows the
+	// record when a group is moved, not the old path or session config.
+	groupRecords map[string]groupRecord
 }
 
 // Clone returns a deep copy whose entries and collection storage can be
@@ -80,7 +74,7 @@ func (m Model) Clone() Model {
 	clone.RemoteProfiles = slices.Clone(m.RemoteProfiles)
 	clone.TemplatesPath = slices.Clone(m.TemplatesPath)
 	clone.RecycleBinPath = slices.Clone(m.RecycleBinPath)
-	clone.groupIdentityEdits = maps.Clone(m.groupIdentityEdits)
+	clone.groupRecords = maps.Clone(m.groupRecords)
 	if len(m.Groups) == 0 {
 		clone.Groups = nil
 		return clone
@@ -546,29 +540,17 @@ func (m *Model) RestoreEntryVersion(id string, historyIndex int) error {
 
 func (m *Model) CreateGroup(parent []string, name string) {
 	m.Groups = slices.Clone(m.Groups)
-	m.createGroup(m.groupEditPath(parent), name, true)
-}
-
-func (m *Model) createGroup(parent []string, name string, trackIdentity bool) {
-	groupPath := append([]string(nil), parent...)
-	var edits map[string]groupIdentityEdit
+	groupPath := clonePath(m.groupEditPath(parent))
 	for _, part := range splitGroupPath(name) {
 		groupPath = append(groupPath, part)
+		groupPath = m.groupEditPath(groupPath)
 		if groupPathExists(m.Groups, groupPath) {
+			groupPath = clonePath(groupPath)
 			continue
 		}
-		m.Groups = append(m.Groups, append([]string(nil), groupPath...))
-		if trackIdentity && m.RootGroupName != "" {
-			if edits == nil {
-				edits = m.copyGroupIdentityEdits()
-			}
-			key := groupPathKey(m.persistedGroupPath(groupPath))
-			edits[key] = m.freshGroupIdentity(key)
-		}
+		m.Groups = append(m.Groups, clonePath(groupPath))
 	}
-	if edits != nil {
-		m.groupIdentityEdits = edits
-	}
+	m.refreshGroupRecords()
 }
 
 func (m *Model) RenameGroup(path []string, newName string) error {
@@ -633,26 +615,32 @@ func (m *Model) repathGroup(path, newPath []string) error {
 	if !groupPathExists(m.Groups, newPath) {
 		m.Groups = append(m.Groups, clonePath(newPath))
 	}
+	m.refreshGroupRecords()
 	return nil
 }
 
 func (m *Model) repathGroupEntries(path, newPath []string) {
+	// An entry did not move relative to its parent UUID. Only legacy,
+	// identity-free models have to use entry timestamps for group moves.
+	stampEntries := m.groupRecords == nil
 	switch m.groupEditSection(path) {
 	case groupCollectionTemplates:
-		m.Templates = repathEntries(m.Templates, path, newPath)
+		m.Templates = repathEntries(m.Templates, path, newPath, stampEntries)
 	case groupCollectionRecycleBin:
 		m.repathRecycleEntries(path, newPath)
 	default:
-		m.Entries = repathEntries(m.Entries, path, newPath)
+		m.Entries = repathEntries(m.Entries, path, newPath, stampEntries)
 	}
 }
 
-func repathEntries(entries []Entry, path, newPath []string) []Entry {
+func repathEntries(entries []Entry, path, newPath []string, stampEntries bool) []Entry {
 	out := slices.Clone(entries)
 	for i, entry := range out {
 		if hasPathPrefix(entry.Path, path) {
 			out[i].Path = append(clonePath(newPath), entry.Path[len(path):]...)
-			out[i].LocationChangedAt = nextLocationChanged(entry.LocationChangedAt)
+			if stampEntries {
+				out[i].LocationChangedAt = nextLocationChanged(entry.LocationChangedAt)
+			}
 		}
 	}
 	return out
@@ -685,14 +673,9 @@ func (m *Model) DeleteGroup(path []string) error {
 
 	for i := range m.Groups {
 		if slices.Equal(m.Groups[i], path) {
-			if m.RootGroupName != "" {
-				edits := m.copyGroupIdentityEdits()
-				key := groupPathKey(physical)
-				edits[key] = m.freshGroupIdentity(key)
-				m.groupIdentityEdits = edits
-			}
 			m.Groups = slices.Clone(m.Groups)
 			m.Groups = append(m.Groups[:i], m.Groups[i+1:]...)
+			m.refreshGroupRecords()
 			return nil
 		}
 	}

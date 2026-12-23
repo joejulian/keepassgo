@@ -185,19 +185,41 @@ func appendGroupEntries(model *Model, db *gokeepasslib.Database, group gokeepass
 			groupPath = append(clonePath(groupParent), group.Name)
 		}
 	default:
-		modelPath = physicalPath
-		groupPath = physicalPath
+		groupPath = tree.regularViewPath(physicalPath)
+		modelPath = groupPath
 	}
-	model.createGroup(groupPath[:len(groupPath)-1], groupPath[len(groupPath)-1], false)
-	tree.rememberGroup(physicalPath, groupPath, nextCollection, group)
+	if err := tree.rememberGroup(model, physicalPath, groupPath, group); err != nil {
+		return err
+	}
+	if err := appendImportedEntries(model, db, group.Entries, modelPath, nextCollection); err != nil {
+		return err
+	}
+	for _, child := range group.Groups {
+		if err := appendGroupEntries(model, db, child, physicalPath, modelPath, groupPath, nextCollection, tree); err != nil {
+			return err
+		}
+	}
+	return nil
+}
 
-	for _, entry := range group.Entries {
-		item, err := unmarshalEntry(db, entry, modelPath)
+func (tree *loadTreeContext) regularViewPath(physicalPath []string) []string {
+	switch tree.rootName {
+	case "", templatesRoot, recycleBinRoot:
+		// Reserve these first segments for the synthetic views.
+		return append([]string{keepassRoot}, canonicalSpecialPath(tree, physicalPath)[1:]...)
+	default:
+		return physicalPath
+	}
+}
+
+func appendImportedEntries(model *Model, db *gokeepasslib.Database, entries []gokeepasslib.Entry, path []string, collection groupCollection) error {
+	for _, entry := range entries {
+		item, err := unmarshalEntry(db, entry, path)
 		if err != nil {
 			return err
 		}
 		item.History = FlatEntryHistory(item.History)
-		switch nextCollection {
+		switch collection {
 		case groupCollectionTemplates:
 			model.Templates = append(model.Templates, item)
 		case groupCollectionRecycleBin:
@@ -207,39 +229,30 @@ func appendGroupEntries(model *Model, db *gokeepasslib.Database, group gokeepass
 		}
 	}
 
-	for _, child := range group.Groups {
-		if err := appendGroupEntries(model, db, child, physicalPath, modelPath, groupPath, nextCollection, tree); err != nil {
-			return err
-		}
+	return nil
+}
+
+func (tree *loadTreeContext) rememberGroup(model *Model, physicalPath, groupPath []string, group gokeepasslib.Group) error {
+	metadata := groupMetadataFromKDBX(group)
+	persistencePath := canonicalSpecialPath(tree, physicalPath)
+	key := logicalGroupKey(persistencePath[1:])
+	if _, exists := model.groupRecords[key]; exists {
+		return fmt.Errorf("%w: multiple imported groups have the same path", ErrGroupIdentityConflict)
+	}
+	model.groupRecords[key] = groupRecord{uuid: group.UUID, metadata: &metadata, location: wrappedTime(group.Times.LocationChanged)}
+	// Imported XML names are literal. The UI's slash/whitespace splitting
+	// belongs only in CreateGroup.
+	model.Groups = append(model.Groups, clonePath(groupPath))
+	for _, path := range [][]string{physicalPath, persistencePath} {
+		tree.groupUUIDs[groupPathKey(path)] = group.UUID
+		tree.groupMetadata[groupPathKey(path)] = metadata
 	}
 	return nil
 }
 
-func (tree *loadTreeContext) rememberGroup(physicalPath, groupPath []string, collection groupCollection, group gokeepasslib.Group) {
-	metadata := groupMetadataFromKDBX(group)
-	tree.groupUUIDs[groupPathKey(physicalPath)] = group.UUID
-	tree.groupMetadata[groupPathKey(physicalPath)] = metadata
-
-	var persistencePath []string
-	switch collection {
-	case groupCollectionTemplates:
-		persistencePath = append(clonePath(tree.templatesPath), clonePath(groupPath[1:])...)
-	case groupCollectionRecycleBin:
-		persistencePath = append(clonePath(tree.recycleBinPath), clonePath(groupPath[1:])...)
-	default:
-		if tree.legacyMultiRoot && len(physicalPath) > 0 && physicalPath[0] != tree.rootName {
-			persistencePath = append([]string{tree.rootName}, clonePath(physicalPath)...)
-		}
-	}
-	if len(persistencePath) > 0 {
-		tree.groupUUIDs[groupPathKey(persistencePath)] = group.UUID
-		tree.groupMetadata[groupPathKey(persistencePath)] = metadata
-	}
-}
-
 func canonicalSpecialPath(tree *loadTreeContext, physicalPath []string) []string {
-	if tree.legacyMultiRoot && len(physicalPath) == 1 {
-		return []string{tree.rootName, physicalPath[0]}
+	if tree.legacyMultiRoot && physicalPath[0] != tree.rootName {
+		return append([]string{tree.rootName}, physicalPath...)
 	}
 	return clonePath(physicalPath)
 }
@@ -336,12 +349,12 @@ func unmarshalEntry(db *gokeepasslib.Database, entry gokeepasslib.Entry, path []
 }
 
 type groupNode struct {
-	name       string
-	uuid       gokeepasslib.UUID
-	sourcePath string
-	metadata   *groupKDBXMetadata
-	children   map[string]*groupNode
-	entries    []Entry
+	name     string
+	uuid     gokeepasslib.UUID
+	metadata *groupKDBXMetadata
+	location time.Time
+	children map[string]*groupNode
+	entries  []Entry
 }
 
 type persistenceTree struct {
@@ -360,17 +373,14 @@ type MasterKey struct {
 func buildGroupTree(db *gokeepasslib.Database, model Model, config *KDBXConfig) (persistenceTree, error) {
 	rootName := persistenceRootName(model)
 	rootPath := []string{rootName}
-	hasTemplates := len(model.Templates) > 0 || len(model.TemplatesPath) > 0 || hasSyntheticGroupPath(model.Groups, templatesRoot, rootName)
+	hasTemplates := len(model.Templates) > 0 || len(model.TemplatesPath) > 0 || hasSyntheticGroupPath(model.Groups, templatesRoot)
 	templatesPath := specialPersistencePath(model.TemplatesPath, rootName, templatesRoot)
-	hasRecycleBin := len(model.RecycleBin) > 0 || len(model.RecycleBinPath) > 0 || hasSyntheticGroupPath(model.Groups, recycleBinRoot, rootName)
+	hasRecycleBin := len(model.RecycleBin) > 0 || len(model.RecycleBinPath) > 0 || hasSyntheticGroupPath(model.Groups, recycleBinRoot)
 	recycleBinPath := specialPersistencePath(model.RecycleBinPath, rootName, recycleBinRoot)
 	var templatesNode, recycleBinNode *groupNode
 	identities := groupIdentityResolver{
-		config: config, edits: model.groupIdentityEdits,
+		config: config, records: model.groupRecords,
 		preferred: make(map[string]gokeepasslib.UUID), used: model.entryUUIDSet(),
-	}
-	if err := identities.checkConflicts(); err != nil {
-		return persistenceTree{}, err
 	}
 	if config != nil {
 		identities.preferred[groupPathKey(templatesPath)] = config.TemplatesGroupUUID
@@ -409,7 +419,7 @@ func buildGroupTree(db *gokeepasslib.Database, model Model, config *KDBXConfig) 
 		ensureGroupPath(root, groupPersistencePath(path, rootName, templatesPath, recycleBinPath), identities)
 	}
 
-	group, err := marshalGroup(db, root, config)
+	group, err := marshalGroup(db, root)
 	if err != nil {
 		return persistenceTree{}, err
 	}
@@ -428,8 +438,8 @@ func buildGroupTree(db *gokeepasslib.Database, model Model, config *KDBXConfig) 
 }
 
 func persistenceRootName(model Model) string {
-	if name := strings.TrimSpace(model.RootGroupName); name != "" {
-		return name
+	if model.HasGroupRoot() {
+		return model.RootGroupName
 	}
 	seen := persistenceRootCandidates(model)
 	for _, preferred := range []string{keepassRoot, "Root"} {
@@ -513,23 +523,20 @@ func groupPersistencePath(path []string, rootName string, templatesPath, recycle
 	switch {
 	case len(path) == 0:
 		return []string{rootName}
+	case path[0] == templatesRoot:
+		return append(clonePath(templatesPath), clonePath(path[1:])...)
+	case path[0] == recycleBinRoot:
+		return append(clonePath(recycleBinPath), clonePath(path[1:])...)
 	case path[0] == rootName:
 		return clonePath(path)
 	case path[0] == keepassRoot && rootName != keepassRoot:
 		return append([]string{rootName}, clonePath(path[1:])...)
-	case path[0] == templatesRoot && rootName != templatesRoot:
-		return append(clonePath(templatesPath), clonePath(path[1:])...)
-	case path[0] == recycleBinRoot && rootName != recycleBinRoot:
-		return append(clonePath(recycleBinPath), clonePath(path[1:])...)
 	default:
 		return append([]string{rootName}, clonePath(path)...)
 	}
 }
 
-func hasSyntheticGroupPath(groups [][]string, name, rootName string) bool {
-	if name == rootName {
-		return false
-	}
+func hasSyntheticGroupPath(groups [][]string, name string) bool {
 	for _, path := range groups {
 		if len(path) > 0 && path[0] == name {
 			return true
@@ -555,8 +562,8 @@ func ensureGroupPath(root *groupNode, path []string, identities groupIdentityRes
 }
 
 func newGroupNode(name string, path []string, identities groupIdentityResolver) *groupNode {
-	uuid, sourcePath, metadata := identities.resolve(path)
-	return &groupNode{name: name, uuid: uuid, sourcePath: sourcePath, metadata: metadata, children: map[string]*groupNode{}}
+	record := identities.resolve(path)
+	return &groupNode{name: name, uuid: record.uuid, metadata: record.metadata, location: record.location, children: map[string]*groupNode{}}
 }
 
 func groupPathKey(path []string) string {
@@ -596,15 +603,13 @@ func LoadKDBXWithConfig(r io.Reader, key MasterKey) (Model, *KDBXConfig, error) 
 	duplicateEntryUUIDs := countDuplicateEntryUUIDs(db.Content.Root.Groups)
 	invalidRecycleRootTree := repairInvalidRecycleRootTree(db)
 	tree := loadTreeContextForDatabase(db)
-	model := Model{RootGroupName: tree.rootName}
+	model := Model{RootGroupName: tree.rootName, groupRecords: make(map[string]groupRecord)}
 	for _, group := range db.Content.Root.Groups {
 		if err := appendGroupEntries(&model, db, group, nil, nil, nil, groupCollectionEntries, &tree); err != nil {
 			return Model{}, nil, fmt.Errorf("import KDBX entries: %w", err)
 		}
 	}
 	model.RemoteProfiles = remoteProfilesFromMeta(db.Content.Meta)
-	model.loadedGroupUUIDs = tree.groupUUIDs
-	model.loadedGroupMetadata = tree.groupMetadata
 	entryIDRepairs, err := model.repairEntryIDs(deterministicEntryIDGenerator(sourceHash.Sum(nil)))
 	if err != nil {
 		return Model{}, nil, fmt.Errorf("repair decoded KDBX entry IDs: %w", err)
@@ -906,13 +911,13 @@ func isInvalidCredentialError(err error) bool {
 	return strings.Contains(err.Error(), "Wrong password?")
 }
 
-func marshalChildGroups(db *gokeepasslib.Database, node *groupNode, config *KDBXConfig) ([]gokeepasslib.Group, error) {
+func marshalChildGroups(db *gokeepasslib.Database, node *groupNode) ([]gokeepasslib.Group, error) {
 	names := slices.Collect(maps.Keys(node.children))
 	slices.SortFunc(names, compareGroupNames)
 
 	var groups []gokeepasslib.Group
 	for _, name := range names {
-		child, err := marshalGroup(db, node.children[name], config)
+		child, err := marshalGroup(db, node.children[name])
 		if err != nil {
 			return nil, err
 		}
@@ -922,22 +927,21 @@ func marshalChildGroups(db *gokeepasslib.Database, node *groupNode, config *KDBX
 	return groups, nil
 }
 
-func marshalGroup(db *gokeepasslib.Database, node *groupNode, config *KDBXConfig) (gokeepasslib.Group, error) {
+func marshalGroup(db *gokeepasslib.Database, node *groupNode) (gokeepasslib.Group, error) {
 	group := gokeepasslib.NewGroup()
 	group.UUID = node.uuid
 	group.Name = node.name
 	if node.metadata != nil {
 		node.metadata.applyTo(&group)
-	} else if config != nil {
-		if metadata, ok := config.groupMetadata[node.sourcePath]; ok {
-			metadata.applyTo(&group)
-		}
+	}
+	if !node.location.IsZero() {
+		group.Times.LocationChanged = &w.TimeWrapper{Time: node.location}
 	}
 	entries, err := marshalEntries(db, node.entries)
 	if err != nil {
 		return gokeepasslib.Group{}, err
 	}
-	children, err := marshalChildGroups(db, node, config)
+	children, err := marshalChildGroups(db, node)
 	if err != nil {
 		return gokeepasslib.Group{}, err
 	}
