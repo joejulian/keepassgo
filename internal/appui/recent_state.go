@@ -44,17 +44,15 @@ func (u *ui) noteRecentVaultAt(path string, group []string) {
 		u.recentVaultGroups[path] = nil
 	}
 	u.recentVaultUsedAt[path] = u.now()
+	delete(u.unopenedRecentVaults, path)
 	next := []string{path}
 	for _, existing := range u.recentVaults {
 		if existing == path {
 			continue
 		}
 		next = append(next, existing)
-		if len(next) == 6 {
-			break
-		}
 	}
-	u.recentVaults = next
+	u.recentVaults = limitOpenedRecents(next, u.unopenedRecentVaults)
 	if len(u.recentVaultClicks) < len(u.recentVaults) {
 		u.recentVaultClicks = make([]widget.Clickable, len(u.recentVaults))
 	}
@@ -65,29 +63,35 @@ func (u *ui) loadRecentVaults() {
 	if strings.TrimSpace(u.recentVaultsPath) == "" {
 		return
 	}
-	content, err := os.ReadFile(u.recentVaultsPath)
+	records, err := readRecentVaultRecords(u.recentVaultsPath)
 	if err != nil {
 		return
 	}
 	u.recentVaults = nil
 	u.recentVaultGroups = map[string][]string{}
 	u.recentVaultUsedAt = map[string]time.Time{}
-	var records []recentVaultRecord
-	switch {
-	case json.Unmarshal(content, &records) == nil:
-		u.applyRecentVaultRecords(records)
-		return
-	default:
-		var paths []string
-		if err := json.Unmarshal(content, &paths); err != nil {
-			return
-		}
-		records = make([]recentVaultRecord, 0, len(paths))
-		for _, path := range paths {
-			records = append(records, recentVaultRecord{Path: path})
-		}
-		u.applyRecentVaultRecords(records)
+	u.unopenedRecentVaults = map[string]bool{}
+	u.applyRecentVaultRecords(records)
+}
+
+func readRecentVaultRecords(path string) ([]recentVaultRecord, error) {
+	content, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
 	}
+	var records []recentVaultRecord
+	if json.Unmarshal(content, &records) == nil {
+		return records, nil
+	}
+	var paths []string
+	if err := json.Unmarshal(content, &paths); err != nil {
+		return nil, fmt.Errorf("decode recent vault state: %w", err)
+	}
+	records = make([]recentVaultRecord, 0, len(paths))
+	for _, path := range paths {
+		records = append(records, recentVaultRecord{Path: path})
+	}
+	return records, nil
 }
 
 func (u *ui) applyRecentVaultRecords(records []recentVaultRecord) {
@@ -107,17 +111,32 @@ func (u *ui) applyRecentVaultRecords(records []recentVaultRecord) {
 			u.recentVaultUsedAt = map[string]time.Time{}
 		}
 		u.recentVaultGroups[path] = append([]string(nil), record.LastGroup...)
+		if record.Unopened {
+			if u.unopenedRecentVaults == nil {
+				u.unopenedRecentVaults = map[string]bool{}
+			}
+			u.unopenedRecentVaults[path] = true
+			continue
+		}
 		if usedAt, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(record.UsedAt)); err == nil {
 			u.recentVaultUsedAt[path] = usedAt
 		}
-		if len(filtered) == 6 {
-			break
-		}
 	}
-	u.recentVaults = filtered
+	u.recentVaults = limitOpenedRecents(filtered, u.unopenedRecentVaults)
 	if len(u.recentVaultClicks) < len(u.recentVaults) {
 		u.recentVaultClicks = make([]widget.Clickable, len(u.recentVaults))
 	}
+}
+
+func limitOpenedRecents(paths []string, unopened map[string]bool) []string {
+	opened := 0
+	return slices.DeleteFunc(paths, func(path string) bool {
+		if unopened[path] {
+			return false
+		}
+		opened++
+		return opened > 6
+	})
 }
 
 func (u *ui) loadRecentRemotes() {
@@ -181,22 +200,60 @@ func (u *ui) saveRecentVaults() {
 	if strings.TrimSpace(u.recentVaultsPath) == "" {
 		return
 	}
-	if err := os.MkdirAll(filepath.Dir(u.recentVaultsPath), 0o700); err != nil {
-		return
+	_ = u.writeRecentVaults(u.recentVaults, "")
+}
+
+// A saved copy is discoverable without becoming a startup target. Commit the
+// record before updating the UI, and leave an already-opened record alone.
+func (u *ui) recordSavedShare(path string) error {
+	// A failed read at startup must not turn into replacement of an unreadable
+	// history when recovery runs on the first frame.
+	if _, err := readRecentVaultRecords(u.recentVaultsPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("verify recent vault state: %w", err)
 	}
-	records := make([]recentVaultRecord, 0, len(u.recentVaults))
-	for _, path := range u.recentVaults {
+	next := u.recentVaults
+	unopened := ""
+	if !slices.Contains(next, path) {
+		next = append([]string{path}, next...)
+		unopened = path
+	}
+	if err := u.writeRecentVaults(next, unopened); err != nil {
+		return err
+	}
+	if unopened != "" {
+		if u.unopenedRecentVaults == nil {
+			u.unopenedRecentVaults = map[string]bool{}
+		}
+		u.unopenedRecentVaults[path] = true
+		u.recentVaults = next
+		u.recentVaultClicks = make([]widget.Clickable, len(next))
+	}
+	return nil
+}
+
+func (u *ui) writeRecentVaults(paths []string, newUnopened string) error {
+	if strings.TrimSpace(u.recentVaultsPath) == "" {
+		return errors.New("missing recent vault state path")
+	}
+	records := make([]recentVaultRecord, 0, len(paths))
+	for _, path := range paths {
+		unopened := path == newUnopened || u.unopenedRecentVaults[path]
+		usedAt := ""
+		if !unopened {
+			usedAt = u.recentVaultUsedAt[path].Format(time.RFC3339Nano)
+		}
 		records = append(records, recentVaultRecord{
 			Path:      path,
 			LastGroup: append([]string(nil), u.recentVaultGroups[path]...),
-			UsedAt:    u.recentVaultUsedAt[path].Format(time.RFC3339Nano),
+			UsedAt:    usedAt,
+			Unopened:  unopened,
 		})
 	}
 	content, err := json.MarshalIndent(records, "", "  ")
 	if err != nil {
-		return
+		return fmt.Errorf("encode recent vaults: %w", err)
 	}
-	_ = os.WriteFile(u.recentVaultsPath, content, 0o600)
+	return writeDurableState(u.recentVaultsPath, content, os.Rename)
 }
 
 func (u *ui) saveRecentRemotes() {
@@ -458,7 +515,7 @@ func (u *ui) hasSelectedRemoteTarget() bool {
 
 func (u *ui) latestRecentVault() (string, time.Time) {
 	for _, path := range u.recentVaults {
-		if strings.TrimSpace(path) == "" {
+		if strings.TrimSpace(path) == "" || u.unopenedRecentVaults[path] {
 			continue
 		}
 		return path, u.recentVaultUsedAt[path]

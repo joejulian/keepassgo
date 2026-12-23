@@ -86,9 +86,10 @@ func (u *ui) lifecycleControls(gtx layout.Context) layout.Dimensions {
 }
 
 func (u *ui) lifecycleVaultChooserSection(gtx layout.Context, busy, showLocalChooser bool, selectedLocalPath string) layout.Dimensions {
+	showRecents := u.showLifecycleRecentVaults(showLocalChooser)
 	return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-			if !showLocalChooser {
+			if !showRecents {
 				return layout.Dimensions{}
 			}
 			lbl := material.Label(u.theme, unit.Sp(12), "RECENT VAULTS")
@@ -96,13 +97,13 @@ func (u *ui) lifecycleVaultChooserSection(gtx layout.Context, busy, showLocalCho
 			return lbl.Layout(gtx)
 		}),
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-			if !showLocalChooser {
+			if !showRecents {
 				return layout.Dimensions{}
 			}
 			return layout.Spacer{Height: unit.Dp(4)}.Layout(gtx)
 		}),
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-			if !showLocalChooser || busy {
+			if !showRecents || busy {
 				return layout.Dimensions{}
 			}
 			return u.recentVaultList(gtx)
@@ -134,6 +135,10 @@ func (u *ui) lifecycleVaultChooserSection(gtx layout.Context, busy, showLocalCho
 			return u.lifecycleVaultPathSelector(gtx, busy, selectedLocalPath)
 		}),
 	)
+}
+
+func (u *ui) showLifecycleRecentVaults(showLocalChooser bool) bool {
+	return showLocalChooser || len(u.unopenedRecentVaults) != 0
 }
 
 func (u *ui) lifecycleImportSharedVaultButton(gtx layout.Context, busy, showLocalChooser bool) layout.Dimensions {

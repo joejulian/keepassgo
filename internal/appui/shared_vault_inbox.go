@@ -12,7 +12,6 @@ import (
 	"gioui.org/unit"
 	"gioui.org/widget"
 	"gioui.org/widget/material"
-	"git.julianfamily.org/keepassgo/internal/session"
 )
 
 const (
@@ -32,17 +31,19 @@ type sharedVaultInbox struct {
 // authorize an operation on a different item in a later frame.
 type sharedVaultOffer struct {
 	path, name                     string
+	source                         sharedFileIdentity
 	legacy                         bool
 	later                          bool
 	message                        string
-	saved                          bool
+	completing                     bool
 	result                         <-chan sharedVaultResult
 	accept, discard, deferOrReview widget.Clickable
 }
 
 type sharedVaultResult struct {
-	target  string
-	failure string
+	completion *sharedVaultCompletion
+	accepted   bool
+	failure    string
 }
 
 func sharedVaultName(raw string) string {
@@ -72,15 +73,32 @@ func readSharedVaultName(r io.Reader) (string, error) {
 }
 
 func (inbox *sharedVaultInbox) next() *sharedVaultOffer {
+	var entries []os.DirEntry
 	if inbox.dir != "" {
 		// Absent is normal before the first Android share.
-		entries, _ := os.ReadDir(inbox.dir)
+		entries, _ = os.ReadDir(inbox.dir)
+		for _, entry := range entries {
+			if strings.HasSuffix(entry.Name(), ".item"+sharedCompletionSuffix) {
+				path := filepath.Join(inbox.dir, strings.TrimSuffix(entry.Name(), sharedCompletionSuffix))
+				return &sharedVaultOffer{path: path, name: defaultSharedName, completing: true}
+			}
+		}
+	}
+	if inbox.legacy != "" {
+		if _, err := os.Lstat(inbox.legacy + sharedCompletionSuffix); !errors.Is(err, os.ErrNotExist) {
+			return &sharedVaultOffer{path: inbox.legacy, name: defaultSharedName, legacy: true, completing: true}
+		}
+	}
+	if inbox.dir != "" {
 		for _, entry := range entries {
 			if !entry.Type().IsRegular() || !strings.HasSuffix(entry.Name(), ".item") {
 				continue
 			}
 			path := filepath.Join(inbox.dir, entry.Name())
 			offer := &sharedVaultOffer{path: path, name: defaultSharedName}
+			if info, err := entry.Info(); err == nil {
+				offer.source, _ = sharedIdentity(info)
+			}
 			if file, err := os.Open(path); err == nil {
 				name, err := readSharedVaultName(file)
 				_ = file.Close() // Read-only metadata.
@@ -93,77 +111,58 @@ func (inbox *sharedVaultInbox) next() *sharedVaultOffer {
 	}
 	if inbox.legacy != "" {
 		if info, err := os.Lstat(inbox.legacy); err == nil && info.Mode().IsRegular() {
-			return &sharedVaultOffer{path: inbox.legacy, name: defaultSharedName, legacy: true}
+			id, _ := sharedIdentity(info)
+			return &sharedVaultOffer{path: inbox.legacy, name: defaultSharedName, legacy: true, source: id}
 		}
 	}
 	return nil
 }
 
-func storeSharedVaultOffer(path string, legacy bool, destinationDir string) (string, error) {
-	file, err := os.Open(path)
-	if err != nil {
-		return "", err
-	}
-	defer file.Close()
-	name := defaultSharedName
-	if !legacy {
-		name, err = readSharedVaultName(file)
+func finishSharedVaultOffer(path string, source sharedFileIdentity, legacy bool, legacyName, destinationDir string, accept, recovering bool) sharedVaultResult {
+	c, err := loadShareCompletion(path, destinationDir)
+	if errors.Is(err, os.ErrNotExist) && !recovering {
+		if err := verifyShareFile(path, source); err != nil {
+			return sharedVaultResult{failure: "The shared inbox item changed. It was not imported or discarded."}
+		}
+		if !accept {
+			if err := removeVerifiedShareFile(path, source); err != nil {
+				return sharedVaultResult{failure: "Could not discard this inbox item."}
+			}
+			return sharedVaultResult{}
+		}
+		c, err = reserveShareCompletion(path, source, legacy, destinationDir, legacyName)
 		if err != nil {
-			return "", err
+			_, statErr := os.Lstat(path + sharedCompletionSuffix)
+			return sharedVaultResult{
+				accepted: !errors.Is(statErr, os.ErrNotExist),
+				failure:  "Could not prepare the vault copy.",
+			}
 		}
 	}
-	content, err := io.ReadAll(io.LimitReader(file, maxSharedVaultBytes+1))
-	if err != nil {
-		return "", err
+	if err != nil || !accept {
+		return sharedVaultResult{accepted: true, failure: "Could not verify the saved import. The inbox item was not discarded."}
 	}
-	if len(content) == 0 || len(content) > maxSharedVaultBytes {
-		return "", errors.New("invalid shared vault size")
+	if err := c.publish(path); err != nil {
+		return sharedVaultResult{accepted: true, failure: "Could not verify or publish the reserved copy. The inbox item was retained."}
 	}
-	return session.StoreImportedVault(filepath.Join(destinationDir, name), content)
-}
-
-func removeSharedVaultOffer(path, legacyName string) error {
-	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
-	}
-	if legacyName != "" {
-		// Old metadata is not consulted. An orphan sidecar cannot yield an offer.
-		_ = os.Remove(legacyName)
-	}
-	return nil
-}
-
-func finishSharedVaultOffer(path string, legacy bool, legacyName, destinationDir string, accept bool) sharedVaultResult {
-	var result sharedVaultResult
-	if accept {
-		target, err := storeSharedVaultOffer(path, legacy, destinationDir)
-		if err != nil {
-			return sharedVaultResult{failure: "Could not import the copy. Retry or discard this share."}
-		}
-		result.target = target
-	}
-	if err := removeSharedVaultOffer(path, legacyName); err != nil {
-		result.failure = "Could not remove this inbox item. Retry removal."
-	}
-	return result
+	return sharedVaultResult{accepted: true, completion: &c}
 }
 
 func (u *ui) startSharedVaultDecision(offer *sharedVaultOffer, accept bool) {
-	if offer != u.sharedVaultInbox.current || offer.result != nil || (accept && offer.saved) {
+	if offer != u.sharedVaultInbox.current || offer.result != nil || (!accept && offer.completing) {
 		return
 	}
 	path, legacy := offer.path, offer.legacy
-	legacyName := ""
-	if legacy {
-		legacyName = u.sharedVaultInbox.legacyName
-	}
+	source := offer.source
+	legacyName := u.sharedVaultInbox.offerLegacyName(offer)
+	recovering := offer.completing
 	destinationDir := filepath.Dir(u.defaultSaveAsPath)
 	result := make(chan sharedVaultResult, 1) // Finishes even if Gio stops reading frames.
 	offer.result = result
 	offer.message = ""
 	invalidate := u.invalidate
 	go func() {
-		result <- finishSharedVaultOffer(path, legacy, legacyName, destinationDir, accept)
+		result <- finishSharedVaultOffer(path, source, legacy, legacyName, destinationDir, accept, recovering)
 		if invalidate != nil {
 			invalidate()
 		}
@@ -176,17 +175,17 @@ func (u *ui) processSharedVaultInbox(revision uint64) {
 		select {
 		case result := <-offer.result:
 			offer.result = nil
-			if result.target != "" {
-				offer.saved = true
-				u.noteRecentVaultAt(result.target, nil)
-				// A recent-vault click from before the asynchronous reorder
-				// must not select the item now at the old button's index.
-				u.recentVaultClicks = make([]widget.Clickable, len(u.recentVaults))
-				u.showStatusMessage("Vault copy imported. Choose it from Recent Vaults when you’re ready to open another vault.")
-			}
+			offer.completing = offer.completing || result.accepted
 			if result.failure != "" {
 				offer.message = result.failure
 				return
+			}
+			if c := result.completion; c != nil {
+				if err := u.completeSharedVaultOffer(offer.path, inbox.offerLegacyName(offer), *c); err != nil {
+					offer.message = "Could not finish saving the import. Retry completion."
+					return
+				}
+				u.showStatusMessage("Vault copy imported. Choose it from Recent Vaults when you’re ready to open another vault.")
 			}
 			inbox.current = nil
 			inbox.scanned = false
@@ -197,7 +196,33 @@ func (u *ui) processSharedVaultInbox(revision uint64) {
 	if !inbox.scanned || inbox.revision != revision {
 		inbox.current = inbox.next()
 		inbox.scanned, inbox.revision = true, revision
+		if offer := inbox.current; offer != nil && offer.completing {
+			u.startSharedVaultDecision(offer, true)
+		}
 	}
+}
+
+func (inbox *sharedVaultInbox) offerLegacyName(offer *sharedVaultOffer) string {
+	if offer.legacy {
+		return inbox.legacyName
+	}
+	return ""
+}
+
+func (u *ui) completeSharedVaultOffer(path, legacyName string, c sharedVaultCompletion) error {
+	if err := verifyShareFile(c.Target, c.Output); err != nil {
+		return err
+	}
+	if err := u.recordSavedShare(c.Target); err != nil {
+		return err
+	}
+	if !c.Recorded {
+		c.Recorded = true
+		if err := c.save(path, os.Rename); err != nil {
+			return err
+		}
+	}
+	return c.cleanup(path, legacyName)
 }
 
 func (u *ui) sharedVaultInboxRow(gtx layout.Context) layout.Dimensions {
@@ -223,12 +248,10 @@ func (u *ui) sharedVaultInboxRow(gtx layout.Context) layout.Dimensions {
 	if offer.result != nil {
 		return material.Body1(u.theme, "Processing shared vault…").Layout(gtx)
 	}
-	discard := "Discard"
-	if offer.saved {
-		discard = "Retry removal"
-	}
 	accept := "Import copy"
-	if offer.message != "" && !offer.saved {
+	if offer.completing {
+		accept = "Retry completion"
+	} else if offer.message != "" {
 		accept = "Retry import"
 	}
 	return layout.Inset{Top: unit.Dp(6), Bottom: unit.Dp(6)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
@@ -244,13 +267,13 @@ func (u *ui) sharedVaultInboxRow(gtx layout.Context) layout.Dimensions {
 			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 				return layout.Flex{Axis: layout.Horizontal}.Layout(gtx,
 					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-						if offer.saved {
-							return layout.Dimensions{}
-						}
 						return compactTonedButton(gtx, u.theme, &offer.accept, accept)
 					}),
 					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-						return compactTonedButton(gtx, u.theme, &offer.discard, discard)
+						if offer.completing {
+							return layout.Dimensions{}
+						}
+						return compactTonedButton(gtx, u.theme, &offer.discard, "Discard")
 					}),
 					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 						return compactTonedButton(gtx, u.theme, &offer.deferOrReview, "Later")

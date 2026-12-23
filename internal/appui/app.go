@@ -148,6 +148,7 @@ type recentVaultRecord struct {
 	Path      string   `json:"path"`
 	LastGroup []string `json:"lastGroup,omitempty"`
 	UsedAt    string   `json:"usedAt,omitempty"`
+	Unopened  bool     `json:"unopened,omitempty"`
 }
 
 type recentRemoteRecord struct {
@@ -514,6 +515,7 @@ type ui struct {
 	recentRemotes                        []recentRemoteRecord
 	recentVaultGroups                    map[string][]string
 	recentVaultUsedAt                    map[string]time.Time
+	unopenedRecentVaults                 map[string]bool
 	entriesState                         entriesSectionState
 	deleteGroupPath                      []string
 	apiPolicyGroupScope                  bool
