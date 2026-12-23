@@ -143,8 +143,8 @@ func TestHostedServerDoesNotRouteUnsupportedRPCs(t *testing.T) {
 	if _, err := server.OpenRemoteVault(t.Context(), nil); status.Code(err) != codes.Unimplemented {
 		t.Errorf("OpenRemoteVault: code = %v, want Unimplemented", status.Code(err))
 	}
-	if _, err := server.UpsertEntry(t.Context(), nil); status.Code(err) != codes.Unimplemented {
-		t.Errorf("UpsertEntry: code = %v, want Unimplemented", status.Code(err))
+	if _, err := server.UpsertTemplate(t.Context(), nil); status.Code(err) != codes.Unimplemented {
+		t.Errorf("UpsertTemplate: code = %v, want Unimplemented", status.Code(err))
 	}
 	if _, err := server.GetSessionStatus(t.Context(), nil); status.Code(err) != codes.FailedPrecondition {
 		t.Errorf("GetSessionStatus without adapter: code = %v, want FailedPrecondition", status.Code(err))

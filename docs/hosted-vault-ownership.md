@@ -1,6 +1,7 @@
 # Linux hosted vault ownership handoff
 
-This is a prerequisite, not a change to History Restore or the running app.
+This is an ownership prerequisite. The running app and its History Restore
+UI still use the legacy runtime.
 `internal/vaultowner` publishes snapshots, arbitrates writes and queues short
 calls. It does not call Gio, gRPC, the session manager, or storage.
 
@@ -77,6 +78,30 @@ verifies the version, request cancellation, and token expiry.
 Search prefers matches with existing allows. A search approval applies within
 the prompted group and respects explicit denies on descendant groups.
 
+The [entry handlers](../internal/api/hosted_entry.go) support `UpsertEntry`,
+[`DeleteEntry`](../internal/api/hosted_entry_delete.go), `RestoreEntry`, and
+`RestoreEntryHistory`. Create checks the destination group. An update checks
+the source entry and also checks the destination group when the path changes.
+Delete moves the entry to the recycle bin. Recycle restore uses the stored
+path. History restore keeps the current path and records the previous state
+in history.
+
+The entry handlers reject ambiguous model IDs and keep token entries outside
+this API family. Upsert requires a nonblank ID. It retains the legacy
+full-entry replacement behavior: the previous version, including its
+attachments, goes into history. The upsert payload has no attachments.
+The entry handlers compare model IDs. The
+[vault layer](../internal/vault/model.go) can repair IDs that resolve to the
+same serialized UUID. Before cutover, define how hosted upsert rejects these
+aliases and verify that accepted IDs survive save and reopen.
+
+Entry approval retains the planned target and detached input. The adapter must
+check the approved version or its exact successor from a remembered decision
+on the same request. The entry edit checks
+cancellation and token expiry on admission and again before returning the
+edited model. The handler projects a response from the edit's exact
+publication and checks eligibility again before returning it.
+
 A remembered decision on an unlocked publication edits only the requesting
 token's policy field through the version-checked mutation seam. This edit
 marks the model dirty. The adapter returns the exact committed version to the
@@ -87,8 +112,6 @@ The dormant service returns `Unimplemented` for these remaining RPCs:
 
 - Remote lifecycle: `OpenRemoteVault`.
 - Group changes: `CreateGroup`, `RenameGroup`, `DeleteGroup`.
-- Entry and history changes: `UpsertEntry`, `DeleteEntry`, `RestoreEntry`,
-  `RestoreEntryHistory`.
 - Template changes: `UpsertTemplate`, `DeleteTemplate`, `InstantiateTemplate`.
 - Attachment changes: `UploadAttachment`, `DeleteAttachment`.
 - Clipboard and generation: `CopyEntryField`, `GeneratePassword`.
