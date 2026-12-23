@@ -9,8 +9,12 @@ import (
 	"testing"
 	"time"
 
+	"gioui.org/io/input"
+	"gioui.org/io/semantic"
 	"gioui.org/layout"
 	"gioui.org/op"
+	"gioui.org/op/clip"
+	"gioui.org/unit"
 	"git.julianfamily.org/keepassgo/internal/passkey"
 	"git.julianfamily.org/keepassgo/internal/session"
 	"git.julianfamily.org/keepassgo/internal/vault"
@@ -203,18 +207,45 @@ func passkeyTestContext() layout.Context {
 	return layout.Context{Ops: new(op.Ops), Constraints: layout.Exact(image.Pt(412, 915))}
 }
 
-func TestFullMasterKeyPanelOmitsDuplicatePasskeyControl(t *testing.T) {
-	u, _, _, _ := newPasskeyTestUI(t)
-	u.passkeySupported = true
-	without := u.unlockPanel(passkeyTestContext(), false)
-	with := u.unlockPanel(passkeyTestContext(), true)
-	if with.Size.Y <= without.Size.Y {
-		t.Fatalf("full-key panel height with passkey = %d, without = %d", with.Size.Y, without.Size.Y)
-	}
-	u.passkeySupported = false
-	unavailable := u.unlockPanel(passkeyTestContext(), true)
-	if unavailable.Size != without.Size {
-		t.Fatalf("full-key panel dimensions without passkey = %v, unavailable = %v", without.Size, unavailable.Size)
+func TestLockedViewRendersOnePasskeyControl(t *testing.T) {
+	for _, tc := range []struct {
+		name             string
+		quick, supported bool
+		want             int
+	}{
+		{name: "full master key", supported: true, want: 1},
+		{name: "quick and full master key", quick: true, supported: true, want: 1},
+		{name: "unavailable on quick lock", quick: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			u, manager, _, _ := newPasskeyTestUI(t)
+			u.passkeySupported = tc.supported
+			lock := manager.Lock
+			if tc.quick {
+				lock = manager.QuickLock
+			}
+			if err := lock(); err != nil {
+				t.Fatal(err)
+			}
+			var router input.Router
+			gtx := passkeyTestContext()
+			gtx.Source = router.Source()
+			gtx.Metric = unit.Metric{PxPerDp: 1, PxPerSp: 1}
+			viewport := clip.Rect{Max: gtx.Constraints.Max}.Push(gtx.Ops)
+			semantic.DescriptionOp("Bellagio vault unlock").Add(gtx.Ops)
+			layout.Flex{Axis: layout.Vertical}.Layout(gtx, u.lockedDetailChildren()...)
+			viewport.Pop()
+			router.Frame(gtx.Ops)
+			var count int
+			for _, n := range router.AppendSemantics(nil) {
+				if n.Desc.Label == "Unlock with Passkey or Security Key" {
+					count++
+				}
+			}
+			if count != tc.want {
+				t.Errorf("passkey actions = %d, want %d", count, tc.want)
+			}
+		})
 	}
 }
 
