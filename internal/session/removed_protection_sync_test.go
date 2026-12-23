@@ -73,7 +73,7 @@ func TestWebDAVMergeRecognizesPeerEditAfterProtectedValueRemoval(t *testing.T) {
 
 			for round := 1; round <= 3; round++ {
 				// Exercise the production WebDAV merge without an HTTP server.
-				merged, err := mergeWebDAVPush(local, peer)
+				merged, err := mergeWebDAVPushTestModels(local, peer)
 				if err != nil {
 					t.Fatalf("merge round %d: %v", round, err)
 				}
