@@ -413,10 +413,15 @@ jobs:
             "${SUCCESSOR_APK_CERT_SHA256}"
 
       - name: Generate release checksums
-        working-directory: release-tools/dist
+        working-directory: release-tools
         shell: bash
         run: |
           set -euo pipefail
+          scripts/verify_android_signing_lineage.sh \
+            dist/keepassgo.apk \
+            "${ORIGINAL_APK_CERT_SHA256}" \
+            "${SUCCESSOR_APK_CERT_SHA256}"
+          cd dist
           sha256sum \
             keepassgo-linux-amd64 \
             keepassgo-windows-amd64.exe \
@@ -431,6 +436,7 @@ jobs:
         run: scripts/install_cosign.sh /usr/local/bin/cosign
 
       - name: Sign and verify rebuilt artifacts
+        id: verified-release
         working-directory: release-tools
         shell: bash
         env:
@@ -438,31 +444,14 @@ jobs:
           COSIGN_PASSWORD: ${{ secrets.COSIGN_PASSWORD }}
         run: |
           set -euo pipefail
-          umask 077
-          signkey_path="$(mktemp)"
-          cleanup_cosign_key() {
-            if [[ -f "${signkey_path}" ]]; then
-              rm -- "${signkey_path}"
-            fi
-          }
-          trap cleanup_cosign_key EXIT
-          printf '%s' "${COSIGN_KEY_B64}" | base64 -d > "${signkey_path}"
-          cosign sign-blob --yes --key="${signkey_path}" \
-            --output-signature=dist/checksums.txt.sig \
-            dist/checksums.txt
-          (cd dist && sha256sum -c checksums.txt)
-          cosign verify-blob --key cosign.pub \
-            --signature dist/checksums.txt.sig \
-            dist/checksums.txt
-          scripts/verify_android_signing_lineage.sh \
-            dist/keepassgo.apk \
-            "${ORIGINAL_APK_CERT_SHA256}" \
-            "${SUCCESSOR_APK_CERT_SHA256}"
+          verified_manifest_sha256="$(scripts/sign_release_checksums.sh dist cosign.pub verified-release.sha256)"
+          printf 'manifest_sha256=%s\n' "${verified_manifest_sha256}" >> "${GITHUB_OUTPUT}"
 
       - name: Transactionally replace historical release assets
         working-directory: release-tools
         shell: bash
         env:
+          VERIFIED_MANIFEST_SHA256: ${{ steps.verified-release.outputs.manifest_sha256 }}
           GITEA_TOKEN: ${{ secrets.RELEASE_GITEA_TOKEN }}
           GITEA_SERVER_URL: ${{ gitea.server_url }}
           GITEA_REPOSITORY: ${{ gitea.repository }}
@@ -478,6 +467,7 @@ jobs:
             dist/keepassgo_browser-0.8.2.zip
             dist/checksums.txt
             dist/checksums.txt.sig
+            dist/checksums.txt.sigstore.json
             dist/keepassgo-source.spdx.json
             cosign.pub
           )
@@ -486,24 +476,6 @@ jobs:
             --repo "${GITEA_REPOSITORY}" \
             --token "${GITEA_TOKEN}" \
             --tag "${RELEASE_TAG}" \
+            --verified-manifest verified-release.sha256 \
+            --verified-manifest-sha256 "${VERIFIED_MANIFEST_SHA256}" \
             "${release_artifacts[@]}"
-
-      - name: Upload verified rebuilt CI artifacts
-        uses: christopherhx/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7 # v4
-        env:
-          NODE_OPTIONS: --use-system-ca
-          SSL_CERT_FILE: /etc/ssl/certs/ca-certificates.crt
-        with:
-          name: keepassgo-rebuild-${{ inputs.release_tag }}-${{ gitea.sha }}
-          path: |
-            release-tools/dist/keepassgo-linux-amd64
-            release-tools/dist/keepassgo-windows-amd64.exe
-            release-tools/dist/keepassgo-windows-arm64.exe
-            release-tools/dist/keepassgo.apk
-            release-tools/dist/keepassgo_browser-0.8.2.zip
-            release-tools/dist/checksums.txt
-            release-tools/dist/checksums.txt.sig
-            release-tools/dist/keepassgo-source.spdx.json
-            release-tools/cosign.pub
-          if-no-files-found: error
-          retention-days: 30

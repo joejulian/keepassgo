@@ -150,6 +150,10 @@ jobs:
         shell: bash
         run: python3 -m unittest -v scripts/test_gitea_release.py
 
+      - name: Test checksum signing
+        shell: bash
+        run: python3 -m unittest -v scripts/test_sign_release_checksums.py
+
       - name: Test CI secret boundaries
         shell: bash
         run: |
@@ -581,6 +585,10 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          scripts/verify_android_signing_lineage.sh \
+            "${DIST_DIR}/keepassgo.apk" \
+            "${ORIGINAL_APK_CERT_SHA256}" \
+            "${SUCCESSOR_APK_CERT_SHA256}"
           (
             cd "${DIST_DIR}"
             sha256sum \
@@ -597,35 +605,19 @@ jobs:
         run: scripts/install_cosign.sh /usr/local/bin/cosign
 
       - name: Sign and verify release checksums
+        id: verified-release
         shell: bash
         env:
           COSIGN_KEY_B64: ${{ secrets.COSIGN_KEY_B64 }}
           COSIGN_PASSWORD: ${{ secrets.COSIGN_PASSWORD }}
         run: |
           set -euo pipefail
-          umask 077
-          signkey_path="$(mktemp)"
-          cleanup_cosign_key() {
-            if [[ -f "${signkey_path}" ]]; then
-              rm -- "${signkey_path}"
-            fi
-          }
-          trap cleanup_cosign_key EXIT
-          printf '%s' "${COSIGN_KEY_B64}" | base64 -d > "${signkey_path}"
-          cosign sign-blob --yes --key="${signkey_path}" \
-            --output-signature="${DIST_DIR}/checksums.txt.sig" \
-            "${DIST_DIR}/checksums.txt"
-          (cd "${DIST_DIR}" && sha256sum -c checksums.txt)
-          cosign verify-blob --key cosign.pub \
-            --signature "${DIST_DIR}/checksums.txt.sig" \
-            "${DIST_DIR}/checksums.txt"
-          scripts/verify_android_signing_lineage.sh \
-            "${DIST_DIR}/keepassgo.apk" \
-            "${ORIGINAL_APK_CERT_SHA256}" \
-            "${SUCCESSOR_APK_CERT_SHA256}"
+          verified_manifest_sha256="$(scripts/sign_release_checksums.sh "${DIST_DIR}" cosign.pub verified-release.sha256)"
+          printf 'manifest_sha256=%s\n' "${verified_manifest_sha256}" >> "${GITHUB_OUTPUT}"
 
       - name: Publish release artifacts
         env:
+          VERIFIED_MANIFEST_SHA256: ${{ steps.verified-release.outputs.manifest_sha256 }}
           GITEA_TOKEN: ${{ secrets.RELEASE_GITEA_TOKEN }}
           GITEA_SERVER_URL: ${{ gitea.server_url }}
           GITEA_REPOSITORY: ${{ gitea.repository }}
@@ -641,14 +633,6 @@ jobs:
             echo "No release-worthy conventional commits since the last tag."
             exit 0
           fi
-          if ! git rev-parse "refs/tags/${release_tag}" >/dev/null 2>&1; then
-            git config user.email "keepassgo-ci@example.invalid"
-            git config user.name "Gitea Actions"
-            git tag -a "${release_tag}" -m "Release ${release_tag}"
-            scheme="${GITEA_SERVER_URL%%://*}"
-            host="${GITEA_SERVER_URL#*://}"
-            git push "${scheme}://gitea-actions:${GITEA_TOKEN}@${host}/${GITEA_REPOSITORY}.git" "${release_tag}"
-          fi
           release_artifacts=(
             "${DIST_DIR}/keepassgo-linux-amd64"
             "${DIST_DIR}/keepassgo-windows-amd64.exe"
@@ -657,32 +641,26 @@ jobs:
             "${DIST_DIR}/keepassgo_browser-0.8.2.zip"
             "${DIST_DIR}/checksums.txt"
             "${DIST_DIR}/checksums.txt.sig"
+            "${DIST_DIR}/checksums.txt.sigstore.json"
             "${DIST_DIR}/keepassgo-source.spdx.json"
             cosign.pub
           )
-          python3 scripts/gitea_release.py \
-            --server "${GITEA_SERVER_URL}" \
-            --repo "${GITEA_REPOSITORY}" \
-            --token "${GITEA_TOKEN}" \
-            --tag "${release_tag}" \
-            "${release_artifacts[@]}"
-
-      - name: Upload verified release artifacts
-        uses: christopherhx/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7 # v4
-        env:
-          NODE_OPTIONS: --use-system-ca
-          SSL_CERT_FILE: /etc/ssl/certs/ca-certificates.crt
-        with:
-          name: keepassgo-release-${{ gitea.sha }}
-          path: |
-            dist/keepassgo-linux-amd64
-            dist/keepassgo-windows-amd64.exe
-            dist/keepassgo-windows-arm64.exe
-            dist/keepassgo.apk
-            dist/keepassgo_browser-0.8.2.zip
-            dist/checksums.txt
-            dist/checksums.txt.sig
-            dist/keepassgo-source.spdx.json
-            cosign.pub
-          if-no-files-found: error
-          retention-days: 30
+          publisher=(
+            python3 scripts/gitea_release.py
+            --server "${GITEA_SERVER_URL}"
+            --repo "${GITEA_REPOSITORY}"
+            --token "${GITEA_TOKEN}"
+            --tag "${release_tag}"
+            --verified-manifest verified-release.sha256
+            --verified-manifest-sha256 "${VERIFIED_MANIFEST_SHA256}"
+          )
+          if ! git rev-parse "refs/tags/${release_tag}" >/dev/null 2>&1; then
+            "${publisher[@]}" --check-only "${release_artifacts[@]}"
+            git config user.email "keepassgo-ci@example.invalid"
+            git config user.name "Gitea Actions"
+            git tag -a "${release_tag}" -m "Release ${release_tag}"
+            scheme="${GITEA_SERVER_URL%%://*}"
+            host="${GITEA_SERVER_URL#*://}"
+            git push "${scheme}://gitea-actions:${GITEA_TOKEN}@${host}/${GITEA_REPOSITORY}.git" "${release_tag}"
+          fi
+          "${publisher[@]}" "${release_artifacts[@]}"
