@@ -13,7 +13,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  GO_VERSION: "1.26.1"
+  GO_VERSION: "1.27.5"
   ANDROID_SDK_ROOT: /opt/android-sdk
   ANDROID_NDK_ROOT: /opt/android-sdk/ndk
   ORIGINAL_APK_CERT_SHA256: 78c608c54795c11a6899aa51a5c4b9ba9cf44674eb25a97db8fd436061657bd5

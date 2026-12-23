@@ -17,7 +17,7 @@ permissions:
   releases: none
 
 env:
-  GO_VERSION: "1.26.1"
+  GO_VERSION: "1.27.5"
   ANDROID_SDK_ROOT: /opt/android-sdk
   ANDROID_NDK_ROOT: /opt/android-sdk/ndk
   DIST_DIR: dist
