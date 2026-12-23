@@ -99,35 +99,46 @@ func TestAndroidAttachmentMutationsRejectSameFrameRowClick(t *testing.T) {
 				viewport.Pop()
 				router.Frame(gtx.Ops)
 			}
-			tap := func(label string) {
+			tap := func(label string, row bool) {
 				t.Helper()
 				for _, node := range router.AppendSemantics(nil) {
-					if node.Desc.Gestures&input.ClickGesture == 0 || node.Desc.Disabled || node.Desc.Bounds.Empty() {
+					if node.Desc.Class != semantic.Button || node.Desc.Gestures&input.ClickGesture == 0 || node.Desc.Disabled || node.Desc.Bounds.Empty() {
 						continue
 					}
-					// Use the clickable row or button's bounds, not the label's
-					// text viewport. The center can be over another label in a row.
-					pos := layout.FPt(node.Desc.Bounds.Min.Add(node.Desc.Bounds.Size().Div(2)))
-					hit, ok := router.SemanticAt(pos)
-					if !ok {
+					if row && node.Desc.Label != label {
 						continue
 					}
-					matches := node.Desc.Label == label
-					hitsControl := hit == node.ID
-					for _, child := range node.Children {
-						matches = matches || child.Desc.Label == label
-						hitsControl = hitsControl || hit == child.ID
+					point := node.Desc.Bounds.Min.Add(node.Desc.Bounds.Size().Div(2))
+					if row {
+						// The gutter belongs to the row, outside the inset text
+						// viewports that can win a semantic hit at the center.
+						point.X = node.Desc.Bounds.Min.X + 1
 					}
-					if matches && hitsControl {
-						tapPhoneViewport(&router, pos)
-						return
+					pos := layout.FPt(point)
+					hit, _ := router.SemanticAt(pos)
+					if !row {
+						// Material buttons expose their text as a child of the
+						// actual button. Match that child but tap the button.
+						for _, child := range node.Children {
+							if child.Desc.Label == label && (hit == node.ID || hit == child.ID) {
+								tapPhoneViewport(&router, pos)
+								return
+							}
+						}
+						continue
 					}
+					if hit != node.ID {
+						t.Fatalf("layout(Mirage attachment editor): row %q bounds %v, semantic hit at %v = %v, want row %v",
+							label, node.Desc.Bounds, point, hit, node.ID)
+					}
+					tapPhoneViewport(&router, pos)
+					return
 				}
 				t.Fatalf("layout(Mirage attachment editor): no hittable control labeled %q", label)
 			}
 
 			frame()
-			tap(u.attachmentRowLabel(mirageExactAttachment))
+			tap(u.attachmentRowLabel(mirageExactAttachment), true)
 			frame()
 			if key, ok := u.selectedAttachmentRowKey(); !ok || key != mirageExactAttachment || u.attachmentName.Text() != mirageAttachmentAlias {
 				t.Fatalf("tap %q: exact selection = (%q, %t), displayed = %q; want that row displayed as %q",
@@ -135,8 +146,8 @@ func TestAndroidAttachmentMutationsRejectSameFrameRowClick(t *testing.T) {
 			}
 
 			aliasLabel := u.attachmentRowLabel(mirageAttachmentAlias)
-			tap(aliasLabel)
-			tap(tt.button)
+			tap(aliasLabel, true)
+			tap(tt.button, false)
 			frame()
 			files := sess.model.Entries[0].Attachments
 			if len(files) != 2 || string(files[mirageExactAttachment]) != mirageOriginalPlan || string(files[mirageAttachmentAlias]) != mirageDecoyPlan {
@@ -148,7 +159,7 @@ func TestAndroidAttachmentMutationsRejectSameFrameRowClick(t *testing.T) {
 					mirageAttachmentAlias, tt.button, key, ok, u.state.ErrorMessage, wantRejection)
 			}
 
-			tap(aliasLabel)
+			tap(aliasLabel, true)
 			frame()
 			if key, ok := u.selectedAttachmentRowKey(); !ok || key != mirageAttachmentAlias {
 				t.Fatalf("reselect %q after %q rejection: exact selection = (%q, %t), want the alias row with no replayed action",
@@ -158,7 +169,7 @@ func TestAndroidAttachmentMutationsRejectSameFrameRowClick(t *testing.T) {
 			if len(files) != 2 || string(files[mirageExactAttachment]) != mirageOriginalPlan || string(files[mirageAttachmentAlias]) != mirageDecoyPlan {
 				t.Errorf("reselect %q without another %q tap: attachments = %q, want both original attachments", mirageAttachmentAlias, tt.button, files)
 			}
-			tap(tt.button)
+			tap(tt.button, false)
 			frame()
 			files = sess.model.Entries[0].Attachments
 			if len(files) != tt.wantCount || string(files[mirageExactAttachment]) != mirageOriginalPlan || string(files[mirageAttachmentAlias]) != tt.wantAlias {

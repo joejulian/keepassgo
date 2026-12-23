@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"gioui.org/io/key"
+	"gioui.org/io/semantic"
 	"gioui.org/layout"
 	"gioui.org/op"
 	"gioui.org/op/clip"
@@ -626,6 +627,7 @@ func (u *ui) attachmentList(gtx layout.Context) layout.Dimensions {
 		children := make([]layout.FlexChild, 0, len(items)*2)
 		for i, item := range items {
 			itemName := item.Name
+			rowLabel := u.attachmentRowLabel(itemName)
 			selected := u.attachmentRowSelected(itemName)
 			click := u.attachmentRowClick(i, itemName)
 			children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
@@ -633,6 +635,10 @@ func (u *ui) attachmentList(gtx layout.Context) layout.Dimensions {
 					u.selectAttachmentRow(gtx, itemName)
 				}
 				return click.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+					// Clickable replays this on its row-sized clip. Name that
+					// action directly instead of relying on the text viewport.
+					semantic.Button.Add(gtx.Ops)
+					semantic.LabelOp(rowLabel).Add(gtx.Ops)
 					return layout.Stack{}.Layout(gtx,
 						layout.Expanded(func(gtx layout.Context) layout.Dimensions {
 							size := gtx.Constraints.Min
@@ -656,7 +662,7 @@ func (u *ui) attachmentList(gtx layout.Context) layout.Dimensions {
 							return layout.UniformInset(unit.Dp(10)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 								return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 									layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-										lbl := material.Label(u.theme, unit.Sp(13), u.attachmentRowLabel(itemName))
+										lbl := material.Label(u.theme, unit.Sp(13), rowLabel)
 										lbl.Color = accentColor
 										return lbl.Layout(gtx)
 									}),
