@@ -310,6 +310,15 @@ func (m *Manager) IsRemote() bool {
 	return m.remoteClient != nil && m.remotePath != ""
 }
 
+// RemoteVaultTarget returns the active WebDAV base URL and path, including
+// while the vault is locked. Both are empty for a local session.
+func (m *Manager) RemoteVaultTarget() (baseURL, path string) {
+	if !m.IsRemote() {
+		return "", ""
+	}
+	return m.remoteClient.BaseURL, m.remotePath
+}
+
 func (m *Manager) Open(path string, key vault.MasterKey) error {
 	prepared, err := PrepareLocalOpen(path, key)
 	if err != nil {

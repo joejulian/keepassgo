@@ -3,6 +3,7 @@ package appui
 import (
 	"bytes"
 	"errors"
+	"image"
 	"io"
 	"net/http"
 	"os"
@@ -11,6 +12,11 @@ import (
 	"strings"
 	"testing"
 
+	"gioui.org/f32"
+	"gioui.org/io/input"
+	"gioui.org/io/pointer"
+	"gioui.org/io/semantic"
+	"gioui.org/op/clip"
 	"git.julianfamily.org/keepassgo/internal/appstate"
 	"git.julianfamily.org/keepassgo/internal/filecommit"
 	"git.julianfamily.org/keepassgo/internal/session"
@@ -337,8 +343,19 @@ func TestUIStopRemoteSyncReturnsAdoptedSessionToImportedVault(t *testing.T) {
 	if err := u.saveAction(); err != nil {
 		t.Errorf("Save Vault(Bellagio, offline) = %v, want success", err)
 	}
+	// Opening from Remote Sync or editing a form must not change the active
+	// vault's identity. Leave the previous remote target in the editors.
+	u.lifecycleMode = "remote"
+	u.vaultPath.SetText(filepath.Join(filepath.Dir(path), "mirage.kdbx"))
+	if err := u.lockAction(); err != nil {
+		t.Fatalf("lockAction() after Stop Using Remote Sync(Bellagio) = %v, want success", err)
+	}
+	if got := u.currentVaultSummary(); got.Title != filepath.Base(path) || got.Detail != path {
+		t.Errorf("currentVaultSummary() after Stop and lock = %+v, want local Bellagio file %q", got, path)
+	}
+	checkLockedVaultChooser(t, u, "LOCAL VAULT", filepath.Base(path)+"\n"+path, "Open Different Vault", "local")
 	if got := peer.requests - requests; got != 0 {
-		t.Errorf("Stop and subsequent saves reached WebDAV %d times, want zero", got)
+		t.Errorf("Stop, saves, and lock workflow reached WebDAV %d times, want zero", got)
 	}
 }
 
@@ -465,8 +482,82 @@ func TestUIStopRemoteSyncRequiresVerifiedCacheForDirectRemoteOpen(t *testing.T) 
 	if !manager.IsRemote() || !bytes.Equal(readEntrySyncBytes(t, path), cache) {
 		t.Error("blocked Stop detached the direct remote or changed the local vault")
 	}
+	u.lifecycleMode = "local"
+	u.remoteBaseURL.SetText("https://mirage.example.invalid")
+	u.remotePath.SetText("vaults/mirage.kdbx")
+	if err := u.lockAction(); err != nil {
+		t.Fatalf("lockAction() after blocked Stop Using Remote Sync(Bellagio) = %v, want success", err)
+	}
+	if got := u.currentVaultSummary(); got.Title != "bellagio.kdbx · dav.example.invalid" || got.Detail != peer.client().BaseURL {
+		t.Errorf("currentVaultSummary() after blocked Stop and lock = %+v, want Bellagio WebDAV target", got)
+	}
+	checkLockedVaultChooser(t, u, "REMOTE VAULT", "bellagio.kdbx · dav.example.invalid", "Open Different Connection", "remote")
 	if got := peer.requests - requests; got != 0 {
-		t.Errorf("blocked Stop reached WebDAV %d times, want zero", got)
+		t.Errorf("blocked Stop and lock workflow reached WebDAV %d times, want zero", got)
+	}
+}
+
+func checkLockedVaultChooser(t *testing.T, u *ui, heading, target, action, mode string) {
+	t.Helper()
+	u.invalidate = func() {}
+	var router input.Router
+	gtx := entrySwitchContext(u, image.Pt(420, 800))
+	gtx.Source = router.Source()
+	frame := func() {
+		gtx.Reset()
+		viewport := clip.Rect{Max: gtx.Constraints.Max}.Push(gtx.Ops)
+		semantic.DescriptionOp("Bellagio lock workflow").Add(gtx.Ops)
+		u.layout(gtx)
+		viewport.Pop()
+		router.Frame(gtx.Ops)
+	}
+	var pos f32.Point
+	// Check the same chooser is reachable in all layouts, then exercise the
+	// phone tap that corresponds to the reported Pixel workflow.
+	for _, viewport := range []struct {
+		mode string
+		size image.Point
+	}{
+		{"desktop", image.Pt(1180, 760)},
+		{"tablet", image.Pt(900, 1000)},
+		{"phone", image.Pt(420, 800)},
+	} {
+		u.mode = viewport.mode
+		gtx.Constraints.Max = viewport.size
+		frame()
+		var foundHeading, foundTarget, foundAction bool
+		for _, node := range router.AppendSemantics(nil) {
+			foundHeading = foundHeading || node.Desc.Label == heading
+			foundTarget = foundTarget || node.Desc.Label == target
+			if node.Desc.Class != semantic.Button {
+				continue
+			}
+			for _, child := range node.Children {
+				if child.Desc.Label != action {
+					continue
+				}
+				center := node.Desc.Bounds.Min.Add(node.Desc.Bounds.Size().Div(2))
+				pos = f32.Pt(float32(center.X), float32(center.Y))
+				hit, ok := router.SemanticAt(pos)
+				foundAction = ok && (hit == node.ID || hit == child.ID)
+			}
+		}
+		if !foundHeading || !foundTarget {
+			t.Errorf("locked Bellagio screen (%s): heading %q present=%t, target %q present=%t; want both present",
+				viewport.mode, heading, foundHeading, target, foundTarget)
+		}
+		if !foundAction {
+			t.Fatalf("locked Bellagio screen (%s) has no reachable %q button", viewport.mode, action)
+		}
+	}
+	router.Queue(
+		pointer.Event{Kind: pointer.Press, Source: pointer.Touch, Position: pos},
+		pointer.Event{Kind: pointer.Release, Source: pointer.Touch, Position: pos},
+	)
+	frame()
+	if !u.shouldShowLifecycleSetup() || u.lifecycleMode != mode {
+		t.Errorf("tap %q on locked Bellagio vault: chooser=%t, mode=%q; want true, %q",
+			action, u.shouldShowLifecycleSetup(), u.lifecycleMode, mode)
 	}
 }
 

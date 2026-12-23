@@ -272,26 +272,36 @@ func (u *ui) currentVaultSummary() vaultSummary {
 	if !ok || !status.HasVault() {
 		return vaultSummary{}
 	}
+	// Editors describe selections and unsubmitted input, not the open vault.
+	source, _ := u.state.Session.(interface {
+		LocalVaultPath() string
+		RemoteVaultTarget() (baseURL, path string)
+	})
 	if status.IsRemote() {
-		baseURL := strings.TrimSpace(u.remoteBaseURL.Text())
-		path := strings.TrimSpace(u.remotePath.Text())
+		var baseURL, path string
+		if source != nil {
+			baseURL, path = source.RemoteVaultTarget()
+		}
 		summary := vaultSummary{
 			Title:  friendlyRecentRemoteLabel(recentRemoteRecord{BaseURL: baseURL, Path: path}),
 			Detail: baseURL,
 		}
-		if strings.TrimSpace(summary.Title) == "" {
-			summary.Title = "Remote vault"
+		if summary.Title == "" {
+			summary.Title = "Remote WebDAV vault"
 		}
 		summary.Context = u.vaultResumeContext(u.recentRemoteGroup(baseURL, path))
 		return summary
 	}
-	path := strings.TrimSpace(u.vaultPath.Text())
+	var path string
+	if source != nil {
+		path = source.LocalVaultPath()
+	}
 	summary := vaultSummary{
 		Title:  friendlyRecentVaultLabel(path),
 		Detail: path,
 	}
-	if strings.TrimSpace(summary.Title) == "" {
-		summary.Title = "Local vault"
+	if summary.Title == "" {
+		summary.Title = "Local vault file"
 	}
 	summary.Context = u.vaultResumeContext(u.recentVaultGroup(path))
 	return summary

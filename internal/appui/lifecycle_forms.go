@@ -1250,25 +1250,17 @@ func (u *ui) unlockPanel(gtx layout.Context) layout.Dimensions {
 	targetLabel := "Locked vault"
 	targetValue := "Unlock the active vault to continue."
 	changeLabel := "Open Different Vault"
-	if u.state.Session != nil {
-		if strings.TrimSpace(u.remoteBaseURL.Text()) != "" || strings.TrimSpace(u.remotePath.Text()) != "" {
-			baseURL := strings.TrimSpace(u.remoteBaseURL.Text())
-			path := strings.TrimSpace(u.remotePath.Text())
+	changeTarget := &u.clearVaultSelection
+	if summary := u.currentVaultSummary(); summary.Title != "" {
+		targetValue = summary.Title
+		if u.currentSessionIsRemote() {
 			targetLabel = "Remote vault"
-			targetValue = friendlyRecentRemoteLabel(recentRemoteRecord{BaseURL: baseURL, Path: path})
 			changeLabel = "Open Different Connection"
-			if strings.TrimSpace(targetValue) == "" {
-				targetValue = "Remote WebDAV vault"
-			}
+			changeTarget = &u.clearRemoteSelection
 		} else {
-			path := strings.TrimSpace(u.vaultPath.Text())
 			targetLabel = "Local vault"
-			targetValue = friendlyRecentVaultLabel(path)
-			if strings.TrimSpace(path) != "" {
-				targetValue = targetValue + "\n" + path
-			}
-			if strings.TrimSpace(targetValue) == "" {
-				targetValue = "Local vault file"
+			if summary.Detail != "" {
+				targetValue += "\n" + summary.Detail
 			}
 		}
 	}
@@ -1292,10 +1284,7 @@ func (u *ui) unlockPanel(gtx layout.Context) layout.Dimensions {
 							return layout.Dimensions{}
 						}
 						return layout.Inset{Top: unit.Dp(6)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-							if targetLabel == "Remote vault" {
-								return tonedButton(gtx, u.theme, &u.clearRemoteSelection, changeLabel)
-							}
-							return tonedButton(gtx, u.theme, &u.clearVaultSelection, changeLabel)
+							return tonedButton(gtx, u.theme, changeTarget, changeLabel)
 						})
 					}),
 				)

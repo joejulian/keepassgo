@@ -62,10 +62,13 @@ func waitForBackgroundResult(t *testing.T, u *ui) backgroundActionResult {
 }
 
 type summarySession struct {
-	model    vault.Model
-	hasVault bool
-	locked   bool
-	remote   bool
+	model      vault.Model
+	hasVault   bool
+	locked     bool
+	remote     bool
+	localPath  string
+	remoteBase string
+	remotePath string
 }
 
 func (s summarySession) Current() (vault.Model, error) {
@@ -86,6 +89,8 @@ func (s summarySession) Unlock(vault.MasterKey) error                           
 func (s summarySession) HasVault() bool                                           { return s.hasVault }
 func (s summarySession) IsLocked() bool                                           { return s.locked }
 func (s summarySession) IsRemote() bool                                           { return s.remote }
+func (s summarySession) LocalVaultPath() string                                   { return s.localPath }
+func (s summarySession) RemoteVaultTarget() (string, string)                      { return s.remoteBase, s.remotePath }
 
 type remoteOpenCaptureSession struct {
 	model        vault.Model
@@ -545,8 +550,8 @@ func TestUICurrentVaultSummary(t *testing.T) {
 	t.Run("local", func(t *testing.T) {
 		t.Parallel()
 
-		u := newUIWithSession("phone", summarySession{hasVault: true})
-		u.vaultPath.SetText("/vaults/bellagio.kdbx")
+		u := newUIWithSession("phone", summarySession{hasVault: true, localPath: "/vaults/bellagio.kdbx"}, statePaths{})
+		u.vaultPath.SetText("/vaults/mirage.kdbx")
 		u.recentVaultGroups["/vaults/bellagio.kdbx"] = []string{"Root", "Internet"}
 
 		got := u.currentVaultSummary()
@@ -563,19 +568,20 @@ func TestUICurrentVaultSummary(t *testing.T) {
 	t.Run("remote", func(t *testing.T) {
 		t.Parallel()
 
-		u := newUIWithSession("phone", summarySession{hasVault: true, remote: true})
-		u.remoteBaseURL.SetText("https://dav.example.com")
-		u.remotePath.SetText("vaults/home.kdbx")
+		u := newUIWithSession("phone", summarySession{
+			hasVault: true, remote: true, remoteBase: "https://dav.example.invalid", remotePath: "vaults/bellagio.kdbx",
+		}, statePaths{})
+		u.remotePath.SetText("vaults/mirage.kdbx")
 		u.recentRemotes = []recentRemoteRecord{{
-			BaseURL:   "https://dav.example.com",
-			Path:      "vaults/home.kdbx",
+			BaseURL:   "https://dav.example.invalid",
+			Path:      "vaults/bellagio.kdbx",
 			LastGroup: []string{"Root", "Shared"},
 		}}
 
 		got := u.currentVaultSummary()
 		want := vaultSummary{
-			Title:   "home.kdbx · dav.example.com",
-			Detail:  "https://dav.example.com",
+			Title:   "bellagio.kdbx · dav.example.invalid",
+			Detail:  "https://dav.example.invalid",
 			Context: "Resume in: Root / Shared",
 		}
 		if got != want {
