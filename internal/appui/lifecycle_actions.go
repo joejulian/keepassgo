@@ -884,13 +884,13 @@ func (u *ui) saveAsTargetPath() string {
 
 func (u *ui) importedVaultDestination(name string) string {
 	baseTarget := u.saveAsTargetPath()
-	baseDir := filepath.Dir(baseTarget)
+	baseDir, _ := filepath.Split(baseTarget)
 	baseName := filepath.Base(strings.TrimSpace(name))
 	switch {
 	case baseName == "" || baseName == "." || baseName == string(filepath.Separator):
 		return baseTarget
 	case strings.HasSuffix(strings.ToLower(baseName), ".kdbx"):
-		return filepath.Join(baseDir, baseName)
+		return baseDir + baseName
 	default:
 		return baseTarget
 	}

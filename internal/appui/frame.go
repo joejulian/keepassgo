@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"image"
+	"net/url"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -282,9 +283,10 @@ func (u *ui) currentVaultSummary() vaultSummary {
 		if source != nil {
 			baseURL, path = source.RemoteVaultTarget()
 		}
+		host, displayPath := remoteVaultDisplayTarget(baseURL, path)
 		summary := vaultSummary{
-			Title:  friendlyRecentRemoteLabel(recentRemoteRecord{BaseURL: baseURL, Path: path}),
-			Detail: baseURL,
+			Title:  friendlyRecentRemoteLabel(recentRemoteRecord{BaseURL: host, Path: displayPath}),
+			Detail: host,
 		}
 		if summary.Title == "" {
 			summary.Title = "Remote WebDAV vault"
@@ -305,6 +307,17 @@ func (u *ui) currentVaultSummary() vaultSummary {
 	}
 	summary.Context = u.vaultResumeContext(u.recentVaultGroup(path))
 	return summary
+}
+
+func remoteVaultDisplayTarget(baseURL, path string) (host, displayPath string) {
+	if base, err := url.Parse(strings.TrimSpace(baseURL)); err == nil && base.Host != "" &&
+		(base.Scheme == "http" || base.Scheme == "https") {
+		host = base.Scheme + "://" + base.Host
+	}
+	if target, err := url.Parse(strings.TrimSpace(path)); err == nil {
+		displayPath = target.EscapedPath()
+	}
+	return host, displayPath
 }
 
 func (u *ui) vaultResumeContext(path []string) string {

@@ -57,6 +57,7 @@ func TestUIStopRemoteSyncClearsAutomaticAssociationsOnRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	otherVault := filepath.Join(t.TempDir(), "terry.kdbx")
+	unavailableAlias := filepath.Join(t.TempDir(), "service-elevator.kdbx")
 	other := recentRemoteRecord{
 		BaseURL: profile.BaseURL, Path: "vaults/terry.kdbx", LocalVaultPath: otherVault,
 		RemoteProfileID: binding.RemoteProfileID, CredentialEntryID: binding.CredentialEntryID, SyncMode: automatic,
@@ -67,16 +68,26 @@ func TestUIStopRemoteSyncClearsAutomaticAssociationsOnRestart(t *testing.T) {
 	}, recentRemoteRecord{
 		BaseURL: mirage.BaseURL, Path: mirage.Path, LocalVaultPath: binding.LocalVaultPath,
 		RemoteProfileID: mirage.ID, CredentialEntryID: binding.CredentialEntryID, SyncMode: automatic,
-	}, other)
+	}, other, recentRemoteRecord{
+		BaseURL: mirage.BaseURL, Path: "vaults/service-elevator.kdbx", LocalVaultPath: unavailableAlias,
+		RemoteProfileID: mirage.ID, CredentialEntryID: binding.CredentialEntryID, SyncMode: automatic,
+	})
 	if err := u.saveRecentRemotes(); err != nil {
 		t.Fatal(err)
 	}
+	otherImage := readEntrySyncBytes(t, binding.LocalVaultPath)
 	requests := peer.requests
 	if err := u.removeSelectedRemoteBindingAction(); err != nil {
 		t.Fatal(err)
 	}
 	if peer.requests != requests {
 		t.Error("Stop contacted the remote peer")
+	}
+	if err := os.Symlink(binding.LocalVaultPath, unavailableAlias); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(otherVault, otherImage, 0o600); err != nil {
+		t.Fatal(err)
 	}
 	reopened := &session.Manager{}
 	restarted := newUIWithSession("phone", reopened, statePaths{RecentRemotesPath: u.recentRemotesPath})
@@ -88,8 +99,19 @@ func TestUIStopRemoteSyncClearsAutomaticAssociationsOnRestart(t *testing.T) {
 		t.Fatalf("restarted Bellagio association = %q (%q), want manual Mirage", record.RemoteProfileID, record.SyncMode)
 	}
 	if record, ok := restarted.boundRecentRemoteForLocalVault(otherVault); !ok ||
-		record.RemoteProfileID != other.RemoteProfileID || record.CredentialEntryID != other.CredentialEntryID || record.SyncMode != automatic {
+		record.RemoteProfileID != other.RemoteProfileID || record.CredentialEntryID != other.CredentialEntryID ||
+		record.effectiveSyncMode() != appstate.SyncModeAutomaticOnOpenSave {
 		t.Errorf("restarted Terry association changed: profile=%q, mode=%q", record.RemoteProfileID, record.SyncMode)
+	}
+	if err := reopened.Open(unavailableAlias, key); err != nil {
+		t.Fatal(err)
+	}
+	restarted.setSelectedVaultPath(unavailableAlias)
+	restarted.syncSavedRemoteBindingSelection()
+	restored, _, ok, err := restarted.resolvedSelectedVaultRemoteBindingForAutoSync()
+	if err != nil || !ok || restored.SyncMode != appstate.SyncModeManual {
+		t.Errorf("automatic binding via restored Bellagio alias: mode=%q, ok=%t, err=%v; want manual binding",
+			restored.SyncMode, ok, err)
 	}
 	restarted.setSelectedVaultPath(binding.LocalVaultPath)
 	restarted.masterPassword.SetText(key.Password)
@@ -482,22 +504,28 @@ func TestUIStopRemoteSyncRequiresVerifiedCacheForDirectRemoteOpen(t *testing.T) 
 	if !manager.IsRemote() || !bytes.Equal(readEntrySyncBytes(t, path), cache) {
 		t.Error("blocked Stop detached the direct remote or changed the local vault")
 	}
+	// Keep the real WebDAV transport out of the test. Only presentation
+	// sees these synthetic endpoint fields, after the failed detach.
+	prepared.Client.BaseURL = "https://linus:BellagioUserInfo@example.invalid/dav?BellagioBaseQuery=yes#BellagioBaseFragment"
+	prepared.Path = "vaults/bellagio.kdbx?BellagioPathQuery=yes#BellagioPathFragment"
+	manager.ApplyPreparedRemoteOpen(prepared)
 	u.lifecycleMode = "local"
 	u.remoteBaseURL.SetText("https://mirage.example.invalid")
 	u.remotePath.SetText("vaults/mirage.kdbx")
 	if err := u.lockAction(); err != nil {
 		t.Fatalf("lockAction() after blocked Stop Using Remote Sync(Bellagio) = %v, want success", err)
 	}
-	if got := u.currentVaultSummary(); got.Title != "bellagio.kdbx · dav.example.invalid" || got.Detail != peer.client().BaseURL {
-		t.Errorf("currentVaultSummary() after blocked Stop and lock = %+v, want Bellagio WebDAV target", got)
+	if got := u.currentVaultSummary(); got.Title != "bellagio.kdbx · example.invalid" || got.Detail != "https://example.invalid" {
+		t.Error("currentVaultSummary() after blocked Stop and lock did not return the safe Bellagio WebDAV target")
 	}
-	checkLockedVaultChooser(t, u, "REMOTE VAULT", "bellagio.kdbx · dav.example.invalid", "Open Different Connection", "remote")
+	checkLockedVaultChooser(t, u, "REMOTE VAULT", "bellagio.kdbx · example.invalid", "Open Different Connection", "remote",
+		"linus", "BellagioUserInfo", "BellagioBaseQuery", "BellagioBaseFragment", "BellagioPathQuery", "BellagioPathFragment")
 	if got := peer.requests - requests; got != 0 {
 		t.Errorf("blocked Stop and lock workflow reached WebDAV %d times, want zero", got)
 	}
 }
 
-func checkLockedVaultChooser(t *testing.T, u *ui, heading, target, action, mode string) {
+func checkLockedVaultChooser(t *testing.T, u *ui, heading, target, action, mode string, hidden ...string) {
 	t.Helper()
 	u.invalidate = func() {}
 	var router input.Router
@@ -527,6 +555,11 @@ func checkLockedVaultChooser(t *testing.T, u *ui, heading, target, action, mode 
 		frame()
 		var foundHeading, foundTarget, foundAction bool
 		for _, node := range router.AppendSemantics(nil) {
+			for _, secret := range hidden {
+				if strings.Contains(node.Desc.Label, secret) || strings.Contains(node.Desc.Description, secret) {
+					t.Errorf("locked Bellagio screen (%s) exposed synthetic endpoint credentials or metadata", viewport.mode)
+				}
+			}
 			foundHeading = foundHeading || node.Desc.Label == heading
 			foundTarget = foundTarget || node.Desc.Label == target
 			if node.Desc.Class != semantic.Button {

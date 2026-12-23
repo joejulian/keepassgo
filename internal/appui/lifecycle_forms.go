@@ -386,7 +386,7 @@ func (u *ui) selectedLocalVaultCard(gtx layout.Context, path string) layout.Dime
 func (u *ui) selectedLocalVaultRemoteSyncSummary(path string) string {
 	if record, ok := u.boundRecentRemoteForLocalVault(path); ok {
 		summary := "Saved remote sync target: " + friendlyRecentRemoteLabel(record)
-		if normalizeUISyncMode(appstate.SyncMode(record.SyncMode)) == appstate.SyncModeAutomaticOnOpenSave {
+		if record.effectiveSyncMode() == appstate.SyncModeAutomaticOnOpenSave {
 			return summary + " · Syncs automatically on open and save."
 		}
 		return summary + " · Sync manually when you choose Use Remote Sync."

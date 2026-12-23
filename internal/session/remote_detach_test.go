@@ -104,6 +104,124 @@ func TestRemoveRemoteBindingPreservesUnchangedAlias(t *testing.T) {
 	checkBellagioDetachImages(t, image, other)
 }
 
+func TestDetachedLocalWritesKeepAliasGuard(t *testing.T) {
+	for name, write := range map[string]func(*Manager) error{
+		"save":             (*Manager).Save,
+		"security":         func(m *Manager) error { return m.ConfigureSecurityAndSave(m.SecuritySettings()) },
+		"local sync":       (*Manager).Synchronize,
+		"merged source":    func(m *Manager) error { return m.SynchronizeFromLocalBytes("crew.kdbx", m.EncodedBytes()) },
+		"same target push": func(m *Manager) error { return m.SynchronizeToLocal(m.LocalVaultPath()) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			var m Manager
+			key, original := saveBellagioDetachVault(t, &m)
+			decoyImage := m.EncodedBytes()
+			alias, other, retarget := bellagioDetachAlias(t, original, decoyImage)
+			if err := m.Open(alias, key); err != nil {
+				t.Fatal(err)
+			}
+			if err := m.RemoveRemoteBinding(alias, "bellagio", "rusty"); err != nil {
+				t.Fatal(err)
+			}
+			if err := write(&m); err != nil {
+				t.Fatalf("%s(stable Bellagio alias) = %v, want success", name, err)
+			}
+			image := m.EncodedBytes()
+			retarget()
+			if err := write(&m); !errors.Is(err, errLocalVaultRetargeted) {
+				t.Errorf("%s(retargeted Bellagio alias) = %v, want retarget error", name, err)
+			}
+			if err := m.Save(); !errors.Is(err, errLocalVaultRetargeted) {
+				t.Errorf("Save(after %s on retargeted Bellagio alias) = %v, want retarget error", name, err)
+			}
+			checkBellagioDetachImages(t, image, original)
+			checkBellagioDetachImages(t, decoyImage, other)
+		})
+	}
+}
+
+func TestApplyPreparedLocalSyncWhileQuickLockedKeepsDetachRevision(t *testing.T) {
+	var m Manager
+	_, path := saveBellagioDetachVault(t, &m)
+	snapshot := m.SnapshotForSynchronization()
+	model := snapshot.model
+	model.Entries = []vault.Entry{{ID: "rusty", Title: "Rusty's new plan", Username: "Rusty"}}
+	snapshot.Replace(model)
+	if err := m.QuickLock(); err != nil {
+		t.Fatal(err)
+	}
+	prepared, err := PrepareSynchronization(snapshot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.ApplyPreparedSynchronization(prepared)
+	if !m.IsLocked() || !m.QuickUnlockAvailable() {
+		t.Fatal("ApplyPreparedSynchronization(Bellagio) did not preserve quick lock")
+	}
+	if err := m.QuickUnlock(); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.RemoveRemoteBinding(path, "bellagio", "rusty"); err != nil {
+		t.Fatalf("RemoveRemoteBinding(Bellagio after quick unlock) = %v, want success", err)
+	}
+	entry, err := m.model.EntryByID("rusty")
+	if err != nil || entry.Title != "Rusty's new plan" {
+		t.Errorf("detached EntryByID(rusty) title = %q, err = %v; want synchronized plan", entry.Title, err)
+	}
+}
+
+func TestNewVaultWritesFollowSymlinkBeforeParentTraversal(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("test uses POSIX path traversal")
+	}
+	for _, operation := range []string{"save-as", "create", "import"} {
+		t.Run(operation, func(t *testing.T) {
+			var m Manager
+			key, source := saveBellagioDetachVault(t, &m)
+			intended := filepath.Join(filepath.Dir(source), "mirage.kdbx")
+			crew := filepath.Join(filepath.Dir(source), "crew")
+			if err := os.Mkdir(crew, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			dir := t.TempDir()
+			link := filepath.Join(dir, "service-elevator")
+			if err := os.Symlink(crew, link); err != nil {
+				t.Fatal(err)
+			}
+			input := link + "/../mirage.kdbx"
+			decoy := filepath.Join(dir, "mirage.kdbx")
+			image := m.EncodedBytes()
+			if err := os.WriteFile(decoy, image, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			var err error
+			switch operation {
+			case "save-as":
+				err = m.SaveAs(input)
+			case "create":
+				_, err = m.CreateLocal(input, key, m.SecuritySettings(), true)
+			case "import":
+				var stored string
+				stored, err = StoreImportedVault(input, image)
+				if err == nil && stored != intended {
+					t.Errorf("StoreImportedVault(Mirage) = %q, want %q", stored, intended)
+				}
+				if err == nil {
+					err = m.Open(stored, key)
+				}
+			}
+			if err != nil {
+				t.Fatalf("%s(Mirage) = %v, want success", operation, err)
+			}
+			if got := m.localRevision.target; got != intended {
+				t.Errorf("%s(Mirage) recorded %q, want %q", operation, got, intended)
+			}
+			checkBellagioDetachImages(t, m.EncodedBytes(), intended)
+			checkBellagioDetachImages(t, image, decoy)
+		})
+	}
+}
+
 func TestDetachReportsPublishedVaultWithFailedParentSync(t *testing.T) {
 	var m Manager
 	key, original := saveBellagioDetachVault(t, &m)

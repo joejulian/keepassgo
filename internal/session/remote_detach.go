@@ -28,6 +28,74 @@ type localVaultRevision struct {
 	detachedFile os.FileInfo
 }
 
+// Split without cleaning: a symlink immediately before ".." changes which
+// parent the filesystem actually traverses.
+func splitLocalVaultPath(path string) (dir, name string) {
+	dir, name = filepath.Split(path)
+	if dir == "" {
+		dir = "."
+	}
+	return dir, name
+}
+
+func (m *Manager) isDetachedLocalDestination(path string) bool {
+	revision := m.localRevision
+	if revision.detachedFile == nil {
+		return false
+	}
+	if path == m.path {
+		return true
+	}
+	if target, err := resolveLocalVaultTarget(path); err == nil && target == revision.target {
+		return true
+	}
+	info, err := os.Stat(path)
+	return err == nil && os.SameFile(revision.detachedFile, info)
+}
+
+func (m *Manager) checkDetachedLocalSource() error {
+	revision := m.localRevision
+	if revision.detachedFile == nil {
+		return nil
+	}
+	if err := revision.checkPath(m.path); err != nil {
+		return err
+	}
+	return revision.checkRevision()
+}
+
+// writeLocalRevision is the publication boundary for writes to the current
+// source. A different Save As destination may establish a new local revision.
+func (m *Manager) writeLocalRevision(path string, encoded []byte, write func() (string, error)) error {
+	if m.isDetachedLocalDestination(path) {
+		return m.replaceDetachedLocalRevision(path, encoded)
+	}
+	target, err := write()
+	if err != nil {
+		return err
+	}
+	if m.IsRemote() {
+		// A local Save As copy isn't a revision of the WebDAV source.
+		m.encoded = encoded
+	} else {
+		m.setLocalPersistedBytes(target, encoded)
+	}
+	return nil
+}
+
+func (m *Manager) replaceDetachedLocalRevision(path string, encoded []byte) error {
+	revision := m.localRevision
+	if err := revision.checkPath(m.path); err != nil {
+		return err
+	}
+	info, err := revision.replace(path, encoded, stageVaultFile, filecommit.Replace)
+	if info != nil {
+		m.setLocalPersistedBytes(revision.target, encoded)
+		m.localRevision.detachedFile = info
+	}
+	return err
+}
+
 func resolveLocalVaultTarget(path string) (string, error) {
 	if runtime.GOOS == "windows" && !filepath.IsAbs(path) {
 		absolute, err := filepath.Abs(path)

@@ -426,6 +426,9 @@ func (u *ui) noteRecentRemote(baseURL, path string) {
 	next := []recentRemoteRecord{record}
 	for _, existing := range u.recentRemotes {
 		if existing.BaseURL == baseURL && existing.Path == path {
+			if existing.LocalVaultPath == record.LocalVaultPath {
+				next[0].AutoSyncExcludedTargets = existing.AutoSyncExcludedTargets
+			}
 			continue
 		}
 		next = append(next, existing)
@@ -580,7 +583,7 @@ func (u *ui) applyRecentRemoteRecord(record recentRemoteRecord) {
 	u.setSelectedVaultPath(strings.TrimSpace(record.LocalVaultPath))
 	u.selectedVaultRemoteProfileID = strings.TrimSpace(record.RemoteProfileID)
 	u.selectedVaultRemoteCredentialEntryID = strings.TrimSpace(record.CredentialEntryID)
-	u.selectedVaultRemoteSyncMode = normalizeUISyncMode(appstate.SyncMode(record.SyncMode))
+	u.selectedVaultRemoteSyncMode = record.effectiveSyncMode()
 	u.remotePassword.Mask = '•'
 	u.selectedRemoteConnection = true
 	if record.NeedsMigration && strings.TrimSpace(record.RemoteProfileID) == "" && strings.TrimSpace(record.CredentialEntryID) == "" {
@@ -758,7 +761,7 @@ func (u *ui) syncRecentRemoteBindingSelection() {
 	}
 	u.selectedVaultRemoteProfileID = strings.TrimSpace(record.RemoteProfileID)
 	u.selectedVaultRemoteCredentialEntryID = strings.TrimSpace(record.CredentialEntryID)
-	u.selectedVaultRemoteSyncMode = normalizeUISyncMode(appstate.SyncMode(record.SyncMode))
+	u.selectedVaultRemoteSyncMode = record.effectiveSyncMode()
 	u.applySelectedRemoteProfileFields()
 }
 
@@ -772,7 +775,7 @@ func (u *ui) syncSelectedRemoteBindingMode() {
 		if strings.TrimSpace(record.LocalVaultPath) == strings.TrimSpace(binding.LocalVaultPath) &&
 			strings.TrimSpace(record.RemoteProfileID) == strings.TrimSpace(binding.RemoteProfileID) &&
 			strings.TrimSpace(record.CredentialEntryID) == strings.TrimSpace(binding.CredentialEntryID) {
-			u.selectedVaultRemoteSyncMode = normalizeUISyncMode(appstate.SyncMode(record.SyncMode))
+			u.selectedVaultRemoteSyncMode = record.effectiveSyncMode()
 			return
 		}
 	}
@@ -1151,7 +1154,14 @@ func (u *ui) stopRecentRemoteBindings(binding appstate.RemoteBinding, profile va
 		recordPath := strings.TrimSpace(record.LocalVaultPath)
 		if recordPath != localPath {
 			alias, err := os.Stat(recordPath)
-			if err != nil || target == nil || !os.SameFile(target, alias) {
+			if err != nil || target == nil {
+				if recordPath != "" && normalizeUISyncMode(appstate.SyncMode(record.SyncMode)) == appstate.SyncModeAutomaticOnOpenSave &&
+					!slices.Contains(record.AutoSyncExcludedTargets, targetPath) {
+					record.AutoSyncExcludedTargets = append(record.AutoSyncExcludedTargets, targetPath)
+				}
+				continue
+			}
+			if !os.SameFile(target, alias) {
 				continue
 			}
 		}
@@ -1168,6 +1178,34 @@ func (u *ui) stopRecentRemoteBindings(binding appstate.RemoteBinding, profile va
 			record.SyncMode = string(appstate.SyncModeManual)
 		}
 	}
+}
+
+func (r recentRemoteRecord) effectiveSyncMode() appstate.SyncMode {
+	mode := normalizeUISyncMode(appstate.SyncMode(r.SyncMode))
+	if mode != appstate.SyncModeAutomaticOnOpenSave || len(r.AutoSyncExcludedTargets) == 0 {
+		return mode
+	}
+	actual, err := filepath.EvalSymlinks(r.LocalVaultPath)
+	if err != nil {
+		return appstate.SyncModeManual
+	}
+	actual, err = filepath.Abs(actual)
+	if err != nil {
+		return appstate.SyncModeManual
+	}
+	info, err := os.Stat(actual)
+	if err != nil {
+		return appstate.SyncModeManual
+	}
+	for _, excluded := range r.AutoSyncExcludedTargets {
+		if actual == excluded {
+			return appstate.SyncModeManual
+		}
+		if original, err := os.Stat(excluded); err == nil && os.SameFile(original, info) {
+			return appstate.SyncModeManual
+		}
+	}
+	return mode
 }
 
 func (u *ui) removeSelectedRemoteBindingAction() error {
@@ -1804,6 +1842,17 @@ func (u *ui) currentSessionIsRemote() bool {
 
 func (u *ui) resolvedSelectedVaultRemoteBindingForAutoSync() (appstate.RemoteBinding, appstate.ResolvedRemoteBinding, bool, error) {
 	binding, resolved, ok, err := u.resolvedSelectedVaultRemoteBinding()
+	if ok && err == nil && binding.SyncMode == appstate.SyncModeAutomaticOnOpenSave {
+		for _, record := range u.recentRemotes {
+			if record.LocalVaultPath == binding.LocalVaultPath && record.RemoteProfileID == binding.RemoteProfileID &&
+				record.CredentialEntryID == binding.CredentialEntryID && len(record.AutoSyncExcludedTargets) != 0 &&
+				record.effectiveSyncMode() == appstate.SyncModeManual {
+				binding.SyncMode = appstate.SyncModeManual
+				u.selectedVaultRemoteSyncMode = appstate.SyncModeManual
+				break
+			}
+		}
+	}
 	if err == nil || !ok {
 		return binding, resolved, ok, err
 	}

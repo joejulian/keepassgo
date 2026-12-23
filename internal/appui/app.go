@@ -150,17 +150,19 @@ type recentVaultRecord struct {
 }
 
 type recentRemoteRecord struct {
-	BaseURL           string   `json:"baseUrl"`
-	Path              string   `json:"path"`
-	LocalVaultPath    string   `json:"localVaultPath,omitempty"`
-	RemoteProfileID   string   `json:"remoteProfileId,omitempty"`
-	CredentialEntryID string   `json:"credentialEntryId,omitempty"`
-	SyncMode          string   `json:"syncMode,omitempty"`
-	Username          string   `json:"username,omitempty"`
-	Password          string   `json:"password,omitempty"`
-	LastGroup         []string `json:"lastGroup,omitempty"`
-	UsedAt            string   `json:"usedAt,omitempty"`
-	NeedsMigration    bool     `json:"-"`
+	BaseURL           string `json:"baseUrl"`
+	Path              string `json:"path"`
+	LocalVaultPath    string `json:"localVaultPath,omitempty"`
+	RemoteProfileID   string `json:"remoteProfileId,omitempty"`
+	CredentialEntryID string `json:"credentialEntryId,omitempty"`
+	SyncMode          string `json:"syncMode,omitempty"`
+	// Targets that this alias could not be checked against when sync was stopped.
+	AutoSyncExcludedTargets []string `json:"autoSyncExcludedTargets,omitempty"`
+	Username                string   `json:"username,omitempty"`
+	Password                string   `json:"password,omitempty"`
+	LastGroup               []string `json:"lastGroup,omitempty"`
+	UsedAt                  string   `json:"usedAt,omitempty"`
+	NeedsMigration          bool     `json:"-"`
 }
 
 type uiPreferences struct {

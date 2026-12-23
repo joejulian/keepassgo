@@ -14,7 +14,6 @@ import (
 	"slices"
 	"strings"
 
-	"git.julianfamily.org/keepassgo/internal/filecommit"
 	"git.julianfamily.org/keepassgo/internal/passkey"
 	"git.julianfamily.org/keepassgo/internal/vault"
 	"git.julianfamily.org/keepassgo/internal/vaultview"
@@ -125,7 +124,8 @@ func (m *Manager) ConfigureSecurity(settings vault.SecuritySettings) error {
 }
 
 // ConfigureSecurityAndSave installs the changed settings only after their
-// vault image is saved. On failure the caller can retry the same selection.
+// vault image is published. On a durability failure after publication the
+// caller can retry against the newly published revision.
 func (m *Manager) ConfigureSecurityAndSave(settings vault.SecuritySettings) error {
 	next := *m
 	if err := next.ConfigureSecurity(settings); err != nil {
@@ -136,6 +136,9 @@ func (m *Manager) ConfigureSecurityAndSave(settings vault.SecuritySettings) erro
 			return err
 		}
 	} else if err := next.saveLocalSecuritySettings(); err != nil {
+		if next.localRevision.detachedFile != nil && next.localRevision.detachedFile != m.localRevision.detachedFile {
+			*m = next
+		}
 		return err
 	}
 	*m = next
@@ -145,6 +148,9 @@ func (m *Manager) ConfigureSecurityAndSave(settings vault.SecuritySettings) erro
 func (m *Manager) saveLocalSecuritySettings() error {
 	if m.path == "" {
 		return ErrNoPath
+	}
+	if err := m.checkDetachedLocalSource(); err != nil {
+		return err
 	}
 	// Preserve the existing symlink, if any, as for local synchronization.
 	path, err := resolveLocalVaultTarget(m.path)
@@ -171,10 +177,11 @@ func (m *Manager) saveLocalSecuritySettings() error {
 	if err != nil {
 		return err
 	}
-	if err := replaceFileAtomically(path, encoded); err != nil {
+	if err := m.writeLocalRevision(m.path, encoded, func() (string, error) {
+		return path, replaceFileAtomically(path, encoded)
+	}); err != nil {
 		return fmt.Errorf("save vault security settings: %w", err)
 	}
-	m.setLocalPersistedBytes(path, encoded)
 	return nil
 }
 
@@ -441,6 +448,9 @@ func (m *Manager) synchronizeRemoteBinding(client webdav.Client, path string) er
 	if m.path == "" {
 		return ErrNoPath
 	}
+	if err := m.checkDetachedLocalSource(); err != nil {
+		return err
+	}
 	// The local save path may be a symlink. Replace its target, not the link.
 	localPath, err := resolveLocalVaultTarget(m.path)
 	if err != nil {
@@ -472,11 +482,12 @@ func (m *Manager) synchronizeRemoteBinding(client webdav.Client, path string) er
 	if err := saveModelToRemote(client, path, merged, m.key, configOrCurrent(config, m.config), version); err != nil {
 		return err
 	}
-	if err := replaceFileAtomically(localPath, encodedLocal); err != nil {
+	if err := m.writeLocalRevision(m.path, encodedLocal, func() (string, error) {
+		return localPath, replaceFileAtomically(localPath, encodedLocal)
+	}); err != nil {
 		return fmt.Errorf("remote sync succeeded but updating the local cache failed: %w", err)
 	}
 	m.model, m.locked = local, false
-	m.setLocalPersistedBytes(localPath, encodedLocal)
 	return nil
 }
 
@@ -498,6 +509,8 @@ func (m *Manager) ApplyPreparedSynchronization(prepared PreparedSynchronization)
 	if m.locked {
 		m.encoded = prepared.manager.encoded
 		m.baseline = prepared.manager.baseline
+		m.localRevision = prepared.manager.localRevision
+		m.localCacheRevision = prepared.manager.localCacheRevision
 		m.remoteVersion = prepared.manager.remoteVersion
 		m.lockedSettings = prepared.manager.SecuritySettings()
 		return
@@ -594,6 +607,12 @@ func (m *Manager) SynchronizeFromLocalBytes(name string, content []byte) error {
 }
 
 func (m *Manager) SynchronizeToLocal(path string) error {
+	guarded := m.isDetachedLocalDestination(path)
+	if guarded {
+		if err := m.checkDetachedLocalSource(); err != nil {
+			return err
+		}
+	}
 	other, config, err := loadLocalSourceOrEmpty(path, m.key)
 	if err != nil {
 		return err
@@ -608,7 +627,17 @@ func (m *Manager) SynchronizeToLocal(path string) error {
 	if err := local.ValidateGroupMerge(); err != nil {
 		return err
 	}
-	if err := saveModelToLocal(path, merged, m.key, configOrCurrent(config, m.config)); err != nil {
+	config = configOrCurrent(config, m.config)
+	if guarded {
+		encoded, err := encodeModelWithConfig(merged, m.key, config)
+		if err != nil {
+			return err
+		}
+		if err := m.replaceDetachedLocalRevision(path, encoded); err != nil {
+			return err
+		}
+		m.config = config
+	} else if err := saveModelToLocal(path, merged, m.key, config); err != nil {
 		return err
 	}
 	m.model = local
@@ -1092,34 +1121,9 @@ func (m *Manager) saveToPath(path string) error {
 		return err
 	}
 
-	if revision := m.localRevision; path == m.path && revision.detachedFile != nil {
-		info, err := revision.replace(path, encoded, stageVaultFile, filecommit.Replace)
-		if info != nil {
-			m.setLocalPersistedBytes(revision.target, encoded)
-			m.localRevision.detachedFile = info
-		}
-		if err != nil {
-			return fmt.Errorf("save original local vault: %w", err)
-		}
-		return nil
-	}
-
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return fmt.Errorf("create parent dir for %s: %w", path, err)
-	}
-	target, err := writeLocalVaultImage(path, encoded)
-	if err != nil {
-		return fmt.Errorf("write %s: %w", path, err)
-	}
-
-	if m.IsRemote() {
-		// SaveAs may write a local copy without changing the configured
-		// WebDAV source. The copy is not a revision of that source.
-		m.encoded = encoded
-	} else {
-		m.setLocalPersistedBytes(target, encoded)
-	}
-	return nil
+	return m.writeLocalRevision(path, encoded, func() (string, error) {
+		return writeLocalVaultImageWithParents(path, encoded)
+	})
 }
 
 func (m *Manager) setPersistedBytes(encoded []byte) {
@@ -1135,11 +1139,12 @@ func writeLocalVaultImage(path string, encoded []byte) (string, error) {
 	target, err := resolveLocalVaultTarget(path)
 	if errors.Is(err, os.ErrNotExist) {
 		if _, statErr := os.Lstat(path); errors.Is(statErr, os.ErrNotExist) {
-			dir, dirErr := resolveLocalVaultTarget(filepath.Dir(path))
+			parent, name := splitLocalVaultPath(path)
+			dir, dirErr := resolveLocalVaultTarget(parent)
 			if dirErr != nil {
 				return "", dirErr
 			}
-			target, err = filepath.Join(dir, filepath.Base(path)), nil
+			target, err = filepath.Join(dir, name), nil
 		}
 	}
 	if err != nil {
@@ -1149,6 +1154,14 @@ func writeLocalVaultImage(path string, encoded []byte) (string, error) {
 		return "", err
 	}
 	return target, nil
+}
+
+func writeLocalVaultImageWithParents(path string, encoded []byte) (string, error) {
+	dir, _ := splitLocalVaultPath(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", fmt.Errorf("create parent directory for local vault: %w", err)
+	}
+	return writeLocalVaultImage(path, encoded)
 }
 
 func cloneMasterKey(key vault.MasterKey) vault.MasterKey {
@@ -1173,6 +1186,9 @@ func (m *Manager) persistableBytes() ([]byte, error) {
 }
 
 func (m *Manager) synchronizeLocal() error {
+	if err := m.checkDetachedLocalSource(); err != nil {
+		return err
+	}
 	current, err := m.currentModelForPersistence()
 	if err != nil {
 		return err
@@ -1209,13 +1225,14 @@ func (m *Manager) synchronizeLocal() error {
 	if err := vault.SaveKDBXWithConfigAndKey(&encoded, merged, m.key, config); err != nil {
 		return fmt.Errorf("encode synchronized vault: %w", err)
 	}
-	if err := os.WriteFile(target, encoded.Bytes(), 0o600); err != nil {
+	if err := m.writeLocalRevision(m.path, encoded.Bytes(), func() (string, error) {
+		return target, os.WriteFile(target, encoded.Bytes(), 0o600)
+	}); err != nil {
 		return fmt.Errorf("write synchronized %s: %w", m.path, err)
 	}
 
 	m.model = merged
 	m.config = config
-	m.setLocalPersistedBytes(target, encoded.Bytes())
 	m.locked = false
 	return nil
 }
@@ -1398,7 +1415,6 @@ func (m *Manager) persistMergedToCurrentSource(merged vault.Model) error {
 	if err != nil {
 		return err
 	}
-	var localTarget string
 	switch {
 	case m.remoteClient != nil && m.remotePath != "":
 		expected, err := m.expectedRemoteWriteVersion()
@@ -1422,12 +1438,11 @@ func (m *Manager) persistMergedToCurrentSource(merged vault.Model) error {
 			version = fetched
 		}
 		m.remoteVersion = version
+		m.setPersistedBytes(encoded)
 	case m.path != "":
-		if err := os.MkdirAll(filepath.Dir(m.path), 0o700); err != nil {
-			return fmt.Errorf("create parent dir for %s: %w", m.path, err)
-		}
-		localTarget, err = writeLocalVaultImage(m.path, encoded)
-		if err != nil {
+		if err := m.writeLocalRevision(m.path, encoded, func() (string, error) {
+			return writeLocalVaultImageWithParents(m.path, encoded)
+		}); err != nil {
 			return fmt.Errorf("write synchronized %s: %w", m.path, err)
 		}
 	default:
@@ -1435,11 +1450,6 @@ func (m *Manager) persistMergedToCurrentSource(merged vault.Model) error {
 	}
 	m.model = merged
 	m.vaultRoot = vaultview.KeepassRoot
-	if localTarget != "" {
-		m.setLocalPersistedBytes(localTarget, encoded)
-	} else {
-		m.setPersistedBytes(encoded)
-	}
 	m.locked = false
 	return nil
 }
@@ -1997,10 +2007,7 @@ func saveModelToLocal(path string, model vault.Model, key vault.MasterKey, confi
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return fmt.Errorf("create parent dir for %s: %w", path, err)
-	}
-	if err := os.WriteFile(path, encoded, 0o600); err != nil {
+	if _, err := writeLocalVaultImageWithParents(path, encoded); err != nil {
 		return fmt.Errorf("write synchronized %s: %w", path, err)
 	}
 	return nil
