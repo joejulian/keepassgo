@@ -12,7 +12,6 @@ import (
 	"strings"
 
 	"gioui.org/layout"
-	"gioui.org/x/explorer"
 	"git.julianfamily.org/keepassgo/internal/appstate"
 	"git.julianfamily.org/keepassgo/internal/session"
 	"git.julianfamily.org/keepassgo/internal/vault"
@@ -65,7 +64,7 @@ func (u *ui) createVaultAction() error {
 		if err := u.state.SaveAs(u.saveAsTargetPath()); err != nil {
 			return err
 		}
-		u.vaultPath.SetText(u.saveAsTargetPath())
+		u.setSelectedVaultPath(u.saveAsTargetPath())
 		u.noteRecentVault(u.saveAsTargetPath())
 	}
 	u.resetPasswordPeek()
@@ -87,6 +86,7 @@ func (u *ui) openVaultAction() error {
 	if err := u.state.OpenVault(path, key); err != nil {
 		return err
 	}
+	u.setSelectedVaultPath(path)
 	u.noteRecentVault(path)
 	u.resetPasswordPeek()
 	u.adoptStateCurrentPath()
@@ -131,6 +131,7 @@ func (u *ui) startOpenVaultAction() {
 		}
 		return func() error {
 			manager.ApplyPreparedLocalOpen(prepared)
+			u.setSelectedVaultPath(path)
 			u.consumeSessionWarning()
 			u.noteRecentVault(path)
 			u.resetPasswordPeek()
@@ -210,7 +211,7 @@ func (u *ui) saveAsAction() error {
 	if err := u.state.SaveAs(path); err != nil {
 		return err
 	}
-	u.vaultPath.SetText(path)
+	u.setSelectedVaultPath(path)
 	u.noteRecentVault(path)
 	u.filter()
 	return nil
@@ -299,7 +300,7 @@ func (u *ui) startOpenRemoteAction() {
 			return func() error {
 				manager.ApplyPreparedLocalOpen(preparedLocal)
 				u.consumeSessionWarning()
-				u.vaultPath.SetText(binding.LocalVaultPath)
+				u.setSelectedVaultPath(binding.LocalVaultPath)
 				u.noteRecentVault(binding.LocalVaultPath)
 				u.restoreRecentVaultGroup(binding.LocalVaultPath)
 				manager.ApplyPreparedRemoteOpen(preparedRemote)
@@ -704,9 +705,6 @@ func (u *ui) startChooseSyncLocalSourceAction() {
 	u.runBackgroundAction("choose sync file", func() (func() error, error) {
 		file, err := u.fileExplorer.ChooseFile(".kdbx")
 		if err != nil {
-			if errors.Is(err, explorer.ErrUserDecline) {
-				return func() error { return nil }, nil
-			}
 			return nil, err
 		}
 		defer file.Close()
@@ -739,15 +737,20 @@ func pickedDocumentName(file io.ReadCloser, fallback string) string {
 
 func (u *ui) startChooseVaultPathAction() {
 	if runtime.GOOS != "android" || u.fileExplorer == nil {
-		u.runAction("choose vault path", func() error { return u.chooseExistingFileAction(&u.vaultPath) })
+		u.runAction("choose vault path", func() error {
+			path, err := pickExistingFile()
+			if err != nil {
+				return err
+			}
+			u.setSelectedVaultPath(path)
+			u.requestMasterPassFocus = true
+			return nil
+		})
 		return
 	}
 	u.runBackgroundAction("choose vault file", func() (func() error, error) {
 		file, err := u.fileExplorer.ChooseFile(".kdbx")
 		if err != nil {
-			if errors.Is(err, explorer.ErrUserDecline) {
-				return func() error { return nil }, nil
-			}
 			return nil, err
 		}
 		defer file.Close()
@@ -769,9 +772,6 @@ func (u *ui) startImportSharedVaultAction() {
 	u.runBackgroundAction("import shared vault", func() (func() error, error) {
 		file, err := u.fileExplorer.ChooseFile(".kdbx")
 		if err != nil {
-			if errors.Is(err, explorer.ErrUserDecline) {
-				return func() error { return nil }, nil
-			}
 			return nil, err
 		}
 		defer file.Close()
@@ -968,7 +968,7 @@ func (u *ui) importSharedVaultBytesAction(name string, content []byte) error {
 		return err
 	}
 	u.lifecycleMode = "local"
-	u.vaultPath.SetText(target)
+	u.setSelectedVaultPath(target)
 	u.noteRecentVault(target)
 	u.state.ErrorMessage = ""
 	u.state.StatusMessage = ""

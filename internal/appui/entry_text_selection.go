@@ -35,7 +35,7 @@ func newEntryEditors() *entryEditors {
 		entryTitle:              widget.Editor{SingleLine: true},
 		entryUsername:           widget.Editor{SingleLine: true},
 		entryPassword:           widget.Editor{SingleLine: true, Mask: '•', InputHint: key.HintPassword},
-		entryURL:                widget.Editor{SingleLine: true},
+		entryURL:                widget.Editor{SingleLine: true, InputHint: key.HintURL},
 		entryTags:               widget.Editor{SingleLine: true},
 		entryPath:               widget.Editor{SingleLine: true},
 		passwordProfile:         widget.Editor{SingleLine: true},
@@ -117,9 +117,6 @@ func (u *ui) updateEntryPasswordPresentation() {
 
 func (u *ui) updateEntrySelectionOptions() {
 	u.updateEntryPasswordPresentation()
-	if !u.nativeEntrySelection {
-		return
-	}
 	for _, editor := range u.draftSelectionEditors() {
 		u.configureEntrySelection(editor)
 	}
@@ -132,9 +129,9 @@ func (u *ui) updateEntrySelectionOptions() {
 }
 
 func (u *ui) configureEntrySelection(editor *widget.Editor) {
+	editor.SelectAllOnTripleClick = true
 	if u.nativeEntrySelection {
 		editor.ContextSelection = true
-		editor.SelectAllOnTripleClick = true
 		editor.Sensitive = true
 		editor.OrderedIME = !editor.ReadOnly
 	}

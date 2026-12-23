@@ -18,8 +18,8 @@ cleanup() {
 }
 trap cleanup EXIT
 
-keepass_version='2.57.1'
-keepass_sha256='f7b657d44ce132fe01dd86771e852a9464c432c427ddc98d1abfaebd2e802986'
+keepass_version='2.62'
+keepass_sha256='9c07b0539a013ee5e22b26fd806e472c1858bc2f3f7b3b4406f4404774263ac0'
 keepass_archive="${work_dir}/keepass-source.zip"
 keepass_source="${work_dir}/keepass-source"
 download_verified \
@@ -31,12 +31,12 @@ unzip -q "${keepass_archive}" -d "${keepass_source}"
 xbuild /verbosity:minimal /property:Configuration=Release /property:SignAssembly=false \
   "${keepass_source}/KeePassLib/KeePassLib.csproj"
 
-kp2a_revision='68995641d74e19d7dd3d4f5aa1cca5a115b2346c'
-kp2a_archive_sha256='84b35421b49dba1cdfedb3190a1897c0161ca71a99e3820324e68821ec402738'
+kp2a_revision='0130bb8207e6d95aa65d08331ee105351f2f450c'
+kp2a_archive_sha256='7bab12f4f3441d76e9df933b627d0fcaca69415013b5767fabebe2645177fda8'
 kp2a_checkout="${work_dir}/keepass2android-source"
 fetch_verified_git_checkout \
   'https://github.com/PhilippC/keepass2android.git' \
-  'refs/tags/v1.14-r4' \
+  'refs/tags/v1.16-r2' \
   "${kp2a_revision}" \
   "${kp2a_archive_sha256}" \
   "${kp2a_checkout}"
@@ -76,5 +76,5 @@ KEEPASSGO_STATE_DIR="${state_dir}" \
 KEEPASSGO_KP2A_CHECK="${kp2a_build}/kp2a-check.exe" \
 KEEPASSGO_KEEPASS2_CHECK="${keepass_build}/keepass2-check.exe" \
   go test -tags nox11,nowayland,novulkan ./internal/session \
-    -run '^(TestPasskeyMetadataSurvivesExternalReaderRoundTrip|TestRemoteBindingSynchronizationPropagatesDeletedEntryAfterRestart|TestSynchronizeRemotePreservesEntriesWhileRepairingDuplicateUUIDs|TestOpenRemoteRewritesDuplicateSerializedUUIDAcrossLiveAndRecycleEntries|TestSynchronizeFromRemoteRewritesDuplicateSerializedUUIDAtSource)$' \
+    -run '^(TestKDBXUpgradeExternalReaderRoundTrip|TestPasskeyMetadataSurvivesExternalReaderRoundTrip|TestRemoteBindingSynchronizationPropagatesDeletedEntryAfterRestart|TestSynchronizeRemotePreservesEntriesWhileRepairingDuplicateUUIDs|TestOpenRemoteRewritesDuplicateSerializedUUIDAcrossLiveAndRecycleEntries|TestSynchronizeFromRemoteRewritesDuplicateSerializedUUIDAtSource)$' \
     -count=1 -v

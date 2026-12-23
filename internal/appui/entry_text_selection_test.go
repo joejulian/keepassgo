@@ -61,6 +61,18 @@ func TestEntryEditorsKeepIMEPrivacyAcrossRevealAndReset(t *testing.T) {
 	}
 }
 
+func TestDesktopTripleClickSelectsEntireEntryFields(t *testing.T) {
+	u := newUIWithState("desktop", &uiSession{}, defaultStatePaths(t.TempDir()))
+	u.nativeEntrySelection = false
+	u.rotateEntryEditors()
+	if !u.entryNotes.SelectAllOnTripleClick || !u.detailNotes.SelectAllOnTripleClick {
+		t.Fatal("desktop Notes must select the whole field on triple-click in both views")
+	}
+	if u.detailNotes.ContextSelection || u.entryNotes.OrderedIME {
+		t.Fatal("whole-field selection must not enable the Android clipboard or IME paths on desktop")
+	}
+}
+
 func TestEntrySelectionCopyUsesVisibleFieldAndCurrentEntry(t *testing.T) {
 	u := newUIWithModel("phone", vault.Model{Entries: []vault.Entry{
 		{ID: "danny", Title: "Danny Ocean", Notes: "Bellagio\nVault route"},
