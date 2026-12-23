@@ -59,16 +59,16 @@ func independentGroupLineages(local, peer Model, localIDs, peerIDs map[gokeepass
 		return false
 	}
 	if localIDs[peerRoot].key != "" || peerIDs[localRoot].key != "" ||
-		local.deletedObjectIDs[peerRoot] || peer.deletedObjectIDs[localRoot] {
+		local.hasDeletion(peerRoot) || peer.hasDeletion(localRoot) {
 		return false
 	}
 	for id := range localIDs {
-		if _, shared := peerIDs[id]; shared || peer.deletedObjectIDs[id] {
+		if _, shared := peerIDs[id]; shared || peer.hasDeletion(id) {
 			return false
 		}
 	}
 	for id := range peerIDs {
-		if local.deletedObjectIDs[id] {
+		if local.hasDeletion(id) {
 			return false
 		}
 	}

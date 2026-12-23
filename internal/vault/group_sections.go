@@ -1,10 +1,32 @@
 package vault
 
+// NormalizeEntryPath resolves the legacy Root alias used by internal writers
+// to the ordinary storage root, before the path is validated or stored.
+// A literal child called Root can still be addressed as keepass/Root.
+func (m Model) NormalizeEntryPath(path []string) []string {
+	if !m.HasGroupRoot() {
+		return clonePath(path)
+	}
+	if len(path) > 0 && (path[0] == "Root" || path[0] == m.RootGroupName) {
+		return append([]string{keepassRoot}, path[1:]...)
+	}
+	return regularPersistencePath(path, keepassRoot)
+}
+
 // ValidateEntryPath rejects an ordinary entry destination that KDBX would
 // reopen as a template or a recycled entry. Perform it before applying edits
 // received from the UI or API, including those that implicitly create groups.
 func (m Model) ValidateEntryPath(path []string) error {
 	return m.validateGroupSection(regularPersistencePath(path, persistenceRootName(m)), groupCollectionEntries)
+}
+
+func (m Model) validateGroupSource(path []string) error {
+	// Check the section the caller addressed before groupEditPath can
+	// translate an ordinary path into a hidden group's synthetic alias.
+	if m.isGroupAnchor(path) {
+		return ErrGroupAnchor
+	}
+	return m.validateGroupEditPath(path, m.groupEditSection(path))
 }
 
 func (m Model) validateGroupEditPath(path []string, section groupCollection) error {

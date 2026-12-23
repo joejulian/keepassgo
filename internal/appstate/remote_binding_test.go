@@ -3,6 +3,8 @@ package appstate
 import (
 	"encoding/json"
 	"errors"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -208,6 +210,48 @@ func TestConfigureRemoteBindingRejectsIncompleteInput(t *testing.T) {
 			var model vault.Model
 			if _, err := ConfigureRemoteBinding(&model, tc.input); err == nil {
 				t.Fatalf("ConfigureRemoteBinding(%#v) error = nil, want validation error", tc.input)
+			}
+		})
+	}
+}
+
+func TestConfigureRemoteBindingValidatesNormalizedCredentialPath(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		path []string
+		want []string
+	}{
+		{name: "legacy-root-alias", path: []string{"Root", "Discarded Plans"}},
+		{name: "storage-root-alias", path: []string{"keepass", "Discarded Plans"}},
+		{name: "literal-root-folder", path: []string{"keepass", "Root", "Discarded Plans"}, want: []string{"keepass", "Root", "Discarded Plans"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			model := vault.Model{
+				RootGroupName:  "Bellagio",
+				RecycleBinPath: []string{"Bellagio", "Discarded Plans"},
+				Groups:         [][]string{{"keepass"}, {"Recycle Bin"}},
+			}.WithGroupRecords()
+			before := model.Clone()
+			_, err := ConfigureRemoteBinding(&model, RemoteBindingInput{
+				LocalVaultPath: "bellagio.kdbx", RemoteProfileID: "bellagio-webdav",
+				BaseURL: "https://dav.example.invalid", RemotePath: "bellagio.kdbx",
+				CredentialEntryID: "linus-radio", Password: "Bellagio rehearsal", CredentialPath: tc.path,
+			})
+			if tc.want == nil {
+				if !errors.Is(err, vault.ErrReservedGroupPath) {
+					t.Errorf("ConfigureRemoteBinding(%q) = %v, want reserved path error", tc.path, err)
+				}
+				if !reflect.DeepEqual(model, before) {
+					t.Error("ConfigureRemoteBinding on a reserved credential path changed the model")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("ConfigureRemoteBinding(%q) = %v, want success", tc.path, err)
+			}
+			entry, err := model.EntryByID("linus-radio")
+			if err != nil || !slices.Equal(entry.Path, tc.want) {
+				t.Errorf("ConfigureRemoteBinding(%q) stored path %q, error %v; want %q without error", tc.path, entry.Path, err, tc.want)
 			}
 		})
 	}

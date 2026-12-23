@@ -603,7 +603,7 @@ func (s *Server) RenameGroup(ctx context.Context, req *keepassgov1.RenameGroupRe
 			if errors.Is(err, vault.ErrEntryNotFound) {
 				return status.Error(codes.NotFound, err.Error())
 			}
-			if errors.Is(err, vault.ErrReservedGroupPath) {
+			if errors.Is(err, vault.ErrReservedGroupPath) || errors.Is(err, vault.ErrGroupAnchor) {
 				return status.Error(codes.FailedPrecondition, err.Error())
 			}
 			return status.Errorf(codes.Internal, "rename group: %v", err)
@@ -621,7 +621,7 @@ func (s *Server) DeleteGroup(ctx context.Context, req *keepassgov1.DeleteGroupRe
 			switch {
 			case errors.Is(err, vault.ErrEntryNotFound):
 				return status.Error(codes.NotFound, err.Error())
-			case errors.Is(err, vault.ErrGroupNotEmpty):
+			case errors.Is(err, vault.ErrGroupNotEmpty), errors.Is(err, vault.ErrReservedGroupPath), errors.Is(err, vault.ErrGroupAnchor):
 				return status.Error(codes.FailedPrecondition, err.Error())
 			default:
 				return status.Errorf(codes.Internal, "delete group: %v", err)
@@ -1235,8 +1235,9 @@ func visibleModel(model vault.Model) vault.Model {
 		out.Entries = append(out.Entries, entry)
 	}
 	out.Groups = nil
+	tokenPath := model.NormalizeEntryPath(apitokens.EntryPath)
 	for _, path := range model.Groups {
-		if len(path) >= 2 && path[0] == "Root" && path[1] == "API Tokens" {
+		if hasPathPrefix(tokenPath, model.NormalizeEntryPath(path)) {
 			continue
 		}
 		out.Groups = append(out.Groups, path)

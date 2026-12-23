@@ -7,6 +7,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/tobischo/gokeepasslib/v3"
 )
 
 var ErrEntryNotFound = errors.New("entry not found")
@@ -63,9 +65,9 @@ type Model struct {
 	// Root-relative group records, copied on write. Identity follows the
 	// record when a group is moved, not the old path or session config.
 	groupRecords map[string]groupRecord
-	// Imported deletion evidence can rule out independent-folder matching.
+	// KDBX deletion evidence can rule out independent-folder matching.
 	// It does not authorize a deletion during synchronization.
-	deletedObjectIDs map[[16]byte]bool
+	deletedObjects map[gokeepasslib.UUID]time.Time
 }
 
 // Clone returns a deep copy whose entries and collection storage can be
@@ -79,7 +81,7 @@ func (m Model) Clone() Model {
 	clone.TemplatesPath = slices.Clone(m.TemplatesPath)
 	clone.RecycleBinPath = slices.Clone(m.RecycleBinPath)
 	clone.groupRecords = maps.Clone(m.groupRecords)
-	clone.deletedObjectIDs = maps.Clone(m.deletedObjectIDs)
+	clone.deletedObjects = maps.Clone(m.deletedObjects)
 	if len(m.Groups) == 0 {
 		clone.Groups = nil
 		return clone
@@ -582,6 +584,9 @@ func (m *Model) RenameGroup(path []string, newName string) error {
 	if len(path) == 0 {
 		return ErrEntryNotFound
 	}
+	if err := m.validateGroupSource(path); err != nil {
+		return err
+	}
 
 	path = m.groupEditPath(path)
 	newPath := append(clonePath(path[:len(path)-1]), newName)
@@ -610,8 +615,9 @@ func (m *Model) MoveGroup(path, parent []string) error {
 	if len(path) == 0 {
 		return ErrEntryNotFound
 	}
-	// Validate before an ordinary path can be translated into a special
-	// group's alias by groupEditPath.
+	if err := m.validateGroupSource(path); err != nil {
+		return err
+	}
 	destination := append(clonePath(parent), path[len(path)-1])
 	if err := m.validateGroupEditPath(destination, m.groupEditSection(path)); err != nil {
 		return err
@@ -699,10 +705,10 @@ func (m *Model) MoveTemplate(id string, path []string) error {
 }
 
 func (m *Model) DeleteGroup(path []string) error {
-	path = m.groupEditPath(path)
-	if m.isGroupAnchor(path) {
-		return ErrGroupAnchor
+	if err := m.validateGroupSource(path); err != nil {
+		return err
 	}
+	path = m.groupEditPath(path)
 	physical := m.persistedGroupPath(path)
 	if m.groupHasEntries(physical) || m.hasGroupDescendant(physical) {
 		return ErrGroupNotEmpty
@@ -712,6 +718,11 @@ func (m *Model) DeleteGroup(path []string) error {
 		if slices.Equal(m.Groups[i], path) {
 			m.Groups = slices.Clone(m.Groups)
 			m.Groups = append(m.Groups[:i], m.Groups[i+1:]...)
+			if m.groupRecords != nil {
+				record := m.groupRecords[logicalGroupKey(physical[1:])]
+				m.deletedObjects = maps.Clone(m.deletedObjects)
+				m.deletedObjects = rememberDeletion(m.deletedObjects, record.uuid, time.Now().UTC().Truncate(time.Second))
+			}
 			m.refreshGroupRecords()
 			return nil
 		}

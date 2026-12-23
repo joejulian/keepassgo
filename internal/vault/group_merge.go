@@ -312,6 +312,8 @@ func projectGroupMerge(base, local, peer Model, placements map[gokeepasslib.UUID
 	if err != nil {
 		return GroupMerge{}, err
 	}
+	deleted := mergeDeletedObjects(local.deletedObjects, peer.deletedObjects)
+	l.deletedObjects, p.deletedObjects = deleted, deleted
 	b, err := projectGroupModel(base, local, placements, records, templates, recycle, false)
 	if err != nil {
 		return GroupMerge{}, err

@@ -1,6 +1,9 @@
 package apitokens
 
 import (
+	"bytes"
+	"errors"
+	"reflect"
 	"slices"
 	"testing"
 	"time"
@@ -106,6 +109,47 @@ func TestUpsertCreatesAndUpdatesVaultTokenEntry(t *testing.T) {
 	}
 	if got.ClientName != "rotated-client" || !got.Disabled {
 		t.Fatalf("Find() = %#v, want updated client name and disabled state", got)
+	}
+}
+
+func TestUpsertRejectsHiddenTokenPathUnderCustomRoot(t *testing.T) {
+	model := vault.Model{
+		RootGroupName: "Bellagio",
+		TemplatesPath: []string{"Bellagio", "API Tokens"},
+		Groups:        [][]string{{"keepass"}, {"Templates", "Staging"}},
+	}.WithGroupRecords()
+	before := model.Clone()
+	if err := Upsert(&model, Token{ID: "linus-radio"}); !errors.Is(err, vault.ErrReservedGroupPath) {
+		t.Errorf("Upsert(Linus radio under hidden Bellagio/API Tokens) = %v, want reserved path error", err)
+	}
+	if !reflect.DeepEqual(model, before) {
+		t.Error("Upsert on a reserved token path changed the model")
+	}
+}
+
+func TestUpsertSavesTokenDirectlyUnderCustomRoot(t *testing.T) {
+	model := vault.Model{
+		RootGroupName:  "Bellagio",
+		RecycleBinPath: []string{"Bellagio", "Root", "API Tokens"},
+		Groups:         [][]string{{"keepass"}, {"keepass", "Root"}, {"Recycle Bin"}},
+	}.WithGroupRecords()
+	if err := Upsert(&model, Token{ID: "linus-radio"}); err != nil {
+		t.Fatalf("Upsert(Linus radio under Bellagio/API Tokens) = %v, want success", err)
+	}
+	var encoded bytes.Buffer
+	if err := vault.SaveKDBX(&encoded, model, "Bellagio rehearsal"); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := vault.LoadKDBX(&encoded, "Bellagio rehearsal")
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry, err := reopened.EntryByID("linus-radio")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"Bellagio", "API Tokens"}; !slices.Equal(entry.Path, want) {
+		t.Errorf("reopened Linus radio path = %q, want %q", entry.Path, want)
 	}
 }
 
