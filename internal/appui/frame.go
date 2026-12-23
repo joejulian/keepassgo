@@ -1367,12 +1367,7 @@ func (u *ui) handleAttachmentAndCopyClicks(gtx layout.Context) {
 	for u.addAttachment.Clicked(gtx) {
 		u.runAction("add attachment", u.addAttachmentAction)
 	}
-	for u.replaceAttachment.Clicked(gtx) {
-		u.runAction("replace attachment", u.replaceAttachmentAction)
-	}
-	for u.removeAttachment.Clicked(gtx) {
-		u.runAction("remove attachment", u.removeAttachmentAction)
-	}
+	u.handleAttachmentMutationClicks(gtx)
 	for u.exportAttachment.Clicked(gtx) {
 		if u.chooseAttachmentExport != nil {
 			u.startAttachmentExport()
@@ -1398,6 +1393,43 @@ func (u *ui) handleAttachmentAndCopyClicks(gtx layout.Context) {
 	for u.restoreHistory.Clicked(gtx) {
 		u.runAction("restore history", u.restoreSelectedHistoryAction)
 	}
+}
+
+func (u *ui) handleAttachmentMutationClicks(gtx layout.Context) {
+	ambiguous := false
+	run := func(label string, action func() error) {
+		if ambiguous {
+			return
+		}
+		// Rows normally consume clicks during layout, after these buttons.
+		// The row tags can veto a mutation, but cannot select its target here.
+		if u.chooseAttachmentExport != nil && u.discardAttachmentRowClicks(gtx) {
+			ambiguous = true
+			u.attachmentSelection = attachmentRowSelection{}
+			u.cancelAttachmentExport()
+			u.runAction(label, func() error {
+				return errors.New("Select the attachment row again before replacing or removing it.")
+			})
+			return
+		}
+		u.runAction(label, action)
+	}
+	for u.replaceAttachment.Clicked(gtx) {
+		run("replace attachment", u.replaceAttachmentAction)
+	}
+	for u.removeAttachment.Clicked(gtx) {
+		run("remove attachment", u.removeAttachmentAction)
+	}
+}
+
+func (u *ui) discardAttachmentRowClicks(gtx layout.Context) bool {
+	clicked := false
+	for _, row := range u.attachmentRowClicks {
+		for row.Clicked(gtx) {
+			clicked = true
+		}
+	}
+	return clicked
 }
 
 func (u *ui) handleGroupClicks(gtx layout.Context) {

@@ -98,7 +98,6 @@ func TestAndroidAttachmentExportFromReadOnlyPanel(t *testing.T) {
 		pickerName <- proposed
 		return doc, nil
 	}
-	wakes := attachmentExportWakes(u)
 	var router input.Router
 	var ops op.Ops
 	frame := func() []input.SemanticNode {
@@ -139,6 +138,10 @@ func TestAndroidAttachmentExportFromReadOnlyPanel(t *testing.T) {
 	if warning.Empty() || warning.Max.Y > button.Min.Y {
 		t.Errorf("read-only attachment save button bounds %v and plaintext warning bounds %v, want a warning above the button", button, warning)
 	}
+	// Start listening after row selection's UI invalidation. Consume the
+	// picker-ready wake before approving the write, so completion has its
+	// own wake even when the provider returns immediately.
+	wakes := attachmentExportWakes(u)
 	center := button.Min.Add(button.Size().Div(2))
 	pos := f32.Pt(float32(center.X), float32(center.Y))
 	router.Queue(
@@ -151,8 +154,14 @@ func TestAndroidAttachmentExportFromReadOnlyPanel(t *testing.T) {
 	}
 	waitForAttachmentExport(t, wakes)
 	u.processAttachmentExport()
+	if u.attachmentExport == nil || !u.attachmentExport.approved {
+		t.Fatal("processAttachmentExport() after picker readiness did not approve the read-only export")
+	}
 	waitForAttachmentExport(t, wakes)
 	u.processAttachmentExport()
+	if u.attachmentExport != nil {
+		t.Fatal("processAttachmentExport() after worker completion did not finish the read-only export")
+	}
 	if doc.writes != 1 || !bytes.Equal(doc.exported, payload) || u.editingEntry || u.state.Dirty {
 		t.Errorf("read-only export produced %d writes, bytes %q, editing=%t, dirty=%t; want one write of %q without editing or dirty state",
 			doc.writes, doc.exported, u.editingEntry, u.state.Dirty, payload)
