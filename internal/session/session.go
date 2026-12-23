@@ -43,8 +43,8 @@ type Manager struct {
 	remoteClient  *webdav.Client
 	remotePath    string
 	remoteVersion webdav.Version
-	// An adopted push uses conditional writes even if the server only
-	// supplies an ETag on GET.
+	// Adopted targets and targets that supplied a strong ETag must keep
+	// using conditional writes, even when PUT omits the next strong tag.
 	requireRemoteETag bool
 	lastRemotePush    *remotePushRevision
 	warning           string
@@ -80,6 +80,9 @@ type PreparedRemoteOpen struct {
 	VaultRoot     string
 	RemoteVersion webdav.Version
 	Warning       string
+
+	// A compatibility repair may replace the GET revision with an untagged PUT.
+	requireRemoteETag bool
 }
 
 type PreparedUnlock struct {
@@ -345,8 +348,16 @@ func (m *Manager) SaveRemote() error {
 	}
 
 	m.setPersistedBytes(encoded)
-	m.remoteVersion = version
+	m.recordRemoteWrite(expected, version)
 	return nil
+}
+
+// recordRemoteWrite tracks the new image's tag without dropping the obligation
+// to use a strong validator when the server stops returning one on PUT.
+func (m *Manager) recordRemoteWrite(expected, written webdav.Version) {
+	m.requireRemoteETag = m.requireRemoteETag ||
+		isStrongWebDAVETag(expected.ETag) || isStrongWebDAVETag(written.ETag)
+	m.remoteVersion = written
 }
 
 func (m *Manager) expectedRemoteWriteVersion() (webdav.Version, error) {
@@ -469,6 +480,7 @@ func (m *Manager) ApplyPreparedSynchronization(prepared PreparedSynchronization)
 		m.encoded = prepared.manager.encoded
 		m.baseline = prepared.manager.baseline
 		m.remoteVersion = prepared.manager.remoteVersion
+		m.requireRemoteETag = prepared.manager.requireRemoteETag
 		m.lockedSettings = prepared.manager.SecuritySettings()
 		return
 	}
@@ -887,12 +899,14 @@ func PrepareRemoteOpen(client webdav.Client, path string, key vault.MasterKey) (
 		return PreparedRemoteOpen{}, fmt.Errorf("decode remote %s: %w", path, err)
 	}
 	logVaultModel("vault opened", "open", "webdav", model)
+	requireRemoteETag := isStrongWebDAVETag(version.ETag)
 	warning := normalizationWarning(config)
 	if needsCompatibilityRepair(config) {
 		logVaultModel("vault compatibility repair started", "open", "webdav", model)
 		migrated, err := encodeModelWithConfig(model, key, config)
+		var written webdav.Version
 		if err == nil {
-			version, err = client.Save(path, bytes.NewReader(migrated), version)
+			written, err = client.Save(path, bytes.NewReader(migrated), version)
 		}
 		if err != nil {
 			slog.Warn("vault compatibility repair could not be saved", "source", "webdav")
@@ -900,6 +914,7 @@ func PrepareRemoteOpen(client webdav.Client, path string, key vault.MasterKey) (
 		} else {
 			logVaultModel("vault compatibility repair saved", "open", "webdav", model)
 			content = migrated
+			version = written
 			config.LegacyMultiRootTree = false
 			config.InvalidRecycleRootTree = false
 			config.EntryIDRepairs = 0
@@ -916,6 +931,8 @@ func PrepareRemoteOpen(client webdav.Client, path string, key vault.MasterKey) (
 		VaultRoot:     vaultview.KeepassRoot,
 		RemoteVersion: version,
 		Warning:       warning,
+
+		requireRemoteETag: requireRemoteETag,
 	}, nil
 }
 
@@ -985,7 +1002,7 @@ func (m *Manager) ApplyPreparedRemoteOpen(prepared PreparedRemoteOpen) {
 	m.remoteClient = &prepared.Client
 	m.remotePath = prepared.Path
 	m.remoteVersion = prepared.RemoteVersion
-	m.requireRemoteETag = false
+	m.requireRemoteETag = prepared.requireRemoteETag || isStrongWebDAVETag(prepared.RemoteVersion.ETag)
 	m.lastRemotePush = nil
 	m.path = ""
 	m.warning = prepared.Warning
@@ -1183,7 +1200,7 @@ func (m *Manager) synchronizeRemote() error {
 	m.model = merged
 	m.config = config
 	m.setPersistedBytes(encoded.Bytes())
-	m.remoteVersion = nextVersion
+	m.recordRemoteWrite(version, nextVersion)
 	m.locked = false
 	return nil
 }
@@ -1337,7 +1354,7 @@ func (m *Manager) persistMergedToCurrentSource(merged vault.Model) error {
 			}
 			version = fetched
 		}
-		m.remoteVersion = version
+		m.recordRemoteWrite(expected, version)
 	case m.path != "":
 		if err := os.MkdirAll(filepath.Dir(m.path), 0o700); err != nil {
 			return fmt.Errorf("create parent dir for %s: %w", m.path, err)
