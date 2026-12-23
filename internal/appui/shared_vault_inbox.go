@@ -92,11 +92,21 @@ func (inbox *sharedVaultInbox) next() *sharedVaultOffer {
 	if inbox.dir != "" {
 		// Absent is normal before the first Android share.
 		entries, _ = os.ReadDir(inbox.dir)
-		for _, entry := range entries {
-			if strings.HasSuffix(entry.Name(), ".item"+sharedCompletionSuffix) {
-				path := filepath.Join(inbox.dir, strings.TrimSuffix(entry.Name(), sharedCompletionSuffix))
-				return &sharedVaultOffer{path: path, name: defaultSharedName, completing: true}
-			}
+	}
+	if offer := inbox.pendingCompletion(entries); offer != nil {
+		return offer
+	}
+	if offer := inbox.nextPublishedOffer(entries); offer != nil {
+		return offer
+	}
+	return inbox.legacyOffer()
+}
+
+func (inbox *sharedVaultInbox) pendingCompletion(entries []os.DirEntry) *sharedVaultOffer {
+	for _, entry := range entries {
+		if strings.HasSuffix(entry.Name(), ".item"+sharedCompletionSuffix) {
+			path := filepath.Join(inbox.dir, strings.TrimSuffix(entry.Name(), sharedCompletionSuffix))
+			return &sharedVaultOffer{path: path, name: defaultSharedName, completing: true}
 		}
 	}
 	if inbox.legacy != "" {
@@ -104,26 +114,32 @@ func (inbox *sharedVaultInbox) next() *sharedVaultOffer {
 			return &sharedVaultOffer{path: inbox.legacy, name: defaultSharedName, legacy: true, completing: true}
 		}
 	}
-	if inbox.dir != "" {
-		for _, entry := range entries {
-			if !entry.Type().IsRegular() || !strings.HasSuffix(entry.Name(), ".item") {
-				continue
-			}
-			path := filepath.Join(inbox.dir, entry.Name())
-			offer := &sharedVaultOffer{path: path, name: defaultSharedName}
-			if info, err := entry.Info(); err == nil {
-				offer.source, _ = sharedIdentity(info)
-			}
-			if file, err := os.Open(path); err == nil {
-				name, err := readSharedVaultName(file)
-				_ = file.Close() // Read-only metadata.
-				if err == nil {
-					offer.name = name
-				}
-			}
-			return offer
+	return nil
+}
+
+func (inbox *sharedVaultInbox) nextPublishedOffer(entries []os.DirEntry) *sharedVaultOffer {
+	for _, entry := range entries {
+		if !entry.Type().IsRegular() || !strings.HasSuffix(entry.Name(), ".item") {
+			continue
 		}
+		path := filepath.Join(inbox.dir, entry.Name())
+		offer := &sharedVaultOffer{path: path, name: defaultSharedName}
+		if info, err := entry.Info(); err == nil {
+			offer.source, _ = sharedIdentity(info)
+		}
+		if file, err := os.Open(path); err == nil {
+			name, err := readSharedVaultName(file)
+			_ = file.Close() // Read-only metadata.
+			if err == nil {
+				offer.name = name
+			}
+		}
+		return offer
 	}
+	return nil
+}
+
+func (inbox *sharedVaultInbox) legacyOffer() *sharedVaultOffer {
 	if inbox.legacy != "" {
 		if info, err := os.Lstat(inbox.legacy); err == nil && info.Mode().IsRegular() {
 			id, _ := sharedIdentity(info)

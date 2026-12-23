@@ -156,85 +156,19 @@ func reserveShareCompletion(path string, source sharedFileIdentity, legacy bool,
 		return c, err
 	}
 	defer file.Close()
-	info, err := file.Stat()
+	name, content, err := c.readReservationSource(file, path, source, legacy, legacyName)
 	if err != nil {
-		return c, err
-	}
-	c.Source, err = sharedIdentity(info)
-	if err != nil {
-		return c, err
-	}
-	if c.Source != source {
-		return c, errShareInvariant
-	}
-	name := defaultSharedName
-	if !legacy {
-		name, err = readSharedVaultName(file)
-		if err != nil {
-			return c, err
-		}
-	}
-	if legacyName != "" {
-		if info, err := os.Lstat(legacyName); err == nil && info.Mode().IsRegular() {
-			id, err := sharedIdentity(info)
-			if err != nil {
-				return c, err
-			}
-			c.LegacyName = &id
-		} else if err != nil && !errors.Is(err, os.ErrNotExist) {
-			return c, err
-		}
-	}
-	content, err := io.ReadAll(io.LimitReader(file, maxSharedVaultBytes+1))
-	if err != nil {
-		return c, err
-	}
-	if len(content) == 0 || len(content) > maxSharedVaultBytes {
-		return c, errors.New("invalid shared vault size")
-	}
-	if err := verifyShareFile(path, c.Source); err != nil {
 		return c, err
 	}
 	if err := ensureShareDirectory(dir); err != nil {
 		return c, err
 	}
-	ext := filepath.Ext(name)
-	stem := strings.TrimSuffix(name, ext)
-	excluded := make(map[string]bool, len(recents))
-	for _, recent := range recents {
-		if absolute, err := filepath.Abs(recent); err == nil {
-			excluded[absolute] = true
-		}
-	}
-	absoluteDir, err := filepath.Abs(dir)
+	c.Target, err = availableShareTarget(dir, name, recents)
 	if err != nil {
 		return c, err
 	}
-	for n := 2; ; n++ {
-		c.Target = filepath.Join(dir, name)
-		if !excluded[filepath.Join(absoluteDir, name)] {
-			if _, err := os.Lstat(c.Target); errors.Is(err, os.ErrNotExist) {
-				break
-			} else if err != nil {
-				return c, err
-			}
-		}
-		suffix := fmt.Sprintf("-%d%s", n, ext)
-		name = stem + suffix
-		if len(name) > maxSharedVaultName {
-			name = fmt.Sprintf("shared-vault-%d%s", n, ext)
-		}
-	}
-	c.Stage, info, err = stageShareFile(dir, ".share-output-", content)
-	if err != nil {
+	if err := c.stageReservationOutput(dir, content); err != nil {
 		return c, err
-	}
-	c.Output, err = sharedIdentity(info)
-	if err == nil {
-		err = syncShareDirectory(dir)
-	}
-	if err != nil {
-		return c, errors.Join(err, os.Remove(c.Stage))
 	}
 	if err := c.save(path, renameSharedVaultNoReplace); err != nil {
 		// The journal rename may have succeeded before a directory sync
@@ -247,6 +181,109 @@ func reserveShareCompletion(path string, source sharedFileIdentity, legacy bool,
 	return c, nil
 }
 
+func (c *sharedVaultCompletion) readReservationSource(file *os.File, path string, source sharedFileIdentity, legacy bool, legacyName string) (string, []byte, error) {
+	info, err := file.Stat()
+	if err != nil {
+		return "", nil, err
+	}
+	c.Source, err = sharedIdentity(info)
+	if err != nil {
+		return "", nil, err
+	}
+	if c.Source != source {
+		return "", nil, errShareInvariant
+	}
+	name := defaultSharedName
+	if !legacy {
+		name, err = readSharedVaultName(file)
+		if err != nil {
+			return "", nil, err
+		}
+	}
+	c.LegacyName, err = legacyShareMetadataIdentity(legacyName)
+	if err != nil {
+		return "", nil, err
+	}
+	content, err := io.ReadAll(io.LimitReader(file, maxSharedVaultBytes+1))
+	if err != nil {
+		return "", nil, err
+	}
+	if len(content) == 0 || len(content) > maxSharedVaultBytes {
+		return "", nil, errors.New("invalid shared vault size")
+	}
+	if err := verifyShareFile(path, c.Source); err != nil {
+		return "", nil, err
+	}
+	return name, content, nil
+}
+
+func legacyShareMetadataIdentity(path string) (*sharedFileIdentity, error) {
+	if path == "" {
+		return nil, nil
+	}
+	info, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, nil
+	}
+	id, err := sharedIdentity(info)
+	if err != nil {
+		return nil, err
+	}
+	return &id, nil
+}
+
+func availableShareTarget(dir, name string, recents []string) (string, error) {
+	ext := filepath.Ext(name)
+	stem := strings.TrimSuffix(name, ext)
+	excluded := make(map[string]bool, len(recents))
+	for _, recent := range recents {
+		if absolute, err := filepath.Abs(recent); err == nil {
+			excluded[absolute] = true
+		}
+	}
+	absoluteDir, err := filepath.Abs(dir)
+	if err != nil {
+		return "", err
+	}
+	for n := 2; ; n++ {
+		target := filepath.Join(dir, name)
+		if !excluded[filepath.Join(absoluteDir, name)] {
+			if _, err := os.Lstat(target); errors.Is(err, os.ErrNotExist) {
+				return target, nil
+			} else if err != nil {
+				return target, err
+			}
+		}
+		suffix := fmt.Sprintf("-%d%s", n, ext)
+		name = stem + suffix
+		if len(name) > maxSharedVaultName {
+			name = fmt.Sprintf("shared-vault-%d%s", n, ext)
+		}
+	}
+}
+
+func (c *sharedVaultCompletion) stageReservationOutput(dir string, content []byte) error {
+	stage, info, err := stageShareFile(dir, ".share-output-", content)
+	c.Stage = stage
+	if err != nil {
+		return err
+	}
+	c.Output, err = sharedIdentity(info)
+	if err == nil {
+		err = syncShareDirectory(dir)
+	}
+	if err != nil {
+		return errors.Join(err, os.Remove(c.Stage))
+	}
+	return nil
+}
+
 func (c sharedVaultCompletion) publish(path string) error {
 	if c.Abandoned {
 		return errShareInvariant
@@ -255,7 +292,7 @@ func (c sharedVaultCompletion) publish(path string) error {
 	if err := syncShareDirectory(filepath.Dir(path)); err != nil {
 		return err
 	}
-	if err := verifyShareFile(path, c.Source); err != nil && !(c.Recorded && errors.Is(err, os.ErrNotExist)) {
+	if err := verifyShareFile(path, c.Source); err != nil && (!c.Recorded || !errors.Is(err, os.ErrNotExist)) {
 		return fmt.Errorf("verify inbox source: %w", err)
 	}
 	err := verifyShareFile(c.Target, c.Output)
@@ -277,24 +314,12 @@ func (c sharedVaultCompletion) publish(path string) error {
 func (c sharedVaultCompletion) cleanup(path, legacyName string) error {
 	remove := removeVerifiedShareFile
 	if c.Abandoned {
-		// Never touch Target, even if it now has the expected identity.
 		remove = removeOwnedShareFile
-		if err := remove(c.Stage, c.Output); err != nil {
-			return fmt.Errorf("remove abandoned stage: %w", err)
-		}
-		if err := syncShareDirectory(filepath.Dir(c.Stage)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		if err := c.cleanupAbandonedStage(); err != nil {
 			return err
 		}
-	} else {
-		if !c.Recorded {
-			return errShareInvariant
-		}
-		if err := verifyShareFile(c.Target, c.Output); err != nil {
-			return fmt.Errorf("verify output before cleanup: %w", err)
-		}
-		if err := verifyShareFile(path, c.Source); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return fmt.Errorf("verify source before cleanup: %w", err)
-		}
+	} else if err := c.verifyRecordedImport(path); err != nil {
+		return err
 	}
 	if c.LegacyName != nil {
 		if legacyName == "" || filepath.Dir(legacyName) != filepath.Dir(path) {
@@ -307,6 +332,34 @@ func (c sharedVaultCompletion) cleanup(path, legacyName string) error {
 	if err := remove(path, c.Source); err != nil {
 		return fmt.Errorf("remove completed inbox item: %w", err)
 	}
+	return c.retireCompletionJournal(path)
+}
+
+func (c sharedVaultCompletion) cleanupAbandonedStage() error {
+	// Never touch Target, even if it now has the expected identity.
+	if err := removeOwnedShareFile(c.Stage, c.Output); err != nil {
+		return fmt.Errorf("remove abandoned stage: %w", err)
+	}
+	if err := syncShareDirectory(filepath.Dir(c.Stage)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
+func (c sharedVaultCompletion) verifyRecordedImport(path string) error {
+	if !c.Recorded {
+		return errShareInvariant
+	}
+	if err := verifyShareFile(c.Target, c.Output); err != nil {
+		return fmt.Errorf("verify output before cleanup: %w", err)
+	}
+	if err := verifyShareFile(path, c.Source); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("verify source before cleanup: %w", err)
+	}
+	return nil
+}
+
+func (c sharedVaultCompletion) retireCompletionJournal(path string) error {
 	dir := filepath.Dir(path)
 	if err := syncShareDirectory(dir); err != nil {
 		return err
