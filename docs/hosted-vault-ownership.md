@@ -68,13 +68,30 @@ only from that publication or an exact successor produced by its own approval
 write. Both browser RPCs recheck version, cancellation, and token expiry
 before returning results.
 
-The other RPCs remain `Unimplemented`. On an unlocked publication, a
-remembered browser or lifecycle decision edits only the requesting token's
-policy field through the version-checked mutation seam. This is a dirty model
-update, not a separate save. The adapter must return the exact committed
-version so a remembered allow cannot continue on an unrelated revision.
-Remembered decisions on locked publications remain `Unimplemented`.
+The [read handlers](../internal/api/hosted_read.go) support `ListEntries`,
+`ListGroups`, `ListEntryHistory`, `ListTemplates`, `ListAttachments`, and
+`DownloadAttachment`. They plan authorization from one publication and drop
+the decoded model before approval waits. They project results from the
+checked publication or its exact approval-write successor. A final check
+verifies the version, request cancellation, and token expiry.
+Search prefers matches with existing allows. A search approval applies within
+the prompted group and respects explicit denies on descendant groups.
+
+A remembered decision on an unlocked publication edits only the requesting
+token's policy field through the version-checked mutation seam. This edit
+marks the model dirty. The adapter returns the exact committed version to the
+request. Remembered decisions on locked publications remain `Unimplemented`.
 [StartHost](../internal/api/host.go) continues to use the legacy service.
+
+The dormant service returns `Unimplemented` for these remaining RPCs:
+
+- Remote lifecycle: `OpenRemoteVault`.
+- Group changes: `CreateGroup`, `RenameGroup`, `DeleteGroup`.
+- Entry and history changes: `UpsertEntry`, `DeleteEntry`, `RestoreEntry`,
+  `RestoreEntryHistory`.
+- Template changes: `UpsertTemplate`, `DeleteTemplate`, `InstantiateTemplate`.
+- Attachment changes: `UploadAttachment`, `DeleteAttachment`.
+- Clipboard and generation: `CopyEntryField`, `GeneratePassword`.
 
 Use the existing bearer checks for locked status and the existing manage-vault
 policy for locked unlock. Apply expiry, revocation, deny rules, and prompts
