@@ -77,6 +77,119 @@ func TestUIAPITokenIssuePersistsInitialDisabledState(t *testing.T) {
 	}
 }
 
+func TestUIAPITokenIssueAutosaveFailureRetainsSecretAndAudit(t *testing.T) {
+	saveErr := errors.New("Bellagio vault save failed")
+	sess := &apiTokenIssueSession{saveErr: saveErr}
+	u := newUIWithState("desktop", sess, statePaths{})
+	u.state.AuditLog = apiaudit.New(10)
+	u.showAPITokensSection()
+	u.apiTokenName.SetText("Bellagio Console")
+	u.apiTokenClientName.SetText("Rusty's Crew")
+	u.runAction("issue API token", u.issueAPITokenAction)
+
+	token, ok := u.selectedAPIToken()
+	secret := u.selectedAPITokenSecret()
+	if !ok || token.Name != "Bellagio Console" || secret == "" {
+		t.Fatal("Issue with failed autosave did not select the applied token and present its secret")
+	}
+	if !u.state.Dirty || !strings.Contains(u.state.ErrorMessage, saveErr.Error()) ||
+		!strings.Contains(u.state.ErrorMessage, "Save Token") || strings.Contains(u.state.ErrorMessage, secret) {
+		t.Error("Issue with failed autosave must report the save error and retry action without revealing the secret and leave the vault dirty")
+	}
+	if len(sess.saves) != 0 {
+		t.Fatal("Issue with failed autosave unexpectedly persisted a vault")
+	}
+	if events := u.state.AuditLog.Events(); len(events) != 1 || events[0].Type != apiaudit.EventTokenIssued || events[0].TokenID != token.ID {
+		t.Error("Issue with failed autosave must audit the applied token exactly once")
+	}
+
+	sess.saveErr = nil
+	if err := u.saveAction(); err != nil {
+		t.Fatalf("Save vault after failed Issue: %v", err)
+	}
+	if len(sess.saves) != 1 || u.state.Dirty || u.selectedAPITokenSecret() != secret {
+		t.Fatal("Save vault retry did not persist once, clear dirty state, and retain the same one-time secret")
+	}
+	persisted, err := apitokens.Entries(sess.saves[0])
+	if err != nil || len(persisted) != 1 || persisted[0].ID != token.ID {
+		t.Fatal("Save vault retry did not persist exactly the originally issued token")
+	}
+	if _, err := apitokens.Authenticate(persisted, secret, token.CreatedAt); err != nil {
+		t.Error("Save vault retry persisted a token that did not authenticate with the original one-time secret")
+	}
+	if got := len(u.state.AuditLog.Events()); got != 1 {
+		t.Errorf("Save vault retry: got %d audit events, want only the original issuance", got)
+	}
+}
+
+func TestUIAPITokenRotateAutosaveFailureRetainsNewSecret(t *testing.T) {
+	sess := &apiTokenIssueSession{}
+	u := newUIWithState("desktop", sess, statePaths{})
+	u.state.AuditLog = apiaudit.New(10)
+	id := issueTestAPIToken(t, u, "Bellagio Console")
+	original := u.selectedAPITokenSecret()
+	saveErr := errors.New("Bellagio vault save failed")
+	sess.saveErr = saveErr
+	if err := u.rotateAPITokenAction(); !errors.Is(err, saveErr) {
+		t.Fatal("Rotate with failed autosave did not report the save error")
+	}
+	secret := u.selectedAPITokenSecret()
+	if secret == "" || secret == original || u.state.SelectedEntryID != id || !u.state.Dirty {
+		t.Fatal("Rotate with failed autosave did not retain the new secret for the same token and leave the vault dirty")
+	}
+	if events := u.state.AuditLog.Events(); len(events) != 2 || events[0].Type != apiaudit.EventTokenRotated || events[0].TokenID != id {
+		t.Error("Rotate with failed autosave must audit the applied rotation exactly once")
+	}
+
+	sess.saveErr = nil
+	if err := u.saveAPITokenAction(); err != nil {
+		t.Fatalf("Save Token after failed Rotate: %v", err)
+	}
+	if len(sess.saves) != 2 || u.state.Dirty || u.selectedAPITokenSecret() != secret {
+		t.Fatal("Save Token after failed Rotate did not persist the rotation once and retain the new secret")
+	}
+	persisted, err := apitokens.Entries(sess.saves[1])
+	if err != nil || len(persisted) != 1 || persisted[0].ID != id {
+		t.Fatal("Save Token after failed Rotate did not persist the same token")
+	}
+	if _, err := apitokens.Authenticate(persisted, secret, persisted[0].CreatedAt); err != nil {
+		t.Error("Save Token after failed Rotate persisted a token that did not authenticate with the new secret")
+	}
+}
+
+func TestUIAPITokenDisableAutosaveFailureRefreshesIdentityForSave(t *testing.T) {
+	sess := &apiTokenIssueSession{}
+	u := newUIWithState("desktop", sess, statePaths{})
+	id := issueTestAPIToken(t, u, "Bellagio Console")
+	identity := u.apiTokenIdentity
+	u.apiTokenName.SetText("Mirage Draft")
+
+	saveErr := errors.New("Bellagio vault save failed")
+	sess.saveErr = saveErr
+	frame, tap := tokenTestGUI(t, u)
+	tap("Disable", "Bellagio Console")
+	frame()
+
+	token, ok := u.selectedAPIToken()
+	if !ok || token.ID != id || !token.Disabled || !u.state.Dirty || !strings.Contains(u.state.ErrorMessage, saveErr.Error()) {
+		t.Fatal("Disable with failed autosave must apply to the selected token and leave the save error and dirty state")
+	}
+	if !u.apiTokenDisabled.Value || u.apiTokenName.Text() != token.Name || u.apiTokenIdentity == identity {
+		t.Error("Disable with failed autosave did not replace the stale editor identity with the applied token")
+	}
+
+	sess.saveErr = nil
+	tap("Save Token", "Bellagio Console")
+	frame()
+	if len(sess.saves) != 2 || u.state.Dirty {
+		t.Fatal("Save Token after failed Disable did not persist the vault and clear dirty state")
+	}
+	persisted, err := apitokens.Entries(sess.saves[1])
+	if err != nil || len(persisted) != 1 || persisted[0].ID != id || !persisted[0].Disabled || persisted[0].Name != token.Name {
+		t.Error("Save Token after failed Disable did not keep the same token disabled with its applied identity")
+	}
+}
+
 func TestUIAPITokenRevokeClearsPresentedSecret(t *testing.T) {
 	u := newUIWithState("desktop", &uiSession{}, statePaths{})
 	u.showAPITokensSection()

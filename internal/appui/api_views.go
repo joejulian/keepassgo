@@ -167,13 +167,16 @@ func (u *ui) issueAPITokenAction() error {
 		ExpiresAt:  expiresAt,
 		Disabled:   u.apiTokenDisabled.Value,
 	}, u.now())
-	if err != nil {
+	if token.ID == "" {
 		return err
 	}
 	u.state.SelectedEntryID = token.ID
 	u.apiTokenSecret, u.apiTokenSecretID = secret, token.ID
 	u.resetAPIPolicyComposer()
 	u.loadSelectedAPITokenIntoEditor()
+	if err != nil {
+		return fmt.Errorf("API token issued in memory; use Save Token to retry saving: %w", err)
+	}
 	return nil
 }
 
@@ -195,21 +198,24 @@ func (u *ui) saveAPITokenAction() error {
 
 func (u *ui) rotateAPITokenAction() error {
 	token, secret, err := u.state.RotateAPIToken(strings.TrimSpace(u.state.SelectedEntryID), u.now())
-	if err != nil {
+	if token.ID == "" {
 		return err
 	}
 	u.state.SelectedEntryID = token.ID
 	u.apiTokenSecret, u.apiTokenSecretID = secret, token.ID
 	u.loadSelectedAPITokenIntoEditor()
+	if err != nil {
+		return fmt.Errorf("API token rotated in memory; use Save Token to retry saving: %w", err)
+	}
 	return nil
 }
 
 func (u *ui) disableAPITokenAction() error {
-	if err := u.state.DisableAPIToken(strings.TrimSpace(u.state.SelectedEntryID)); err != nil {
-		return err
+	applied, err := u.state.DisableAPIToken(strings.TrimSpace(u.state.SelectedEntryID))
+	if applied {
+		u.loadSelectedAPITokenIntoEditor()
 	}
-	u.loadSelectedAPITokenIntoEditor()
-	return nil
+	return err
 }
 
 func (u *ui) revokeAPITokenAction() error {

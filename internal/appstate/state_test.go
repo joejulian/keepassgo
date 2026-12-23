@@ -139,8 +139,8 @@ func TestIssueRotateDisableRevokeAndDeleteAPIToken(t *testing.T) {
 		t.Fatalf("RotateAPIToken() = %#v, %q, want same id and new secret", rotated, rotatedSecret)
 	}
 
-	if err := state.DisableAPIToken(issued.ID); err != nil {
-		t.Fatalf("DisableAPIToken() error = %v", err)
+	if applied, err := state.DisableAPIToken(issued.ID); err != nil || !applied {
+		t.Fatalf("DisableAPIToken() applied = %t, error = %v; want true, nil", applied, err)
 	}
 	if applied, err := state.RevokeAPIToken(issued.ID, now.Add(2*time.Hour)); err != nil || !applied {
 		t.Fatalf("RevokeAPIToken() applied = %t, error = %v; want true, nil", applied, err)
