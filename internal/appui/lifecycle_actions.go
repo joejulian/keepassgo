@@ -12,7 +12,6 @@ import (
 	"strings"
 
 	"gioui.org/layout"
-	"gioui.org/x/explorer"
 	"git.julianfamily.org/keepassgo/internal/appstate"
 	"git.julianfamily.org/keepassgo/internal/session"
 	"git.julianfamily.org/keepassgo/internal/vault"
@@ -706,9 +705,6 @@ func (u *ui) startChooseSyncLocalSourceAction() {
 	u.runBackgroundAction("choose sync file", func() (func() error, error) {
 		file, err := u.fileExplorer.ChooseFile(".kdbx")
 		if err != nil {
-			if errors.Is(err, explorer.ErrUserDecline) {
-				return func() error { return nil }, nil
-			}
 			return nil, err
 		}
 		defer file.Close()
@@ -755,9 +751,6 @@ func (u *ui) startChooseVaultPathAction() {
 	u.runBackgroundAction("choose vault file", func() (func() error, error) {
 		file, err := u.fileExplorer.ChooseFile(".kdbx")
 		if err != nil {
-			if errors.Is(err, explorer.ErrUserDecline) {
-				return func() error { return nil }, nil
-			}
 			return nil, err
 		}
 		defer file.Close()
@@ -779,9 +772,6 @@ func (u *ui) startImportSharedVaultAction() {
 	u.runBackgroundAction("import shared vault", func() (func() error, error) {
 		file, err := u.fileExplorer.ChooseFile(".kdbx")
 		if err != nil {
-			if errors.Is(err, explorer.ErrUserDecline) {
-				return func() error { return nil }, nil
-			}
 			return nil, err
 		}
 		defer file.Close()
