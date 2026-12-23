@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"gioui.org/widget"
+	"gioui.org/x/explorer"
 	"git.julianfamily.org/keepassgo/internal/appstate"
 	"git.julianfamily.org/keepassgo/internal/autofillcache"
 	"git.julianfamily.org/keepassgo/internal/session"
@@ -1587,6 +1588,9 @@ func (u *ui) applyBackgroundResult(result backgroundActionResult) {
 	u.activeBackgroundAction = 0
 	u.loadingMessage = ""
 	u.loadingActionLabel = ""
+	if errors.Is(result.err, explorer.ErrUserDecline) {
+		return
+	}
 	if result.err != nil {
 		u.state.ErrorMessage = u.describeActionError(result.label, result.err)
 		if strings.HasPrefix(result.label, "open ") {
