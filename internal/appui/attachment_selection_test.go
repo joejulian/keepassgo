@@ -83,10 +83,11 @@ func TestAndroidAttachmentMutationsRejectSameFrameRowClick(t *testing.T) {
 		t.Run(tt.button, func(t *testing.T) {
 			u, sess, _ := newAndroidAttachmentMutationUI(t)
 			var router input.Router
-			// Render the real phone editor without the outer split and scroller
-			// so the attachment rows and actions are available in one frame.
-			gtx := entrySwitchContext(u, image.Pt(460, 1600))
+			// The real phone editor is a vertical list item. Match Gio's
+			// list-item main-axis constraint while keeping the phone width.
+			gtx := entrySwitchContext(u, image.Pt(460, 1_000_000))
 			gtx.Source = router.Source()
+			var panel layout.Dimensions
 			frame := func() {
 				gtx.Reset()
 				viewport := clip.Rect{Max: gtx.Constraints.Max}.Push(gtx.Ops)
@@ -95,13 +96,14 @@ func TestAndroidAttachmentMutationsRejectSameFrameRowClick(t *testing.T) {
 				// the editor layout can consume attachment row clicks.
 				u.handleEntryInputUpdates(gtx)
 				u.handleAttachmentAndCopyClicks(gtx)
-				u.entryEditorPanel(gtx)
+				panel = u.entryEditorPanel(gtx)
 				viewport.Pop()
 				router.Frame(gtx.Ops)
 			}
 			tap := func(label string, row bool) {
 				t.Helper()
-				for _, node := range router.AppendSemantics(nil) {
+				nodes := router.AppendSemantics(nil)
+				for _, node := range nodes {
 					if node.Desc.Class != semantic.Button || node.Desc.Gestures&input.ClickGesture == 0 || node.Desc.Disabled || node.Desc.Bounds.Empty() {
 						continue
 					}
@@ -134,7 +136,17 @@ func TestAndroidAttachmentMutationsRejectSameFrameRowClick(t *testing.T) {
 					tapPhoneViewport(&router, pos)
 					return
 				}
-				t.Fatalf("layout(Mirage attachment editor): no hittable control labeled %q", label)
+				for _, node := range nodes {
+					if node.Desc.Class == semantic.Button || node.Desc.Label == label {
+						t.Logf("control %q: id=%v parent=%v class=%v gestures=%v disabled=%t bounds=%v",
+							node.Desc.Label, node.ID, node.ParentID, node.Desc.Class, node.Desc.Gestures, node.Desc.Disabled, node.Desc.Bounds)
+						for _, child := range node.Children {
+							t.Logf("child %q: id=%v bounds=%v", child.Desc.Label, child.ID, child.Desc.Bounds)
+						}
+					}
+				}
+				t.Fatalf("layout(Mirage attachment editor): no hittable control labeled %q; panel=%v, viewport=%v, rows=%q",
+					label, panel.Size, gtx.Constraints, u.selectedAttachmentNames())
 			}
 
 			frame()
