@@ -89,6 +89,50 @@ func TestIndependentGroupMergeRejectsDivergentMetadata(t *testing.T) {
 	}
 }
 
+func TestIndependentGroupMergeAllowsUnrelatedBaselineDeletion(t *testing.T) {
+	base, peer := independentGroupModels()
+	root := []string{keepassRoot}
+	if err := base.CreateGroup(root, "Temporary"); err != nil {
+		t.Fatalf("CreateGroup(%q, Temporary) = %v, want success", root, err)
+	}
+	local := base.Clone()
+	if err := local.DeleteGroup([]string{keepassRoot, "Temporary"}); err != nil {
+		t.Fatalf("DeleteGroup(keepass/Temporary) = %v, want success", err)
+	}
+
+	tree, err := ReconcileGroupTrees(base, local, peer, false)
+	if err != nil {
+		t.Fatalf("ReconcileGroupTrees(unrelated Temporary deletion, independent Crew) = %v, want success", err)
+	}
+	for _, model := range []Model{tree.Local, tree.Peer} {
+		for _, path := range [][]string{{"Crew"}, {"Crew", "Loading Dock"}} {
+			key := logicalGroupKey(path)
+			if got, want := model.groupRecords[key].uuid, peer.groupRecords[key].uuid; got != want {
+				t.Errorf("ReconcileGroupTrees(%q) UUID = %x, want peer UUID %x", path, got, want)
+			}
+		}
+		key := logicalGroupKey([]string{"Temporary"})
+		if _, found := model.groupRecords[key]; found {
+			t.Error("ReconcileGroupTrees(unrelated Temporary deletion) kept Temporary, want no group")
+		}
+		if !model.hasDeletion(base.groupRecords[key].uuid) {
+			t.Error("ReconcileGroupTrees(unrelated Temporary deletion) lost the Temporary tombstone, want retained")
+		}
+	}
+}
+
+func TestIndependentGroupMergeRejectsMovedGroupAtMatchingDestination(t *testing.T) {
+	base := Model{Groups: [][]string{{keepassRoot, "Temporary"}}}.WithGroupRecords()
+	local := base.Clone()
+	if err := local.RenameGroup([]string{keepassRoot, "Temporary"}, "Crew"); err != nil {
+		t.Fatalf("RenameGroup(keepass/Temporary, Crew) = %v, want success", err)
+	}
+	_, peer := independentGroupModels()
+	if _, err := ReconcileGroupTrees(base, local, peer, false); !errors.Is(err, ErrGroupIdentityConflict) {
+		t.Errorf("ReconcileGroupTrees(Temporary renamed to independent Crew) = %v, want identity conflict", err)
+	}
+}
+
 func TestIndependentGroupMergeRejectsKnownReplacement(t *testing.T) {
 	local, peer := independentGroupModels()
 	base := local.Clone()

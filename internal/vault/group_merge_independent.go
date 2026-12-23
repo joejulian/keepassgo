@@ -31,14 +31,16 @@ func reconcileIndependentGroupTrees(base, local, peer Model, localIDs, peerIDs m
 // created folders, not a rule for inferring identity within a vault lineage.
 // Keep the peer's UUID so a pull can be repeated without rewriting the source.
 func independentGroupAliases(base, local, peer Model, localIDs, peerIDs map[gokeepasslib.UUID]placedGroup) map[gokeepasslib.UUID]gokeepasslib.UUID {
-	if !independentGroupLineages(local, peer, localIDs, peerIDs) ||
-		knownGroupReplacement(base, local, peerIDs) || knownGroupReplacement(base, peer, localIDs) {
+	if !independentGroupLineages(local, peer, localIDs, peerIDs) {
 		return nil
 	}
+	blocked := make(map[string]bool)
+	markGroupReplacementPaths(blocked, base, local, localIDs, peerIDs)
+	markGroupReplacementPaths(blocked, base, peer, peerIDs, localIDs)
 	aliases := make(map[gokeepasslib.UUID]gokeepasslib.UUID)
 	var localEntries, peerEntries map[[16]byte]bool
 	for _, key := range slices.Sorted(maps.Keys(local.groupRecords)) {
-		if !canAliasGroupAt(local, peer, key, aliases) {
+		if blocked[key] || !canAliasGroupAt(local, peer, key, aliases) {
 			continue
 		}
 		left, right := local.groupRecords[key].uuid, peer.groupRecords[key].uuid
@@ -90,19 +92,26 @@ func canAliasGroupAt(local, peer Model, key string, aliases map[gokeepasslib.UUI
 		compatibleFolderMetadata(left.metadata, right.metadata)
 }
 
-// A saved local snapshot is not a synchronized revision, but it can rule
-// out path compatibility: an old UUID has moved, disappeared, or is still
-// in the other tree despite that tree having a different root.
-func knownGroupReplacement(base, current Model, otherIDs map[gokeepasslib.UUID]placedGroup) bool {
-	if base.groupRecords[""].uuid != current.groupRecords[""].uuid {
-		return false
+// markGroupReplacementPaths uses a saved snapshot to rule out aliasing in
+// affected branches without treating the snapshot as a synchronized revision.
+func markGroupReplacementPaths(blocked map[string]bool, base, current Model, currentIDs, otherIDs map[gokeepasslib.UUID]placedGroup) {
+	if !base.SharesGroupRoot(current) {
+		return
 	}
 	for key, old := range base.groupRecords {
-		if current.groupRecords[key].uuid != old.uuid || otherIDs[old.uuid].key != "" {
-			return true
+		other := otherIDs[old.uuid].key
+		if key == "" || (current.groupRecords[key].uuid == old.uuid && other == "") {
+			continue
+		}
+		// Mark the old and surviving paths and their ancestors, except the
+		// root. Descendants cannot alias if their parent did not alias.
+		for _, path := range [...]string{key, currentIDs[old.uuid].key, other} {
+			for path != "" && !blocked[path] {
+				blocked[path] = true
+				path = path[:strings.LastIndexByte(path, 0)]
+			}
 		}
 	}
-	return false
 }
 
 func touchesGroupAnchor(model Model, key string) bool {

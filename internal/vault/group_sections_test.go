@@ -3,8 +3,32 @@ package vault
 import (
 	"bytes"
 	"errors"
+	"slices"
 	"testing"
 )
+
+func TestDeleteGroupProtectsEmptyTrackedRoot(t *testing.T) {
+	for _, name := range []string{"Bellagio", ""} {
+		root := []string{name}
+		for _, path := range [][]string{nil, {keepassRoot}, root} {
+			model := Model{Groups: [][]string{root}}.WithGroupRecords()
+			before := model.groupRecords[""].uuid
+
+			if err := model.DeleteGroup(path); !errors.Is(err, ErrGroupAnchor) {
+				t.Errorf("DeleteGroup(%q) with root %q = %v, want anchor error", path, root, err)
+			}
+			if got := model.groupRecords[""].uuid; got != before {
+				t.Errorf("DeleteGroup(%q) root UUID = %x, want %x", path, got, before)
+			}
+			if got := model.Groups; len(got) != 1 || !slices.Equal(got[0], root) {
+				t.Errorf("DeleteGroup(%q) groups = %q, want only root %q", path, got, root)
+			}
+			if model.hasDeletion(before) {
+				t.Errorf("DeleteGroup(%q) recorded a deletion for root %q, want no tombstone", path, root)
+			}
+		}
+	}
+}
 
 func TestOrdinaryGroupEditsCannotEnterSpecialGroupPaths(t *testing.T) {
 	for _, anchor := range []string{"Discarded Plans", "Rehearsal Templates"} {

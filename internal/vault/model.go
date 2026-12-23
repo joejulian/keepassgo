@@ -710,6 +710,9 @@ func (m *Model) DeleteGroup(path []string) error {
 	}
 	path = m.groupEditPath(path)
 	physical := m.persistedGroupPath(path)
+	if m.HasGroupRoot() && len(physical) == 1 {
+		return ErrGroupAnchor
+	}
 	if m.groupHasEntries(physical) || m.hasGroupDescendant(physical) {
 		return ErrGroupNotEmpty
 	}
