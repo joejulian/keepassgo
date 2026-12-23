@@ -132,6 +132,53 @@ func TestWarmSharedVaultKeepsExactOfferAndActiveDraft(t *testing.T) {
 	}
 }
 
+func TestSharedVaultImportReservesMissingRecentPaths(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS != "linux" && runtime.GOOS != "android" {
+		t.Skip("Android import publication requires Linux no-replace rename")
+	}
+	paths, _ := stageRustyShare(t)
+	dir := filepath.Dir(paths.DefaultSaveAsPath)
+	opened := filepath.Join(dir, "Rusty.kdbx")
+	imported := filepath.Join(dir, "Rusty-2.kdbx")
+	for _, path := range []string{opened, imported} {
+		if err := os.WriteFile(path, []byte("Ocean's original copy"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	before := newUIWithState("phone", &uiSession{}, paths)
+	before.noteRecentVault(opened)
+	if err := before.recordSavedShare(imported); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{opened, imported} {
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	u := newUIWithState("phone", &uiSession{}, paths)
+	if got := u.vaultPath.Text(); got != opened {
+		t.Fatalf("startup selection after deleting Rusty = %q, want %q", got, opened)
+	}
+	u.processSharedVaultInbox(0)
+	u.startSharedVaultDecision(u.sharedVaultInbox.current, true)
+	finishSharedVaultDecisionForTest(t, u, 0)
+
+	copyPath := filepath.Join(dir, "Rusty-3.kdbx")
+	assertSharedVaultFile(t, copyPath, "Rusty's copy")
+	for _, path := range []string{opened, imported} {
+		if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("Lstat(%s) after import = %v, want absent", filepath.Base(path), err)
+		}
+	}
+	after := newUIWithState("phone", &uiSession{}, paths)
+	if got := after.vaultPath.Text(); got != opened || !after.unopenedRecentVaults[copyPath] ||
+		!after.unopenedRecentVaults[imported] || after.unopenedRecentVaults[opened] {
+		t.Errorf("startup after import selected %q with unopened paths %v; want the old default and both imports unopened", got, after.unopenedRecentVaults)
+	}
+}
+
 func TestSharedVaultCompletionRestartsAtEachPhase(t *testing.T) {
 	t.Parallel()
 	if runtime.GOOS != "linux" && runtime.GOOS != "android" {
@@ -143,7 +190,7 @@ func TestSharedVaultCompletionRestartsAtEachPhase(t *testing.T) {
 			paths, item := stageRustyShare(t)
 			dir := filepath.Dir(paths.DefaultSaveAsPath)
 			before := newUIWithState("phone", &uiSession{}, paths)
-			c, err := reserveShareCompletion(item, rustyShareIdentity(t, item), false, dir, "")
+			c, err := reserveShareCompletion(item, rustyShareIdentity(t, item), false, dir, "", nil)
 			if err != nil {
 				t.Fatalf("reserveShareCompletion(Rusty) = %v, want success", err)
 			}
@@ -217,7 +264,7 @@ func TestSharedVaultRecoveryRejectsOccupiedReservedTarget(t *testing.T) {
 	}
 	paths, item := stageRustyShare(t)
 	dir := filepath.Dir(paths.DefaultSaveAsPath)
-	c, err := reserveShareCompletion(item, rustyShareIdentity(t, item), false, dir, "")
+	c, err := reserveShareCompletion(item, rustyShareIdentity(t, item), false, dir, "", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -241,6 +288,11 @@ func TestSharedVaultRecoveryRejectsOccupiedReservedTarget(t *testing.T) {
 	if err := verifyShareFile(item, c.Source); err != nil {
 		t.Errorf("verify Rusty inbox item after conflict = %v, want unchanged", err)
 	}
+	conflict := rustyShareIdentity(t, c.Target)
+	skipRustyAndCheckNextShare(t, reopened, paths, item, c)
+	if err := verifyShareFile(c.Target, conflict); err != nil {
+		t.Errorf("verify conflict after skipping Rusty = %v, want unchanged identity", err)
+	}
 }
 
 func TestSharedVaultRecoveryRejectsLostPublishedTarget(t *testing.T) {
@@ -249,7 +301,7 @@ func TestSharedVaultRecoveryRejectsLostPublishedTarget(t *testing.T) {
 		t.Skip("Android import publication requires Linux no-replace rename")
 	}
 	paths, item := stageRustyShare(t)
-	c, err := reserveShareCompletion(item, rustyShareIdentity(t, item), false, filepath.Dir(paths.DefaultSaveAsPath), "")
+	c, err := reserveShareCompletion(item, rustyShareIdentity(t, item), false, filepath.Dir(paths.DefaultSaveAsPath), "", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -270,6 +322,101 @@ func TestSharedVaultRecoveryRejectsLostPublishedTarget(t *testing.T) {
 	}
 	if _, err := os.Lstat(c.Target); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("Lstat(Rusty output after loss) = %v, want absent", err)
+	}
+	skipRustyAndCheckNextShare(t, reopened, paths, item, c)
+	if _, err := os.Lstat(c.Target); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("Lstat(lost Rusty output after skip) = %v, want absent", err)
+	}
+}
+
+func TestSharedVaultRecoverySkipsReplacedPublishedTarget(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS != "linux" && runtime.GOOS != "android" {
+		t.Skip("Android import publication requires Linux no-replace rename")
+	}
+	paths, item := stageRustyShare(t)
+	dir := filepath.Dir(paths.DefaultSaveAsPath)
+	c, err := reserveShareCompletion(item, rustyShareIdentity(t, item), false, dir, "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.publish(item); err != nil {
+		t.Fatal(err)
+	}
+	moved := filepath.Join(dir, "Rusty-moved.kdbx")
+	if err := os.Rename(c.Target, moved); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(c.Target, []byte("Reuben's vault"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	conflict := rustyShareIdentity(t, c.Target)
+	u := newUIWithState("phone", &uiSession{}, paths)
+	u.processSharedVaultInbox(0)
+	finishSharedVaultDecisionForTest(t, u, 0)
+	skipRustyAndCheckNextShare(t, u, paths, item, c)
+	if err := verifyShareFile(c.Target, conflict); err != nil {
+		t.Errorf("verify Reuben's replacement after skipping Rusty = %v, want unchanged identity", err)
+	}
+	if err := verifyShareFile(moved, c.Output); err != nil {
+		t.Errorf("verify Rusty's moved output after skip = %v, want unchanged identity", err)
+	}
+}
+
+func skipRustyAndCheckNextShare(t *testing.T, u *ui, paths statePaths, item string, c sharedVaultCompletion) {
+	t.Helper()
+	offer := u.sharedVaultInbox.current
+	if offer == nil || !offer.canAbandon {
+		t.Fatal("unavailable Rusty output did not enable explicit skip")
+	}
+	next := filepath.Join(paths.SharedVaultInboxPath, "vault-tess.item")
+	const name = "Tess.kdbx"
+	if err := os.WriteFile(next, append([]byte{byte(len(name))}, []byte(name+"Tess's copy")...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	u.runSharedVaultDecision(offer, shareAbandon)
+	finishSharedVaultDecisionForTest(t, u, 0)
+	restarted := newUIWithState("phone", &uiSession{}, paths)
+	restarted.processSharedVaultInbox(0)
+	for _, app := range []*ui{u, restarted} {
+		if got := app.sharedVaultInbox.current; got == nil || got.path != next || got.result != nil {
+			t.Errorf("next share after skipping Rusty = %+v, want pending Tess offer", got)
+		}
+	}
+	for _, path := range []string{item, item + sharedCompletionSuffix, c.Stage, filepath.Join(filepath.Dir(c.Target), "Rusty-2.kdbx")} {
+		if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("Lstat(%s) after skip = %v, want absent", filepath.Base(path), err)
+		}
+	}
+}
+
+func TestSharedVaultRestartFinishesDurableSkipWithoutPublishing(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS != "linux" && runtime.GOOS != "android" {
+		t.Skip("Android import publication requires Linux no-replace rename")
+	}
+	paths, item := stageRustyShare(t)
+	dir := filepath.Dir(paths.DefaultSaveAsPath)
+	c, err := reserveShareCompletion(item, rustyShareIdentity(t, item), false, dir, "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A quit after persisting Skip must not publish even if the conflict
+	// has gone away by startup and the original stage is still present.
+	c.Abandoned = true
+	if err := c.save(item, os.Rename); err != nil {
+		t.Fatal(err)
+	}
+	u := newUIWithState("phone", &uiSession{}, paths)
+	u.processSharedVaultInbox(0)
+	finishSharedVaultDecisionForTest(t, u, 0)
+	if u.sharedVaultInbox.current != nil || len(u.recentVaults) != 0 {
+		t.Fatal("restart after durable skip left an offer or recorded Rusty's copy")
+	}
+	for _, path := range []string{item, item + sharedCompletionSuffix, c.Stage, c.Target} {
+		if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("Lstat(%s) after resuming skip = %v, want absent", filepath.Base(path), err)
+		}
 	}
 }
 

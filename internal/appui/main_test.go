@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -8871,6 +8872,9 @@ func TestUIImportSharedVaultBytesActionCopiesVaultAndSelectsIt(t *testing.T) {
 
 func TestLegacySharedVaultWaitsForExplicitImportOnStartup(t *testing.T) {
 	t.Parallel()
+	if runtime.GOOS != "linux" && runtime.GOOS != "android" {
+		t.Skip("Android import publication requires Linux no-replace rename")
+	}
 
 	dir := t.TempDir()
 	paths := statePaths{

@@ -31,6 +31,7 @@ type sharedVaultCompletion struct {
 	Source     sharedFileIdentity  `json:"source"`
 	LegacyName *sharedFileIdentity `json:"legacyName,omitempty"`
 	Recorded   bool                `json:"recorded"`
+	Abandoned  bool                `json:"abandoned,omitempty"`
 }
 
 func sharedIdentity(info os.FileInfo) (sharedFileIdentity, error) {
@@ -136,6 +137,7 @@ func loadShareCompletion(path, dir string) (sharedVaultCompletion, error) {
 		return c, errShareInvariant
 	}
 	if json.Unmarshal(data, &c) != nil ||
+		c.Target == c.Stage ||
 		c.Target != filepath.Join(dir, filepath.Base(c.Target)) ||
 		c.Stage != filepath.Join(dir, filepath.Base(c.Stage)) ||
 		sharedVaultName(filepath.Base(c.Target)) != filepath.Base(c.Target) ||
@@ -147,7 +149,7 @@ func loadShareCompletion(path, dir string) (sharedVaultCompletion, error) {
 	return c, nil
 }
 
-func reserveShareCompletion(path string, source sharedFileIdentity, legacy bool, dir, legacyName string) (sharedVaultCompletion, error) {
+func reserveShareCompletion(path string, source sharedFileIdentity, legacy bool, dir, legacyName string, recents []string) (sharedVaultCompletion, error) {
 	var c sharedVaultCompletion
 	file, err := os.Open(path)
 	if err != nil {
@@ -198,12 +200,24 @@ func reserveShareCompletion(path string, source sharedFileIdentity, legacy bool,
 	}
 	ext := filepath.Ext(name)
 	stem := strings.TrimSuffix(name, ext)
+	excluded := make(map[string]bool, len(recents))
+	for _, recent := range recents {
+		if absolute, err := filepath.Abs(recent); err == nil {
+			excluded[absolute] = true
+		}
+	}
+	absoluteDir, err := filepath.Abs(dir)
+	if err != nil {
+		return c, err
+	}
 	for n := 2; ; n++ {
 		c.Target = filepath.Join(dir, name)
-		if _, err := os.Lstat(c.Target); errors.Is(err, os.ErrNotExist) {
-			break
-		} else if err != nil {
-			return c, err
+		if !excluded[filepath.Join(absoluteDir, name)] {
+			if _, err := os.Lstat(c.Target); errors.Is(err, os.ErrNotExist) {
+				break
+			} else if err != nil {
+				return c, err
+			}
 		}
 		suffix := fmt.Sprintf("-%d%s", n, ext)
 		name = stem + suffix
@@ -234,6 +248,9 @@ func reserveShareCompletion(path string, source sharedFileIdentity, legacy bool,
 }
 
 func (c sharedVaultCompletion) publish(path string) error {
+	if c.Abandoned {
+		return errShareInvariant
+	}
 	// Retry may be entering after the journal rename but before its sync.
 	if err := syncShareDirectory(filepath.Dir(path)); err != nil {
 		return err
@@ -258,24 +275,36 @@ func (c sharedVaultCompletion) publish(path string) error {
 }
 
 func (c sharedVaultCompletion) cleanup(path, legacyName string) error {
-	if !c.Recorded {
-		return errShareInvariant
-	}
-	if err := verifyShareFile(c.Target, c.Output); err != nil {
-		return fmt.Errorf("verify output before cleanup: %w", err)
-	}
-	if err := verifyShareFile(path, c.Source); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("verify source before cleanup: %w", err)
+	remove := removeVerifiedShareFile
+	if c.Abandoned {
+		// Never touch Target, even if it now has the expected identity.
+		remove = removeOwnedShareFile
+		if err := remove(c.Stage, c.Output); err != nil {
+			return fmt.Errorf("remove abandoned stage: %w", err)
+		}
+		if err := syncShareDirectory(filepath.Dir(c.Stage)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	} else {
+		if !c.Recorded {
+			return errShareInvariant
+		}
+		if err := verifyShareFile(c.Target, c.Output); err != nil {
+			return fmt.Errorf("verify output before cleanup: %w", err)
+		}
+		if err := verifyShareFile(path, c.Source); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("verify source before cleanup: %w", err)
+		}
 	}
 	if c.LegacyName != nil {
 		if legacyName == "" || filepath.Dir(legacyName) != filepath.Dir(path) {
 			return errShareInvariant
 		}
-		if err := removeVerifiedShareFile(legacyName, *c.LegacyName); err != nil {
+		if err := remove(legacyName, *c.LegacyName); err != nil {
 			return fmt.Errorf("remove legacy inbox metadata: %w", err)
 		}
 	}
-	if err := removeVerifiedShareFile(path, c.Source); err != nil {
+	if err := remove(path, c.Source); err != nil {
 		return fmt.Errorf("remove completed inbox item: %w", err)
 	}
 	dir := filepath.Dir(path)
@@ -291,6 +320,26 @@ func (c sharedVaultCompletion) cleanup(path, legacyName string) error {
 		return errors.Join(err, c.save(path, renameSharedVaultNoReplace))
 	}
 	return nil
+}
+
+func (c sharedVaultCompletion) outputUnavailable() bool {
+	err := verifyShareFile(c.Target, c.Output)
+	if !errors.Is(err, os.ErrNotExist) {
+		return errors.Is(err, errShareInvariant)
+	}
+	if c.Recorded {
+		return true
+	}
+	err = verifyShareFile(c.Stage, c.Output)
+	return errors.Is(err, os.ErrNotExist) || errors.Is(err, errShareInvariant)
+}
+
+func removeOwnedShareFile(path string, id sharedFileIdentity) error {
+	err := removeVerifiedShareFile(path, id)
+	if errors.Is(err, errShareInvariant) {
+		return nil // The path was reused; it no longer belongs to this import.
+	}
+	return err
 }
 
 func removeVerifiedShareFile(path string, id sharedFileIdentity) error {
