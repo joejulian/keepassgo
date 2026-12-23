@@ -511,6 +511,9 @@ func (u *ui) showRemoteConnectionChooser() bool {
 }
 
 func (u *ui) switchToLifecycleSelection(mode string) {
+	// The outgoing Android vault's timer and notification belong to its
+	// session. They must not quick-lock the new, empty chooser session.
+	u.stopMobileSession()
 	u.state.Session = &session.Manager{}
 	u.state.CurrentPath = nil
 	u.state.SelectedEntryID = ""
