@@ -184,7 +184,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          npm install -g web-ext@10.6.0
+          npm install -g web-ext@10.10.0
 
       - name: Lint
         shell: bash
@@ -300,7 +300,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          npm install -g web-ext@10.6.0
+          npm install -g web-ext@10.10.0
 
       - name: Prepare dist directory
         shell: bash
