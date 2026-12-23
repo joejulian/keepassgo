@@ -3,6 +3,7 @@ package vault
 import (
 	"bytes"
 	"compress/gzip"
+	"encoding/base64"
 	"errors"
 	"reflect"
 	"testing"
@@ -109,14 +110,66 @@ func TestKDBX41SaveReopenPreservesSecurityAndMetadata(t *testing.T) {
 			t.Errorf("cycle %d saved entry metadata changed", cycle)
 		}
 		assertBellagioCustomData(t, got.CustomData, "crew.entry", stamp)
-		if len(got.Histories) != 2 {
-			t.Fatalf("cycle %d saved history count = %d, want 2", cycle, len(got.Histories))
+		if len(got.Histories) != 1 || len(got.Histories[0].Entries) != 2 {
+			t.Fatalf("cycle %d saved %d history containers, want one with two versions", cycle, len(got.Histories))
 		}
-		assertBellagioCustomData(t, got.Histories[1].Entries[0].CustomData, "crew.history", stamp)
+		assertBellagioCustomData(t, got.Histories[0].Entries[1].CustomData, "crew.history", stamp)
 		assertBellagioAttachment(t, reopened, got, "QUJDRA==")
 		if binary := reopened.FindBinary(got.Binaries[0].Value.ID); binary.MemoryProtection != 1 {
 			t.Errorf("cycle %d attachment memory protection = %d, want 1", cycle, binary.MemoryProtection)
 		}
+	}
+}
+
+func TestKDBXHistoryAndNonPasswordProtectionSurviveSave(t *testing.T) {
+	db := newBellagioDatabase(gokeepasslib.WithDatabaseKDBXVersion40())
+	entry := &db.Content.Root.Groups[0].Entries[0]
+	const custom = "Crew signal"
+	entry.Values = append(entry.Values, protectedValue("UserName", "Rusty"), protectedValue(custom, "Rehearsal"))
+	plans := []string{"Bellagio lobby", "Bellagio loading dock"}
+	var history gokeepasslib.History
+	for _, plan := range plans {
+		snapshot := gokeepasslib.NewEntry()
+		snapshot.UUID = entry.UUID
+		snapshot.Values = []gokeepasslib.ValueData{protectedValue("Notes", plan), value(custom, plan)}
+		snapshot.Binaries = []gokeepasslib.BinaryReference{db.AddBinary([]byte(plan)).CreateReference("blueprint.txt")}
+		history.Entries = append(history.Entries, snapshot)
+	}
+	entry.Histories = []gokeepasslib.History{history}
+	model, config, err := LoadKDBXWithConfig(bytes.NewReader(encodeBellagioDatabase(t, db)), bellagioKey)
+	if err != nil {
+		t.Fatalf("load Bellagio vault: %v", err)
+	}
+	original := model.Entries[0]
+	// An editor can replace the public fields without supplying KDBX metadata.
+	model.UpsertEntry(Entry{ID: original.ID, Title: original.Title, Password: original.Password, Username: "Linus",
+		Fields: map[string]string{custom: "Final rehearsal"}, Path: original.Path})
+	var saved bytes.Buffer
+	if err := SaveKDBXWithConfigAndKey(&saved, model, bellagioKey, config); err != nil {
+		t.Fatalf("save Bellagio vault: %v", err)
+	}
+	reopened := decodeBellagioDatabase(t, saved.Bytes())
+	got := reopened.Content.Root.Groups[0].Entries[0]
+	assertKDBXField(t, got, "UserName", "Linus", true)
+	assertKDBXField(t, got, custom, "Final rehearsal", true)
+	if len(got.Histories) != 1 || len(got.Histories[0].Entries) != 3 {
+		t.Fatalf("saved %d history containers, want one with three ordered versions", len(got.Histories))
+	}
+	versions := got.Histories[0].Entries
+	assertKDBXField(t, versions[0], "UserName", "Rusty", true)
+	assertKDBXField(t, versions[0], custom, "Rehearsal", true)
+	for i, plan := range plans {
+		assertKDBXField(t, versions[i+1], "Notes", plan, true)
+		assertKDBXField(t, versions[i+1], custom, plan, false)
+		assertBellagioAttachment(t, reopened, versions[i+1], plan)
+	}
+}
+
+func assertKDBXField(t *testing.T, entry gokeepasslib.Entry, key, content string, protected bool) {
+	t.Helper()
+	field := entry.Get(key)
+	if field == nil || field.Value.Content != content || field.Value.Protected.Bool != protected {
+		t.Errorf("saved field %q did not retain its expected value and Protected=%t", key, protected)
 	}
 }
 
@@ -170,7 +223,7 @@ func TestKDBXRejectsIncompleteAttachmentImports(t *testing.T) {
 	t.Run("unreadable historical attachment", func(t *testing.T) {
 		db := newBellagioDatabase(gokeepasslib.WithDatabaseKDBXVersion3())
 		binary := db.AddBinary(nil)
-		binary.Content = []byte("Uncompressed blueprint data")
+		binary.Content = []byte(base64.StdEncoding.EncodeToString([]byte("Uncompressed blueprint data")))
 		entry := &db.Content.Root.Groups[0].Entries[0]
 		snapshot := gokeepasslib.NewEntry()
 		snapshot.UUID = entry.UUID

@@ -2,16 +2,108 @@ package session
 
 import (
 	"bytes"
+	"encoding/base64"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"git.julianfamily.org/keepassgo/internal/vault"
+	"git.julianfamily.org/keepassgo/internal/webdav"
 	"github.com/tobischo/gokeepasslib/v3"
 	w "github.com/tobischo/gokeepasslib/v3/wrappers"
 )
+
+func TestTruncatedLegacyAttachmentPreventsLocalAndRemoteRewrite(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		history bool
+	}{
+		{name: "live"},
+		{name: "history", history: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			key := vault.MasterKey{Password: "bellagio-rehearsal"}
+			encoded := truncatedLegacyAttachmentVault(t, key, tc.history)
+			path := filepath.Join(t.TempDir(), "legacy-bellagio.kdbx")
+			if err := os.WriteFile(path, encoded, 0o600); err != nil {
+				t.Fatalf("write synthetic legacy vault: %v", err)
+			}
+			var local Manager
+			if err := local.Open(path, key); !errors.Is(err, io.ErrUnexpectedEOF) || local.HasVault() {
+				t.Errorf("Open(truncated attachment) error = %v, has vault = %t; want unexpected EOF and no open vault", err, local.HasVault())
+			}
+			got, err := os.ReadFile(path)
+			if err != nil || !bytes.Equal(got, encoded) {
+				t.Errorf("ReadFile(after failed local open) error = %v; want original vault bytes", err)
+			}
+
+			var gets, puts atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.Method {
+				case http.MethodGet:
+					gets.Add(1)
+					w.Header().Set("ETag", `"legacy-v1"`)
+					_, _ = w.Write(encoded)
+				case http.MethodPut:
+					puts.Add(1)
+					w.WriteHeader(http.StatusNoContent)
+				default:
+					w.WriteHeader(http.StatusMethodNotAllowed)
+				}
+			}))
+			t.Cleanup(server.Close)
+			var remote Manager
+			if err := remote.OpenRemote(webdav.Client{BaseURL: server.URL}, "bellagio.kdbx", key); !errors.Is(err, io.ErrUnexpectedEOF) || remote.HasVault() {
+				t.Errorf("OpenRemote(truncated attachment) error = %v, has vault = %t; want unexpected EOF and no open vault", err, remote.HasVault())
+			}
+			if got := gets.Load(); got != 1 {
+				t.Errorf("OpenRemote GETs = %d, want 1", got)
+			}
+			if got := puts.Load(); got != 0 {
+				t.Errorf("OpenRemote PUTs = %d, want 0", got)
+			}
+		})
+	}
+}
+
+func truncatedLegacyAttachmentVault(t *testing.T, key vault.MasterKey, history bool) []byte {
+	t.Helper()
+	db := gokeepasslib.NewDatabase()
+	db.Credentials = gokeepasslib.NewPasswordCredentials(key.Password)
+	root, templates := gokeepasslib.NewGroup(), gokeepasslib.NewGroup()
+	root.Name, templates.Name = "keepass", "Templates"
+	entry := gokeepasslib.NewEntry()
+	binary := db.AddBinary([]byte("Bellagio loading dock blueprint"))
+	gzipBytes, err := base64.StdEncoding.DecodeString(string(binary.Content))
+	if err != nil || len(gzipBytes) <= 8 {
+		t.Fatalf("fixture gzip payload length = %d, decode error = %v", len(gzipBytes), err)
+	}
+	// Simulate an interrupted attachment write that omitted the gzip trailer.
+	binary.Content = []byte(base64.StdEncoding.EncodeToString(gzipBytes[:len(gzipBytes)-8]))
+	refs := []gokeepasslib.BinaryReference{binary.CreateReference("blueprint.txt")}
+	if history {
+		snapshot := gokeepasslib.NewEntry()
+		snapshot.UUID = entry.UUID
+		snapshot.Binaries = refs
+		entry.Histories = []gokeepasslib.History{{Entries: []gokeepasslib.Entry{snapshot}}}
+	} else {
+		entry.Binaries = refs
+	}
+	root.Entries = []gokeepasslib.Entry{entry}
+	db.Content.Root.Groups = []gokeepasslib.Group{root, templates}
+	var encoded bytes.Buffer
+	if err := gokeepasslib.NewEncoder(&encoded).Encode(db); err != nil {
+		t.Fatalf("encode synthetic legacy vault: %v", err)
+	}
+	return encoded.Bytes()
+}
 
 func TestOpenIncompleteLegacyKDBXDoesNotRewriteSource(t *testing.T) {
 	key := vault.MasterKey{Password: "bellagio-rehearsal"}

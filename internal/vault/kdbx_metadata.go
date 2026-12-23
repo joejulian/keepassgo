@@ -76,11 +76,22 @@ type entryKDBXMetadata struct {
 	previousParentGroup *gokeepasslib.UUID
 	customData          []gokeepasslib.CustomData
 	attachments         map[string]attachmentProtection
+	protectedFields     map[string]struct{}
 }
 
 func entryMetadataFromKDBX(entry gokeepasslib.Entry, attachments map[string]attachmentProtection) *entryKDBXMetadata {
+	var protectedFields map[string]struct{}
+	for _, field := range entry.Values {
+		if field.Key == "Password" || !field.Value.Protected.Bool {
+			continue
+		}
+		if protectedFields == nil {
+			protectedFields = make(map[string]struct{})
+		}
+		protectedFields[field.Key] = struct{}{}
+	}
 	if isZeroUUID(entry.CustomIconUUID) && entry.QualityCheck == nil && entry.PreviousParentGroup == nil &&
-		len(entry.CustomData) == 0 && len(attachments) == 0 {
+		len(entry.CustomData) == 0 && len(attachments) == 0 && len(protectedFields) == 0 {
 		return nil
 	}
 	return &entryKDBXMetadata{
@@ -89,6 +100,7 @@ func entryMetadataFromKDBX(entry gokeepasslib.Entry, attachments map[string]atta
 		previousParentGroup: entry.PreviousParentGroup,
 		customData:          entry.CustomData,
 		attachments:         attachments,
+		protectedFields:     protectedFields,
 	}
 }
 
@@ -100,6 +112,12 @@ func (m *entryKDBXMetadata) applyTo(dst *gokeepasslib.Entry) {
 	dst.QualityCheck = cloneOptional(m.qualityCheck)
 	dst.PreviousParentGroup = cloneOptional(m.previousParentGroup)
 	dst.CustomData = cloneCustomData(m.customData)
+	for i := range dst.Values {
+		field := &dst.Values[i]
+		if _, protected := m.protectedFields[field.Key]; protected {
+			field.Value.Protected = w.NewBoolWrapper(true)
+		}
+	}
 }
 
 func cloneCustomData(src []gokeepasslib.CustomData) []gokeepasslib.CustomData {

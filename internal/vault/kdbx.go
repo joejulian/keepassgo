@@ -1002,8 +1002,26 @@ func marshalEntries(db *gokeepasslib.Database, entries []Entry) ([]gokeepasslib.
 }
 
 func marshalEntry(db *gokeepasslib.Database, entry Entry) (gokeepasslib.Entry, error) {
+	item, err := marshalEntrySnapshot(db, entry)
+	if err != nil {
+		return gokeepasslib.Entry{}, err
+	}
+	var history gokeepasslib.History
+	for _, historical := range FlatEntryHistory(entry.History) {
+		snapshot, err := marshalEntrySnapshot(db, historical)
+		if err != nil {
+			return gokeepasslib.Entry{}, fmt.Errorf("write entry history: %w", err)
+		}
+		history.Entries = append(history.Entries, snapshot)
+	}
+	if len(history.Entries) > 0 {
+		item.Histories = []gokeepasslib.History{history}
+	}
+	return item, nil
+}
+
+func marshalEntrySnapshot(db *gokeepasslib.Database, entry Entry) (gokeepasslib.Entry, error) {
 	item := gokeepasslib.NewEntry()
-	entry.kdbxMetadata.applyTo(&item)
 	item.UUID = uuidForEntryID(entry.ID)
 	if !entry.LocationChangedAt.IsZero() {
 		locationChanged := w.TimeWrapper{Time: entry.LocationChangedAt.UTC()}
@@ -1024,6 +1042,7 @@ func marshalEntry(db *gokeepasslib.Database, entry Entry) (gokeepasslib.Entry, e
 	for _, key := range keys {
 		item.Values = append(item.Values, value(key, entry.Fields[key]))
 	}
+	entry.kdbxMetadata.applyTo(&item)
 
 	attachmentNames := slices.Collect(maps.Keys(entry.Attachments))
 	slices.Sort(attachmentNames)
@@ -1033,14 +1052,6 @@ func marshalEntry(db *gokeepasslib.Database, entry Entry) (gokeepasslib.Entry, e
 			return gokeepasslib.Entry{}, err
 		}
 		item.Binaries = append(item.Binaries, ref)
-	}
-
-	for _, historical := range FlatEntryHistory(entry.History) {
-		snapshot, err := marshalEntry(db, historical)
-		if err != nil {
-			return gokeepasslib.Entry{}, fmt.Errorf("write entry history: %w", err)
-		}
-		item.Histories = append(item.Histories, gokeepasslib.History{Entries: []gokeepasslib.Entry{snapshot}})
 	}
 
 	return item, nil

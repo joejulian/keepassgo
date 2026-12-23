@@ -2,7 +2,10 @@ package vault
 
 import (
 	"bytes"
+	"compress/gzip"
+	"encoding/base64"
 	"fmt"
+	"io"
 	"maps"
 	"slices"
 
@@ -30,7 +33,7 @@ func extractAttachments(db *gokeepasslib.Database, entry gokeepasslib.Entry) (ma
 		if _, exists := attachments[ref.Name]; exists {
 			return nil, nil, fmt.Errorf("duplicate attachment name at binary %d", id)
 		}
-		content, err := binary.GetContentBytes()
+		content, err := readAttachmentContent(binary, db.Header.IsKdbx4())
 		if err != nil {
 			return nil, nil, fmt.Errorf("read attachment binary %d: %w", id, err)
 		}
@@ -43,6 +46,26 @@ func extractAttachments(db *gokeepasslib.Database, entry gokeepasslib.Entry) (ma
 		}
 	}
 	return attachments, protections, nil
+}
+
+func readAttachmentContent(binary *gokeepasslib.Binary, kdbx4 bool) ([]byte, error) {
+	// Only unprotected KDBX 3.1 binaries use gzip. Keep the library's
+	// decoding for KDBX 4 and for binaries already unlocked by the library.
+	if kdbx4 || !binary.Compressed.Bool || (binary.Protected != nil && binary.Protected.Bool) {
+		return binary.GetContentBytes()
+	}
+	// GetContentBytes suppresses unexpected EOF from gzip. Read through the
+	// trailer and propagate any error so partial imports cannot be saved.
+	compressed, err := base64.StdEncoding.DecodeString(string(binary.Content))
+	if err != nil {
+		return nil, fmt.Errorf("decode compressed attachment base64: %w", err)
+	}
+	reader, err := gzip.NewReader(bytes.NewReader(compressed))
+	if err != nil {
+		return nil, err
+	}
+	defer reader.Close()
+	return io.ReadAll(reader)
 }
 
 func marshalAttachment(db *gokeepasslib.Database, name string, data []byte, metadata *entryKDBXMetadata) (gokeepasslib.BinaryReference, error) {
