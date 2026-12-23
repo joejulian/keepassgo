@@ -1,6 +1,14 @@
 package platform
 
-import "sync"
+import (
+	"sync"
+	"sync/atomic"
+)
+
+var sharedVaultInboxRevision atomic.Uint64
+
+// SharedVaultInboxRevision changes whenever Android publishes a complete share.
+func SharedVaultInboxRevision() uint64 { return sharedVaultInboxRevision.Load() }
 
 var mobileSessionInvalidator struct {
 	mu       sync.RWMutex

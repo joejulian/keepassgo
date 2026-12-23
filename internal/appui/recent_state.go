@@ -24,6 +24,10 @@ import (
 )
 
 func (u *ui) noteRecentVault(path string) {
+	u.noteRecentVaultAt(path, u.currentPath)
+}
+
+func (u *ui) noteRecentVaultAt(path string, group []string) {
 	path = strings.TrimSpace(path)
 	if path == "" {
 		return
@@ -34,8 +38,8 @@ func (u *ui) noteRecentVault(path string) {
 	if u.recentVaultUsedAt == nil {
 		u.recentVaultUsedAt = map[string]time.Time{}
 	}
-	if len(u.currentPath) > 0 {
-		u.recentVaultGroups[path] = append([]string(nil), u.currentPath...)
+	if len(group) > 0 {
+		u.recentVaultGroups[path] = append([]string(nil), group...)
 	} else if _, ok := u.recentVaultGroups[path]; !ok {
 		u.recentVaultGroups[path] = nil
 	}

@@ -896,36 +896,6 @@ func (u *ui) importedVaultDestination(name string) string {
 	}
 }
 
-func (u *ui) consumePendingSharedVaultImport() {
-	path := strings.TrimSpace(u.pendingSharedVaultPath)
-	if path == "" {
-		return
-	}
-	content, err := os.ReadFile(path)
-	if err != nil {
-		if !errors.Is(err, os.ErrNotExist) {
-			u.state.ErrorMessage = fmt.Sprintf("import shared vault: %v", err)
-		}
-		return
-	}
-	name := "shared-vault.kdbx"
-	if namePath := strings.TrimSpace(u.pendingSharedVaultNamePath); namePath != "" {
-		if rawName, err := os.ReadFile(namePath); err == nil {
-			if trimmed := strings.TrimSpace(string(rawName)); trimmed != "" {
-				name = trimmed
-			}
-		}
-	}
-	if err := u.importSharedVaultBytesAction(name, content); err != nil {
-		u.state.ErrorMessage = fmt.Sprintf("import shared vault: %v", err)
-		return
-	}
-	_ = os.Remove(path)
-	if namePath := strings.TrimSpace(u.pendingSharedVaultNamePath); namePath != "" {
-		_ = os.Remove(namePath)
-	}
-}
-
 func normalizePendingSharedLookupQuery(raw string) string {
 	value := strings.TrimSpace(raw)
 	if value == "" {

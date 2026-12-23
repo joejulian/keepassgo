@@ -1519,6 +1519,7 @@ func (u *ui) handleEntryInputUpdates(gtx layout.Context) entrySelectionCopy {
 func (u *ui) mainFrame(gtx layout.Context) layout.Dimensions {
 	return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 		layout.Rigid(u.header),
+		layout.Rigid(u.sharedVaultInboxRow),
 		layout.Rigid(u.bannerRow),
 		layout.Rigid(u.autofillStatusRow),
 		layout.Flexed(1, u.primaryContent),

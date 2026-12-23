@@ -8,61 +8,122 @@ import android.net.Uri;
 import android.os.Bundle;
 import android.provider.OpenableColumns;
 import android.util.Log;
+import android.widget.Toast;
 
 import java.io.File;
 import java.io.FileOutputStream;
-import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 
 public final class SharedVaultImportActivity extends Activity {
     private static final String TAG = "KeePassGOImport";
     private static final String DEFAULT_NAME = "shared-vault.kdbx";
-    private static final String PENDING_SHARED_VAULT = "pending-shared-vault.kdbx";
-    private static final String PENDING_SHARED_VAULT_NAME = "pending-shared-vault-name.txt";
     private static final String PENDING_SHARED_LOOKUP = "pending-shared-lookup.txt";
+    // Wire format shared with shared_vault_inbox.go: one byte of name length,
+    // UTF-8 name, then KDBX bytes. Only .item files have been published.
+    private static final String INBOX = "shared-vault-inbox";
+    private static final int MAX_ITEMS = 4;
+    private static final long MAX_BYTES = 64L * 1024 * 1024;
+    private static final ThreadPoolExecutor COPIER = new ThreadPoolExecutor(
+            0, 1, 15, TimeUnit.SECONDS, new ArrayBlockingQueue<>(MAX_ITEMS));
+    private volatile boolean abandoned;
+    private int pendingCopies; // Main thread only.
 
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
-        handleIntent(getIntent());
-        launchMainActivity();
-        finish();
+        if (state == null) {
+            handleIntent(getIntent());
+        } else {
+            finish();
+        }
     }
 
     @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
-        setIntent(intent);
         handleIntent(intent);
-        launchMainActivity();
-        finish();
+    }
+
+    @Override
+    protected void onDestroy() {
+        abandoned = true;
+        super.onDestroy();
     }
 
     private void handleIntent(Intent intent) {
-        logIntent(intent);
-        String sharedLookup = resolveSharedLookup(intent);
+        String sharedLookup;
+        Uri uri;
+        try {
+            sharedLookup = resolveSharedLookup(intent);
+            uri = sharedLookup.isEmpty() ? resolveSharedUri(intent) : null;
+        } catch (RuntimeException err) {
+            complete("Could not read the shared item.");
+            return;
+        }
         if (!sharedLookup.isEmpty()) {
             try {
                 persistPendingLookup(sharedLookup);
                 Log.i(TAG, "queued shared lookup target");
             } catch (IOException | RuntimeException err) {
-                Log.e(TAG, "failed to queue shared lookup target", err);
+                Log.e(TAG, "failed to queue shared lookup target");
             }
+            complete(null);
             return;
         }
-        Uri uri = resolveSharedUri(intent);
-        if (uri == null) {
-            Log.i(TAG, "no shared vault URI on intent");
+        // This activity is exported. Never open a caller-supplied file path
+        // with our own filesystem privileges.
+        if (uri == null || !"content".equals(uri.getScheme())) {
+            complete("Share a vault using an Android document provider.");
             return;
         }
+        pendingCopies++;
         try {
-            persistPendingImport(uri);
-            Log.i(TAG, "queued shared vault import from " + uri);
-        } catch (IOException | RuntimeException err) {
-            Log.e(TAG, "failed to queue shared vault import", err);
+            // Keep the receiving activity alive until the copy is done so its
+            // temporary read grant is not dropped before the worker opens it.
+            COPIER.execute(() -> {
+                String message;
+                try {
+                    message = persistPendingImport(uri);
+                } catch (IOException | RuntimeException err) {
+                    message = "Could not receive the vault. Share it again to retry.";
+                }
+                String result = message;
+                runOnUiThread(() -> {
+                    pendingCopies--;
+                    finishReceiving(result);
+                });
+            });
+            // Gio is singleInstance and lives in its own task. Foreground it
+            // now, but don't finish this activity (and revoke its read grant)
+            // until the worker has finished. Completion requests a Gio frame.
+            launchMainActivity();
+        } catch (RejectedExecutionException err) {
+            pendingCopies--;
+            complete("Vault shares are busy. Try sharing again.");
+        }
+    }
+
+    private void complete(String message) {
+        launchMainActivity();
+        finishReceiving(message);
+    }
+
+    private void finishReceiving(String message) {
+        if (isFinishing() || isDestroyed()) {
+            return;
+        }
+        if (message != null) {
+            Toast.makeText(this, message, Toast.LENGTH_LONG).show();
+        }
+        if (pendingCopies == 0) {
+            finish();
         }
     }
 
@@ -122,28 +183,79 @@ public final class SharedVaultImportActivity extends Activity {
         return "";
     }
 
-    private void persistPendingImport(Uri uri) throws IOException {
-        File dir = new File(getFilesDir(), "keepassgo");
-        if (!dir.exists() && !dir.mkdirs()) {
-            throw new IOException("failed to create " + dir.getAbsolutePath());
+    private String persistPendingImport(Uri uri) throws IOException {
+        if (abandoned) {
+            return null;
         }
-        File pendingFile = new File(dir, PENDING_SHARED_VAULT);
-        try (InputStream in = openSharedInputStream(uri)) {
-            if (in == null) {
-                throw new IOException("failed to open shared vault stream");
+        File dir = new File(new File(getFilesDir(), "keepassgo"), INBOX);
+        if (!dir.isDirectory() && !dir.mkdirs()) {
+            throw new IOException("could not create inbox");
+        }
+        File[] files = dir.listFiles();
+        if (files == null) {
+            throw new IOException("could not list inbox");
+        }
+        int slotsUsed = 0;
+        for (File file : files) {
+            // The single copier owns all partials. Any found here are from
+            // an interrupted prior copy and must never be offered to Go.
+            if (!file.getName().endsWith(".partial") || !file.delete()) {
+                slotsUsed++;
             }
-            try (FileOutputStream out = new FileOutputStream(pendingFile, false)) {
+        }
+        if (slotsUsed >= MAX_ITEMS) {
+            return "Shared Vault Inbox is full. Import or discard a vault, then share again.";
+        }
+        byte[] name = resolveDisplayName(uri).getBytes(StandardCharsets.UTF_8);
+        if (name.length == 0 || name.length > 240) {
+            name = DEFAULT_NAME.getBytes(StandardCharsets.UTF_8);
+        }
+        File partial = File.createTempFile("vault-", ".partial", dir);
+        try {
+            try (InputStream in = getContentResolver().openInputStream(uri);
+                 FileOutputStream out = new FileOutputStream(partial)) {
+                if (in == null) {
+                    throw new IOException("could not open vault stream");
+                }
+                out.write(name.length);
+                out.write(name);
+                long total = 0;
                 byte[] buffer = new byte[8192];
                 int count;
-                while ((count = in.read(buffer)) >= 0) {
+                while ((count = in.read(buffer)) != -1) {
+                    if (abandoned) {
+                        return null;
+                    }
+                    total += count;
+                    if (total > MAX_BYTES) {
+                        return "Shared vault exceeds the 64 MiB limit.";
+                    }
                     out.write(buffer, 0, count);
                 }
+                if (total == 0) {
+                    return "The shared vault is empty.";
+                }
+                out.getFD().sync();
             }
-        }
-
-        File nameFile = new File(dir, PENDING_SHARED_VAULT_NAME);
-        try (FileOutputStream out = new FileOutputStream(nameFile, false)) {
-            out.write(resolveDisplayName(uri).getBytes(StandardCharsets.UTF_8));
+            if (abandoned) {
+                return null;
+            }
+            // The name and contents become visible together after close.
+            File ready = new File(dir, partial.getName().replace(".partial", ".item"));
+            if (ready.exists() || !partial.renameTo(ready)) {
+                throw new IOException("could not publish vault share");
+            }
+            Log.i(TAG, "queued shared vault import");
+            try {
+                nativeInboxChanged();
+            } catch (UnsatisfiedLinkError ignored) {
+                // Cold launch: Gio scans the durable inbox on its first frame.
+            }
+            return null;
+        } finally {
+            if (partial.exists() && !partial.delete()) {
+                Log.w(TAG, "could not remove incomplete vault share");
+            }
         }
     }
 
@@ -158,25 +270,10 @@ public final class SharedVaultImportActivity extends Activity {
         }
     }
 
-    private InputStream openSharedInputStream(Uri uri) throws IOException {
-        if ("file".equalsIgnoreCase(uri.getScheme())) {
-            String path = uri.getPath();
-            if (path == null || path.trim().isEmpty()) {
-                throw new IOException("file URI is missing a path");
-            }
-            return new FileInputStream(new File(path));
-        }
-        return getContentResolver().openInputStream(uri);
-    }
-
     private String resolveDisplayName(Uri uri) {
         String displayName = queryDisplayName(uri);
         if (!displayName.isEmpty()) {
             return displayName;
-        }
-        String lastSegment = uri.getLastPathSegment();
-        if (lastSegment != null && !lastSegment.trim().isEmpty()) {
-            return lastSegment.trim();
         }
         return DEFAULT_NAME;
     }
@@ -195,7 +292,7 @@ public final class SharedVaultImportActivity extends Activity {
                 }
             }
         } catch (RuntimeException err) {
-            Log.w(TAG, "failed to query display name", err);
+            Log.w(TAG, "failed to query display name");
         } finally {
             if (cursor != null) {
                 cursor.close();
@@ -204,23 +301,11 @@ public final class SharedVaultImportActivity extends Activity {
         return "";
     }
 
-    private void logIntent(Intent intent) {
-        if (intent == null) {
-            return;
-        }
-        Log.i(TAG, "intent action=" + intent.getAction()
-                + " type=" + intent.getType()
-                + " data=" + intent.getData()
-                + " flags=0x" + Integer.toHexString(intent.getFlags()));
-        ClipData clipData = intent.getClipData();
-        if (clipData != null) {
-            Log.i(TAG, "intent clip items=" + clipData.getItemCount());
-        }
-    }
-
     private void launchMainActivity() {
         Intent launch = new Intent();
         launch.setClassName(this, "org.gioui.GioActivity");
         startActivity(launch);
     }
+
+    private static native void nativeInboxChanged();
 }

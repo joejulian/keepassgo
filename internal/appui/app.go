@@ -140,6 +140,7 @@ type statePaths struct {
 	AutofillCachePath          string
 	PendingSharedVaultPath     string
 	PendingSharedVaultNamePath string
+	SharedVaultInboxPath       string
 	PendingSharedLookupPath    string
 }
 
@@ -482,8 +483,7 @@ type ui struct {
 	uiPreferencesPath                    string
 	recentRemotesPath                    string
 	autofillCachePath                    string
-	pendingSharedVaultPath               string
-	pendingSharedVaultNamePath           string
+	sharedVaultInbox                     sharedVaultInbox
 	pendingSharedLookupPath              string
 	pendingSharedLookupQuery             string
 	editingEntry                         bool
@@ -668,18 +668,20 @@ func newUIWithState(mode string, sess appstate.CurrentSession, paths statePaths)
 		recentRemoteListState: widget.List{
 			List: layout.List{Axis: layout.Vertical},
 		},
-		state:                         appstate.State{},
-		selectedHistoryIndex:          -1,
-		selectedAuditIndex:            -1,
-		lifecycleMode:                 "local",
-		defaultSaveAsPath:             paths.DefaultSaveAsPath,
-		recentVaultsPath:              paths.RecentVaultsPath,
-		settingsPath:                  paths.SettingsPath,
-		uiPreferencesPath:             paths.UIPreferencesPath,
-		recentRemotesPath:             paths.RecentRemotesPath,
-		autofillCachePath:             paths.AutofillCachePath,
-		pendingSharedVaultPath:        paths.PendingSharedVaultPath,
-		pendingSharedVaultNamePath:    paths.PendingSharedVaultNamePath,
+		state:                appstate.State{},
+		selectedHistoryIndex: -1,
+		selectedAuditIndex:   -1,
+		lifecycleMode:        "local",
+		defaultSaveAsPath:    paths.DefaultSaveAsPath,
+		recentVaultsPath:     paths.RecentVaultsPath,
+		settingsPath:         paths.SettingsPath,
+		uiPreferencesPath:    paths.UIPreferencesPath,
+		recentRemotesPath:    paths.RecentRemotesPath,
+		autofillCachePath:    paths.AutofillCachePath,
+		sharedVaultInbox: sharedVaultInbox{
+			dir: paths.SharedVaultInboxPath, legacy: paths.PendingSharedVaultPath,
+			legacyName: paths.PendingSharedVaultNamePath,
+		},
 		pendingSharedLookupPath:       paths.PendingSharedLookupPath,
 		recentVaultGroups:             map[string][]string{},
 		recentVaultUsedAt:             map[string]time.Time{},
@@ -738,7 +740,6 @@ func newUIWithState(mode string, sess appstate.CurrentSession, paths statePaths)
 	if u.hasLegacyRecentRemoteCredentialMigration() {
 		u.showStatusMessage("Some saved remote sign-ins came from an older KeePassGO build. Reopen those remotes and save them in the vault to migrate them.")
 	}
-	u.consumePendingSharedVaultImport()
 	u.consumePendingSharedLookup()
 	u.restoreStartupLifecycleTarget()
 	u.requestMasterPassFocus = u.hasSelectedLifecycleTarget()
@@ -830,6 +831,7 @@ func defaultStatePaths(stateDir string) statePaths {
 		AutofillCachePath:          filepath.Join(baseDir, "autofill-cache.json"),
 		PendingSharedVaultPath:     filepath.Join(baseDir, "pending-shared-vault.kdbx"),
 		PendingSharedVaultNamePath: filepath.Join(baseDir, "pending-shared-vault-name.txt"),
+		SharedVaultInboxPath:       filepath.Join(baseDir, "shared-vault-inbox"),
 		PendingSharedLookupPath:    filepath.Join(baseDir, "pending-shared-lookup.txt"),
 	}
 }

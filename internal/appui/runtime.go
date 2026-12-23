@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strings"
 
@@ -64,6 +65,19 @@ func defaultGRPCAddr(goos string) string {
 
 func run(w *app.Window, mode string, paths statePaths, grpcAddr string) error {
 	ensureBrowserNativeHosts()
+	if runtime.GOOS == "android" {
+		dataDir, err := app.DataDir()
+		if err != nil {
+			return fmt.Errorf("locate Android share inbox: %w", err)
+		}
+		// Android writes into Context.getFilesDir(), not Gio's XDG config
+		// directory. A custom state directory changes the destination, not
+		// the platform handoff location.
+		handoff := filepath.Join(dataDir, "keepassgo")
+		paths.SharedVaultInboxPath = filepath.Join(handoff, "shared-vault-inbox")
+		paths.PendingSharedVaultPath = filepath.Join(handoff, "pending-shared-vault.kdbx")
+		paths.PendingSharedVaultNamePath = filepath.Join(handoff, "pending-shared-vault-name.txt")
+	}
 	var ops op.Ops
 	manager := &session.Manager{}
 	ui := newUIWithSession(mode, manager, paths)
@@ -98,6 +112,9 @@ func run(w *app.Window, mode string, paths statePaths, grpcAddr string) error {
 		case app.FrameEvent:
 			gtx := app.NewContext(&ops, e)
 			ui.processBackgroundActions()
+			if runtime.GOOS == "android" {
+				ui.processSharedVaultInbox(platform.SharedVaultInboxRevision())
+			}
 			ui.layout(gtx)
 			platform.ProcessClipboardWrites(gtx, ui.clipboardWriter)
 			e.Frame(gtx.Ops)

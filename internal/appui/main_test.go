@@ -8869,7 +8869,7 @@ func TestUIImportSharedVaultBytesActionCopiesVaultAndSelectsIt(t *testing.T) {
 	}
 }
 
-func TestUIConsumesPendingSharedVaultImportOnStartup(t *testing.T) {
+func TestLegacySharedVaultWaitsForExplicitImportOnStartup(t *testing.T) {
 	t.Parallel()
 
 	dir := t.TempDir()
@@ -8898,16 +8898,19 @@ func TestUIConsumesPendingSharedVaultImportOnStartup(t *testing.T) {
 	}
 
 	u := newUIWithState("phone", &session.Manager{}, paths)
-
-	wantPath := filepath.Join(dir, "crew-shared.kdbx")
-	if got := u.vaultPath.Text(); got != wantPath {
-		t.Fatalf("vaultPath = %q, want %q", got, wantPath)
+	u.processSharedVaultInbox(0)
+	offer := u.sharedVaultInbox.current
+	if offer == nil || !offer.legacy {
+		t.Fatal("processSharedVaultInbox(cold legacy share) did not offer the pending vault")
 	}
-	if got := u.lifecycleMode; got != "local" {
-		t.Fatalf("lifecycleMode = %q, want local", got)
+	if u.hasSelectedLifecycleTarget() {
+		t.Fatal("hasSelectedLifecycleTarget() = true, want false before explicit open")
 	}
-	if !u.hasSelectedLifecycleTarget() {
-		t.Fatal("hasSelectedLifecycleTarget() = false, want true after pending import")
+	u.startSharedVaultDecision(offer, true)
+	finishSharedVaultDecisionForTest(t, u, 0)
+	wantPath := filepath.Join(dir, "shared-vault.kdbx")
+	if !slices.Equal(u.recentVaults, []string{wantPath}) || u.hasSelectedLifecycleTarget() {
+		t.Fatal("importing the copy must make it available in recents without selecting it")
 	}
 	if _, err := os.Stat(paths.PendingSharedVaultPath); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("Stat(PendingSharedVaultPath) error = %v, want not exist", err)

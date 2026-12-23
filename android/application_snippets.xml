@@ -102,6 +102,7 @@
 			android:grantUriPermissions="true" />
 		<activity
 			android:name="org.julianfamily.keepassgo.SharedVaultImportActivity"
+			android:configChanges="orientation|screenSize|keyboardHidden"
 			android:exported="true"
 			android:theme="@android:style/Theme.Translucent.NoTitleBar">
 			<intent-filter>
@@ -130,6 +131,5 @@
 				<data android:mimeType="application/x-keepass2" />
 				<data android:mimeType="application/vnd.keepass" />
 				<data android:scheme="content" android:pathPattern=".*\\.kdbx" />
-				<data android:scheme="file" android:pathPattern=".*\\.kdbx" />
 			</intent-filter>
 		</activity>
