@@ -306,7 +306,7 @@ func (u *ui) consumeEntrySelectionCopy(gtx layout.Context, request entrySelectio
 	if text == "" || u.clipboardWriter == nil {
 		return
 	}
-	u.runAction("copy text selection", func() error {
+	u.runCopyAction("copy text selection", func() error {
 		if err := u.clipboardWriter.WriteText(text); err != nil {
 			return clipboard.ErrWriteFailed
 		}

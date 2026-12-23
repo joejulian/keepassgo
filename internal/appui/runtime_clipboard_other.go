@@ -4,4 +4,8 @@ package appui
 
 import "gioui.org/app"
 
-func isWaylandView(app.ViewEvent) bool { return false }
+type frameClipboardWindow struct{}
+
+func (*frameClipboardWindow) updateView(app.ViewEvent) {}
+func (*frameClipboardWindow) updateFocus(bool)         {}
+func (frameClipboardWindow) mode() frameClipboardMode  { return clipboardExisting }

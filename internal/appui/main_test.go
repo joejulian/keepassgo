@@ -4592,7 +4592,8 @@ func TestUIKeyboardShortcutActionsDispatchExpectedCommands(t *testing.T) {
 			},
 		},
 	})
-	u.clipboardWriter = &memoryClipboardWriter{}
+	writer := &memoryClipboardWriter{}
+	u.clipboardWriter = writer
 	u.showEntriesSection()
 	u.state.NavigateToPath([]string{"Root", "Internet"})
 	u.filter()
@@ -4607,14 +4608,17 @@ func TestUIKeyboardShortcutActionsDispatchExpectedCommands(t *testing.T) {
 	}
 
 	u.state.SelectedEntryID = "vault-console"
-	if err := u.performShortcut(shortcutCopyUser); err != nil {
-		t.Fatalf("performShortcut(copy-user) error = %v", err)
-	}
-	if err := u.performShortcut(shortcutCopyPassword); err != nil {
-		t.Fatalf("performShortcut(copy-password) error = %v", err)
-	}
-	if err := u.performShortcut(shortcutCopyURL); err != nil {
-		t.Fatalf("performShortcut(copy-url) error = %v", err)
+	for _, tt := range []struct {
+		key  key.Name
+		want string
+	}{
+		{key: "U", want: "dannyocean"},
+		{key: "P", want: "bellagio-pass-1"},
+		{key: "O", want: "https://vault.crew.example.invalid"},
+	} {
+		if !u.handleShortcutKey(tt.key, key.ModShortcut) || writer.content != tt.want {
+			t.Errorf("handleShortcutKey(%q, ModShortcut) wrote %q, want %q", tt.key, writer.content, tt.want)
+		}
 	}
 }
 
@@ -9397,7 +9401,7 @@ func TestUICopyActionsWriteExpectedClipboardContentsAndSanitizedFeedback(t *test
 			u.filter()
 			u.state.SelectedEntryID = "vault-console"
 
-			u.runAction(tt.label, func() error { return u.copySelectedFieldAction(tt.target) })
+			u.runCopyFieldAction(tt.target)
 
 			if writer.content != tt.want {
 				t.Fatalf("clipboard content = %q, want %q", writer.content, tt.want)
@@ -9436,7 +9440,7 @@ func TestUICopyActionSanitizesClipboardBackendErrors(t *testing.T) {
 	u.filter()
 	u.state.SelectedEntryID = "vault-console"
 
-	u.runAction("copy password", func() error { return u.copySelectedFieldAction(clipboard.TargetPassword) })
+	u.runCopyFieldAction(clipboard.TargetPassword)
 
 	if u.state.ErrorMessage != clipboard.ErrWriteFailed.Error() {
 		t.Fatalf("state.ErrorMessage = %q, want %q", u.state.ErrorMessage, clipboard.ErrWriteFailed.Error())
@@ -9589,7 +9593,7 @@ func TestUICopyExtraStringWritesClipboardWithoutLeakingStatus(t *testing.T) {
 	u.filter()
 	u.state.SelectedEntryID = "vault-console"
 
-	u.runAction("copy extra string", func() error { return u.copySelectedCustomFieldAction("OTPSeed") })
+	u.runCopyAction("copy extra string", func() error { return u.copySelectedCustomFieldAction("OTPSeed") })
 
 	if writer.content != "green-light" {
 		t.Fatalf("clipboard content = %q, want green-light", writer.content)

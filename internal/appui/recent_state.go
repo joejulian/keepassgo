@@ -16,6 +16,7 @@ import (
 	"gioui.org/widget"
 	"gioui.org/x/explorer"
 	"git.julianfamily.org/keepassgo/internal/appstate"
+	"git.julianfamily.org/keepassgo/internal/appui/platform"
 	"git.julianfamily.org/keepassgo/internal/autofillcache"
 	"git.julianfamily.org/keepassgo/internal/session"
 	"git.julianfamily.org/keepassgo/internal/vault"
@@ -1533,6 +1534,18 @@ func (u *ui) armDeleteCurrentGroupAction() {
 }
 
 func (u *ui) runAction(label string, action func() error) {
+	u.runActionWithStatus(label, label+" complete", action)
+}
+
+func (u *ui) runCopyAction(label string, action func() error) {
+	status := label + " complete"
+	if platform.ClipboardWriteIsUnconfirmed(u.clipboardWriter) {
+		status = "Clipboard copy request submitted"
+	}
+	u.runActionWithStatus(label, status, action)
+}
+
+func (u *ui) runActionWithStatus(label, successStatus string, action func() error) {
 	if strings.TrimSpace(u.loadingMessage) != "" {
 		return
 	}
@@ -1563,7 +1576,7 @@ func (u *ui) runAction(label string, action func() error) {
 		}
 		return
 	}
-	u.showStatusMessage(label + " complete")
+	u.showStatusMessage(successStatus)
 }
 
 func (u *ui) runBackgroundAction(label string, prepare func() (func() error, error)) {

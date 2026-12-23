@@ -15,6 +15,7 @@ import (
 	"gioui.org/widget"
 	"git.julianfamily.org/keepassgo/internal/api"
 	"git.julianfamily.org/keepassgo/internal/appstate"
+	"git.julianfamily.org/keepassgo/internal/appui/platform"
 	"git.julianfamily.org/keepassgo/internal/session"
 	"git.julianfamily.org/keepassgo/internal/vault"
 )
@@ -267,6 +268,28 @@ func TestEntrySelectionCopyAfterCustomRemask(t *testing.T) {
 	}
 	if got := f.writer.content; got != "" {
 		t.Errorf("layout(Copy and Route toggle) clipboard = %q, want no copy", got)
+	}
+}
+
+func TestEntrySelectionCopyGioFeedback(t *testing.T) {
+	f := newEntryCopyFrame(t, vault.Model{Entries: []vault.Entry{{
+		ID: "danny", Title: "Danny Ocean", Notes: "Bellagio route",
+	}}}, appstate.SectionEntries)
+	f.ui.clipboardWriter = platform.NewClipboardWriter("android", nil)
+	f.frame()
+	f.queueCopy(t, &f.ui.detailNotes, 0, 8)
+	f.frame()
+
+	if got := f.ui.state.StatusMessage; got != "Clipboard copy request submitted" {
+		t.Errorf("layout(Copy Bellagio selection) status = %q, want Clipboard copy request submitted", got)
+	}
+	if _, _, ok := f.router.WriteClipboard(); ok {
+		t.Error("WriteClipboard(Bellagio selection) before draining Android queue reports data, want no write")
+	}
+	platform.ProcessClipboardWrites(f.gtx, f.ui.clipboardWriter)
+	f.router.Frame(f.gtx.Ops)
+	if _, data, ok := f.router.WriteClipboard(); !ok || string(data) != "Bellagio" {
+		t.Errorf("WriteClipboard(Bellagio selection) after drain = %q, wrote %t; want Bellagio, true", data, ok)
 	}
 }
 

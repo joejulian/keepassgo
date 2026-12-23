@@ -26,6 +26,10 @@ type frameClipboardWriter struct {
 	source input.Source
 }
 
+type frameClipboardData struct {
+	reader *strings.Reader
+}
+
 // NewFrameClipboardWriter returns a writer for synchronous GUI actions in the
 // current Gio frame. It must not be retained or used by background callers.
 func NewFrameClipboardWriter(source input.Source) frameClipboardWriter {
@@ -36,9 +40,41 @@ func (w frameClipboardWriter) WriteText(text string) error {
 	if !w.source.Enabled() {
 		return appclipboard.ErrWriteFailed
 	}
-	// Gio accepts the command but does not report compositor delivery.
-	w.source.Execute(sensitiveClipboardCommand(text))
+	data := &frameClipboardData{reader: strings.NewReader(text)}
+	w.source.Execute(sensitiveClipboardCommand(data))
+	// Gio can defer commands until Router.Frame. Its clipboard router reads
+	// and closes Data synchronously when it executes a WriteCmd. Revoke any
+	// unread data now: the deferred command must fail, not set an empty
+	// selection or retain the secret for a later write.
+	if data.reader != nil {
+		data.reader = nil
+		return appclipboard.ErrWriteFailed
+	}
+	// Consumption by Gio does not acknowledge compositor delivery.
 	return nil
+}
+
+func (d *frameClipboardData) Read(p []byte) (int, error) {
+	if d.reader == nil {
+		return 0, io.ErrClosedPipe
+	}
+	return d.reader.Read(p)
+}
+
+func (d *frameClipboardData) Close() error {
+	d.reader = nil
+	return nil
+}
+
+// ClipboardWriteIsUnconfirmed reports whether a successful write only hands
+// off the text to Gio or its queue, with no confirmation from the OS.
+func ClipboardWriteIsUnconfirmed(writer appclipboard.Writer) bool {
+	switch writer.(type) {
+	case frameClipboardWriter, *clipboardCommandWriter:
+		return true
+	default:
+		return false
+	}
 }
 
 func NewClipboardWriter(goos string, invalidate func()) appclipboard.Writer {
@@ -68,14 +104,14 @@ func (w *clipboardCommandWriter) WriteText(text string) error {
 
 func (w *clipboardCommandWriter) Process(gtx layout.Context) {
 	for _, text := range w.drain() {
-		gtx.Execute(sensitiveClipboardCommand(text))
+		gtx.Execute(sensitiveClipboardCommand(io.NopCloser(strings.NewReader(text))))
 	}
 }
 
-func sensitiveClipboardCommand(text string) gioclipboard.WriteCmd {
+func sensitiveClipboardCommand(data io.ReadCloser) gioclipboard.WriteCmd {
 	return gioclipboard.WriteCmd{
 		Type:      "application/text",
-		Data:      io.NopCloser(strings.NewReader(text)),
+		Data:      data,
 		Sensitive: true,
 	}
 }

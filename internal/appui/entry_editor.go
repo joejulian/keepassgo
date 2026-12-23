@@ -482,6 +482,14 @@ func (u *ui) selectedHistoryVersionIndex() (int, error) {
 	return 0, fmt.Errorf("no history version selected")
 }
 
+func (u *ui) runCopyFieldAction(target clipboard.Target) {
+	label := "copy " + string(target)
+	if target == clipboard.TargetURL {
+		label = "copy URL"
+	}
+	u.runCopyAction(label, func() error { return u.copySelectedFieldAction(target) })
+}
+
 func (u *ui) copySelectedFieldAction(target clipboard.Target) error {
 	model, err := u.state.Session.Current()
 	if err != nil {

@@ -2608,7 +2608,7 @@ func (u *ui) detailExtraStringsCard(gtx layout.Context) layout.Dimensions {
 func (u *ui) detailExtraStringRow(gtx layout.Context, index int, field extraStringView) layout.Dimensions {
 	for u.copyCustomFields[index].Clicked(gtx) {
 		key := field.Key
-		u.runAction("copy extra string", func() error { return u.copySelectedCustomFieldAction(key) })
+		u.runCopyAction("copy extra string", func() error { return u.copySelectedCustomFieldAction(key) })
 	}
 	return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
 		layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {

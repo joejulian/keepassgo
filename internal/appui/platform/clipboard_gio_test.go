@@ -5,7 +5,9 @@ import (
 	"slices"
 	"testing"
 
+	"gioui.org/io/event"
 	"gioui.org/io/input"
+	"gioui.org/io/key"
 	"gioui.org/layout"
 	"gioui.org/op"
 
@@ -43,6 +45,50 @@ func TestFrameClipboardWriterRejectsDisabledSource(t *testing.T) {
 	router.Frame(&frame)
 	if _, _, ok := router.WriteClipboard(); ok {
 		t.Error("WriteClipboard() after disabled-source write reports data, want no write")
+	}
+}
+
+func TestFrameClipboardWriterRevokesDeferredWrite(t *testing.T) {
+	t.Parallel()
+
+	var router input.Router
+	var ops op.Ops
+	source := router.Source()
+	tag := new(int)
+	event.Op(&ops, tag)
+	router.Frame(&ops)
+	// Exhaust this handler's events. Changing its focus now makes Gio
+	// defer that command and subsequent commands until Router.Frame.
+	for {
+		if _, ok := source.Event(key.FocusFilter{Target: tag}); !ok {
+			break
+		}
+	}
+	source.Execute(key.FocusCmd{Tag: tag})
+	if source.Focused(tag) {
+		t.Fatal("Focused(Bellagio handler) before Router.Frame = true, want false while commands are deferred")
+	}
+
+	writer := NewFrameClipboardWriter(source)
+	if err := writer.WriteText("Bellagio blueprint"); !errors.Is(err, appclipboard.ErrWriteFailed) {
+		t.Errorf("WriteText(Bellagio blueprint) while commands are deferred = %v, want %v", err, appclipboard.ErrWriteFailed)
+	}
+	router.Frame(&ops)
+	if !source.Focused(tag) {
+		t.Error("Focused(Bellagio handler) after Router.Frame = false, want true")
+	}
+	if _, _, ok := router.WriteClipboard(); ok {
+		t.Error("WriteClipboard() after rejected deferred command reports data, want no write (not even empty data)")
+	}
+
+	// A fresh request can submit after deferral clears; nothing is retried.
+	writer = NewFrameClipboardWriter(source)
+	if err := writer.WriteText("Mirage blueprint"); err != nil {
+		t.Errorf("WriteText(Mirage blueprint) in fresh frame = %v, want nil", err)
+	}
+	router.Frame(&ops)
+	if _, data, ok := router.WriteClipboard(); !ok || string(data) != "Mirage blueprint" {
+		t.Errorf("WriteClipboard() after fresh request = %q, wrote %t; want Mirage blueprint, true", data, ok)
 	}
 }
 

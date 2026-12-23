@@ -92,7 +92,7 @@ func run(w *app.Window, mode string, paths statePaths, grpcAddr string) error {
 		host.Server().ApprovalBroker().SetChangeNotifier(ui.invalidate)
 		defer func() { _ = host.Stop() }()
 	}
-	var nativeClipboard bool
+	var clipboardWindow frameClipboardWindow
 	for {
 		e := w.Event()
 		ui.fileExplorer.ListenEvents(e)
@@ -101,21 +101,37 @@ func run(w *app.Window, mode string, paths statePaths, grpcAddr string) error {
 			ui.stopMobileSession()
 			return e.Err
 		case app.ViewEvent:
-			nativeClipboard = isWaylandView(e)
+			clipboardWindow.updateView(e)
+		case app.ConfigEvent:
+			clipboardWindow.updateFocus(e.Config.Focused)
 		case app.FrameEvent:
 			gtx := app.NewContext(&ops, e)
 			ui.processBackgroundActions()
-			ui.layoutFrame(gtx, nativeClipboard)
+			ui.layoutFrame(gtx, clipboardWindow.mode())
 			platform.ProcessClipboardWrites(gtx, ui.clipboardWriter)
 			e.Frame(gtx.Ops)
 		}
 	}
 }
 
-func (u *ui) layoutFrame(gtx layout.Context, nativeClipboard bool) {
-	if nativeClipboard {
+type frameClipboardMode uint8
+
+const (
+	clipboardUnavailable frameClipboardMode = iota
+	clipboardExisting
+	clipboardWayland
+)
+
+func (u *ui) layoutFrame(gtx layout.Context, mode frameClipboardMode) {
+	if mode != clipboardExisting {
 		previousWriter := u.clipboardWriter
-		u.clipboardWriter = platform.NewFrameClipboardWriter(gtx.Source)
+		source := gtx.Source
+		if mode != clipboardWayland {
+			// Reject clipboard writes without disabling input handling. Copy
+			// actions can still be consumed and rejected in an unfocused frame.
+			source = source.Disabled()
+		}
+		u.clipboardWriter = platform.NewFrameClipboardWriter(source)
 		defer func() { u.clipboardWriter = previousWriter }()
 	}
 	u.layout(gtx)

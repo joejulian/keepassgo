@@ -42,9 +42,6 @@ const (
 	shortcutSave         = "save"
 	shortcutLock         = "lock"
 	shortcutNewEntry     = "new-entry"
-	shortcutCopyUser     = "copy-user"
-	shortcutCopyPassword = "copy-password"
-	shortcutCopyURL      = "copy-url"
 )
 
 func breadcrumbFocusID(index int) focusID {
@@ -118,12 +115,6 @@ func (u *ui) performShortcut(name string) error {
 	case shortcutNewEntry:
 		u.requestEntryTransition(entryTransition{kind: entryTransitionNew})
 		return nil
-	case shortcutCopyUser:
-		return u.copySelectedFieldAction(clipboard.TargetUsername)
-	case shortcutCopyPassword:
-		return u.copySelectedFieldAction(clipboard.TargetPassword)
-	case shortcutCopyURL:
-		return u.copySelectedFieldAction(clipboard.TargetURL)
 	default:
 		return nil
 	}
@@ -424,11 +415,11 @@ func (u *ui) handleShortcutKey(name key.Name, modifiers key.Modifiers) bool {
 	case "N":
 		_ = u.performShortcut(shortcutNewEntry)
 	case "U":
-		_ = u.performShortcut(shortcutCopyUser)
+		u.runCopyFieldAction(clipboard.TargetUsername)
 	case "P":
-		_ = u.performShortcut(shortcutCopyPassword)
+		u.runCopyFieldAction(clipboard.TargetPassword)
 	case "O":
-		_ = u.performShortcut(shortcutCopyURL)
+		u.runCopyFieldAction(clipboard.TargetURL)
 	default:
 		return false
 	}

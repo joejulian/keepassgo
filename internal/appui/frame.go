@@ -1134,7 +1134,7 @@ func (u *ui) handleAPITokenClicks(gtx layout.Context) {
 	}
 	for u.copyAPITokenSecret.Clicked(gtx) {
 		secret := u.apiTokenSecret
-		u.runAction("copy API token secret", func() error {
+		u.runCopyAction("copy API token secret", func() error {
 			if strings.TrimSpace(secret) == "" {
 				return fmt.Errorf("no API token secret to copy")
 			}
@@ -1376,16 +1376,16 @@ func (u *ui) handleAttachmentAndCopyClicks(gtx layout.Context) {
 		u.runAction("export attachment", u.exportAttachmentAction)
 	}
 	for u.copyUser.Clicked(gtx) {
-		u.runAction("copy username", func() error { return u.copySelectedFieldAction(clipboard.TargetUsername) })
+		u.runCopyFieldAction(clipboard.TargetUsername)
 	}
 	for u.copyPass.Clicked(gtx) {
-		u.runAction("copy password", func() error { return u.copySelectedFieldAction(clipboard.TargetPassword) })
+		u.runCopyFieldAction(clipboard.TargetPassword)
 	}
 	for u.copyURL.Clicked(gtx) {
-		u.runAction("copy URL", func() error { return u.copySelectedFieldAction(clipboard.TargetURL) })
+		u.runCopyFieldAction(clipboard.TargetURL)
 	}
 	for u.copyNotesSelection.Clicked(gtx) {
-		u.runAction("copy notes selection", u.copyDetailNotesSelectionAction)
+		u.runCopyAction("copy notes selection", u.copyDetailNotesSelectionAction)
 	}
 	for u.generatePassword.Clicked(gtx) {
 		u.runAction("generate password", u.generatePasswordAction)
