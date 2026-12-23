@@ -2,6 +2,7 @@ package vault
 
 import (
 	"errors"
+	"fmt"
 	"maps"
 	"slices"
 	"strings"
@@ -201,6 +202,7 @@ func (m Model) WithGroupRecordsFrom(previous Model) Model {
 	if retained == nil && m.RootGroupName == previous.RootGroupName {
 		retained = previous.groupRecords
 	}
+	m = m.withSpecialGroupPaths(m.RootGroupName)
 	m.groupRecords = make(map[string]groupRecord, len(retained))
 	add := func(path []string) {
 		retainGroupPath(m.groupRecords, retained, path)
@@ -209,12 +211,10 @@ func (m Model) WithGroupRecordsFrom(previous Model) Model {
 	for _, path := range m.Groups {
 		add(m.persistedGroupPath(path))
 	}
-	if len(m.Templates) != 0 || len(m.TemplatesPath) != 0 || hasSyntheticGroupPath(m.Groups, templatesRoot) {
-		m.TemplatesPath = specialPersistencePath(m.TemplatesPath, m.RootGroupName, templatesRoot)
+	if len(m.TemplatesPath) != 0 {
 		add(m.TemplatesPath)
 	}
-	if len(m.RecycleBin) != 0 || len(m.RecycleBinPath) != 0 || hasSyntheticGroupPath(m.Groups, recycleBinRoot) {
-		m.RecycleBinPath = specialPersistencePath(m.RecycleBinPath, m.RootGroupName, recycleBinRoot)
+	if len(m.RecycleBinPath) != 0 {
 		add(m.RecycleBinPath)
 	}
 	for section, entries := range [...][]Entry{
@@ -226,7 +226,138 @@ func (m Model) WithGroupRecordsFrom(previous Model) Model {
 			add(m.entryGroupPath(entry.Path, groupCollection(section)))
 		}
 	}
+	return m.repairGroupUUIDs()
+}
+
+func (m Model) withSpecialGroupPaths(root string) Model {
+	used := make(map[string]bool)
+	reserve := func(path []string) {
+		if len(path) > 1 {
+			used[path[1]] = true
+		}
+	}
+	for _, path := range m.Groups {
+		if len(path) > 0 && path[0] != templatesRoot && path[0] != recycleBinRoot {
+			reserve(regularPersistencePath(path, root))
+		}
+	}
+	for _, entry := range m.Entries {
+		reserve(regularPersistencePath(entry.Path, root))
+	}
+	for _, path := range [][]string{m.TemplatesPath, m.RecycleBinPath} {
+		if len(path) != 0 {
+			reserve(specialPersistencePath(path, root, path[len(path)-1]))
+		}
+	}
+	choose := func(path []string, name string, hasEntries bool) []string {
+		if len(path) != 0 {
+			return specialPersistencePath(path, root, name)
+		}
+		if !hasEntries && !hasSyntheticGroupPath(m.Groups, name) {
+			return nil
+		}
+		candidate := name
+		for n := 2; used[candidate]; n++ {
+			candidate = fmt.Sprintf("%s (%d)", name, n)
+		}
+		used[candidate] = true
+		return []string{root, candidate}
+	}
+	m.TemplatesPath = choose(m.TemplatesPath, templatesRoot, len(m.Templates) != 0)
+	m.RecycleBinPath = choose(m.RecycleBinPath, recycleBinRoot, len(m.RecycleBin) != 0)
 	return m
+}
+
+func (m *Model) initSpecialPathForEdit(section string) {
+	if section != templatesRoot && section != recycleBinRoot {
+		return
+	}
+	view := *m
+	view.Groups = append(slices.Clone(view.Groups), []string{section})
+	view = view.withSpecialGroupPaths(m.RootGroupName)
+	m.TemplatesPath, m.RecycleBinPath = view.TemplatesPath, view.RecycleBinPath
+}
+
+// Repair a colliding serialized ID before publishing the model. The same
+// invalid source must decode to the same identities on both sides of a merge.
+func (m Model) repairGroupUUIDs() Model {
+	used := m.entryUUIDSet()
+	reserved := maps.Clone(used)
+	for _, group := range m.groupRecords {
+		reserved[group.uuid] = true
+	}
+	var repaired map[string]groupRecord
+	remapped := make(map[gokeepasslib.UUID]gokeepasslib.UUID)
+	for _, key := range slices.Sorted(maps.Keys(m.groupRecords)) {
+		group := m.groupRecords[key]
+		if isZeroUUID(group.uuid) || used[group.uuid] {
+			if repaired == nil {
+				repaired = m.copyGroupRecords()
+			}
+			previous := group.uuid
+			group.uuid = replacementGroupUUID(previous, key, reserved)
+			if !isZeroUUID(previous) {
+				remapped[previous] = group.uuid
+			}
+			repaired[key], reserved[group.uuid] = group, true
+		}
+		used[group.uuid] = true
+	}
+	if repaired != nil {
+		m.groupRecords = repaired
+	}
+	if len(remapped) > 0 {
+		m.remapPreviousGroups(remapped)
+	}
+	return m
+}
+
+func (m *Model) remapPreviousGroups(ids map[gokeepasslib.UUID]gokeepasslib.UUID) {
+	remap := func(id *gokeepasslib.UUID) *gokeepasslib.UUID {
+		if id != nil {
+			if replacement, ok := ids[*id]; ok {
+				return &replacement
+			}
+		}
+		return id
+	}
+	for key, group := range m.groupRecords {
+		if group.metadata == nil {
+			continue
+		}
+		if parent := remap(group.metadata.previousParentGroup); parent != group.metadata.previousParentGroup {
+			metadata := *group.metadata
+			metadata.previousParentGroup = parent
+			group.metadata = &metadata
+			m.groupRecords[key] = group
+		}
+	}
+	var remapEntries func([]Entry) []Entry
+	remapEntries = func(entries []Entry) []Entry {
+		out := slices.Clone(entries)
+		for i := range out {
+			entry := &out[i]
+			if entry.kdbxMetadata != nil {
+				if parent := remap(entry.kdbxMetadata.previousParentGroup); parent != entry.kdbxMetadata.previousParentGroup {
+					metadata := *entry.kdbxMetadata
+					metadata.previousParentGroup = parent
+					entry.kdbxMetadata = &metadata
+				}
+			}
+			entry.History = remapEntries(entry.History)
+		}
+		return out
+	}
+	m.Entries, m.Templates, m.RecycleBin = remapEntries(m.Entries), remapEntries(m.Templates), remapEntries(m.RecycleBin)
+}
+
+func replacementGroupUUID(original gokeepasslib.UUID, key string, used map[[16]byte]bool) gokeepasslib.UUID {
+	for attempt := 0; ; attempt++ {
+		id := uuidForEntryID(fmt.Sprintf("KeePassGO group UUID\x00%x\x00%s\x00%d", original, key, attempt))
+		if !isZeroUUID(id) && !used[id] {
+			return id
+		}
+	}
 }
 
 func (m Model) entryGroupPath(path []string, collection groupCollection) []string {
@@ -249,7 +380,7 @@ func (m *Model) UseGroupRootFrom(source Model) bool {
 	if source.HasGroupRoot() {
 		m.RootGroupName = source.RootGroupName
 	}
-	if root, ok := source.groupRecords[""]; ok {
+	if root, ok := source.groupRecords[""]; ok && root.uuid != m.groupRecords[""].uuid {
 		m.groupRecords = m.copyGroupRecords()
 		m.groupRecords[""] = root
 	}
@@ -311,8 +442,15 @@ func (r groupIdentityResolver) resolve(path []string) groupRecord {
 			record.metadata = &metadata
 		}
 	}
-	for isZeroUUID(record.uuid) || r.used[record.uuid] {
-		record.uuid = gokeepasslib.NewUUID()
+	if isZeroUUID(record.uuid) || r.used[record.uuid] {
+		if r.records == nil && isZeroUUID(record.uuid) {
+			// A newly created, independent untracked vault needs fresh IDs.
+			for isZeroUUID(record.uuid) || r.used[record.uuid] {
+				record.uuid = gokeepasslib.NewUUID()
+			}
+		} else {
+			record.uuid = replacementGroupUUID(record.uuid, logicalGroupKey(path[1:]), r.used)
+		}
 	}
 	r.used[record.uuid] = true
 	return record

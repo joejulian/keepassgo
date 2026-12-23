@@ -31,7 +31,7 @@ func mergeWebDAVPush(local, remote vault.Model) (vault.Model, error) {
 	}
 	// Reconciliation has already resolved shared entries and preserved both
 	// histories. The ordinary merge handles groups and recycle transitions.
-	return mergePeerModels(resolved, remote), nil
+	return checkedGroupMerge(mergePeerModels(resolved, remote))
 }
 
 func mergeWebDAVPull(base, local, remote vault.Model) (vault.Model, error) {
@@ -49,7 +49,7 @@ func mergeWebDAVPull(base, local, remote vault.Model) (vault.Model, error) {
 	if err != nil {
 		return vault.Model{}, err
 	}
-	return mergeModels(base, resolved, remote), nil
+	return checkedGroupMerge(mergeModels(base, resolved, remote))
 }
 
 func reconcileWebDAVEntries(local, remote vault.Model) (vault.Model, error) {

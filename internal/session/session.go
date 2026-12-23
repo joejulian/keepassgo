@@ -37,12 +37,15 @@ type Manager struct {
 	lockedSettings vault.SecuritySettings
 	quickLocked    bool
 	encoded        []byte
-	remoteClient   *webdav.Client
-	remotePath     string
-	remoteVersion  webdav.Version
-	warning        string
-	syncDraftID    string
-	syncTemplate   bool
+	// baseline is an immutable encrypted image read from or written to the
+	// configured source. Lock snapshots and unsaved re-encryption are not revisions.
+	baseline      []byte
+	remoteClient  *webdav.Client
+	remotePath    string
+	remoteVersion webdav.Version
+	warning       string
+	syncDraftID   string
+	syncTemplate  bool
 }
 
 type PreparedLocalOpen struct {
@@ -150,7 +153,7 @@ func (m *Manager) saveLocalSecuritySettings() error {
 	if err := replaceFileAtomically(path, encoded); err != nil {
 		return fmt.Errorf("save vault security settings: %w", err)
 	}
-	m.encoded = encoded
+	m.setPersistedBytes(encoded)
 	return nil
 }
 
@@ -235,6 +238,7 @@ func (m *Manager) Create(model vault.Model, key vault.MasterKey) error {
 	m.key = cloneMasterKey(key)
 	m.vaultRoot = root
 	m.encoded = encoded.Bytes()
+	m.baseline = nil
 	m.locked = false
 	m.warning = ""
 	return nil
@@ -323,7 +327,7 @@ func (m *Manager) SaveRemote() error {
 		return fmt.Errorf("save remote %s: %w", m.remotePath, err)
 	}
 
-	m.encoded = encoded
+	m.setPersistedBytes(encoded)
 	m.remoteVersion = version
 	return nil
 }
@@ -395,6 +399,9 @@ func (m *Manager) synchronizeRemoteBinding(client webdav.Client, path string) er
 	}
 	local := merged
 	copyTreeLayout(&local, current)
+	if err := local.ValidateGroupMerge(); err != nil {
+		return err
+	}
 	encodedLocal, err := encodeModelWithConfig(local, m.key, m.config)
 	if err != nil {
 		return err
@@ -405,7 +412,8 @@ func (m *Manager) synchronizeRemoteBinding(client webdav.Client, path string) er
 	if err := replaceFileAtomically(localPath, encodedLocal); err != nil {
 		return fmt.Errorf("remote sync succeeded but updating the local cache failed: %w", err)
 	}
-	m.model, m.encoded, m.locked = local, encodedLocal, false
+	m.model, m.locked = local, false
+	m.setPersistedBytes(encodedLocal)
 	return nil
 }
 
@@ -426,6 +434,7 @@ func isStrongWebDAVETag(tag string) bool {
 func (m *Manager) ApplyPreparedSynchronization(prepared PreparedSynchronization) {
 	if m.locked {
 		m.encoded = prepared.manager.encoded
+		m.baseline = prepared.manager.baseline
 		m.remoteVersion = prepared.manager.remoteVersion
 		m.lockedSettings = prepared.manager.SecuritySettings()
 		return
@@ -531,11 +540,15 @@ func (m *Manager) SynchronizeToLocal(path string) error {
 		return err
 	}
 	merged = normalizeUnderRoot(merged, m.vaultRoot)
+	local := merged
+	copyTreeLayout(&local, current)
+	if err := local.ValidateGroupMerge(); err != nil {
+		return err
+	}
 	if err := saveModelToLocal(path, merged, m.key, configOrCurrent(config, m.config)); err != nil {
 		return err
 	}
-	copyTreeLayout(&merged, current)
-	m.model = normalizeUnderRoot(merged, m.vaultRoot)
+	m.model = local
 	m.locked = false
 	return nil
 }
@@ -581,6 +594,9 @@ func (m *Manager) SynchronizeToRemote(client webdav.Client, path string) error {
 	merged = normalizeUnderRoot(merged, m.vaultRoot)
 	local := merged
 	copyTreeLayout(&local, current)
+	if err := local.ValidateGroupMerge(); err != nil {
+		return err
+	}
 	if _, err := encodeModelWithConfig(local, m.key, m.config); err != nil {
 		return fmt.Errorf("encode current vault before WebDAV push: %w", err)
 	}
@@ -610,8 +626,9 @@ func (m *Manager) AdoptRemoteTarget(client webdav.Client, path string) error {
 	m.remotePath = path
 	m.remoteVersion = version
 	m.path = ""
-	if len(content) > 0 {
-		m.encoded = content
+	m.baseline = nil
+	if len(content) != 0 {
+		m.setPersistedBytes(content)
 	}
 	return nil
 }
@@ -909,7 +926,7 @@ func (m *Manager) ApplyPreparedLocalOpen(prepared PreparedLocalOpen) {
 	m.path = prepared.Path
 	m.key = cloneMasterKey(prepared.Key)
 	m.vaultRoot = prepared.VaultRoot
-	m.encoded = prepared.Encoded
+	m.setPersistedBytes(prepared.Encoded)
 	m.locked = false
 	m.quickLocked = false
 	m.remoteClient = nil
@@ -923,7 +940,7 @@ func (m *Manager) ApplyPreparedRemoteOpen(prepared PreparedRemoteOpen) {
 	m.config = prepared.Config
 	m.key = cloneMasterKey(prepared.Key)
 	m.vaultRoot = prepared.VaultRoot
-	m.encoded = prepared.Encoded
+	m.setPersistedBytes(prepared.Encoded)
 	m.locked = false
 	m.quickLocked = false
 	m.remoteClient = &prepared.Client
@@ -971,6 +988,7 @@ func (m *Manager) ChangeMasterKey(key vault.MasterKey) error {
 	m.key = cloneMasterKey(key)
 	m.config = config
 	m.encoded = encoded.Bytes()
+	m.baseline = nil // The persisted revision still uses the previous key.
 	if m.locked {
 		m.clearQuickUnlockKey()
 		m.dropDecodedConfig()
@@ -994,8 +1012,18 @@ func (m *Manager) saveToPath(path string) error {
 		return fmt.Errorf("write %s: %w", path, err)
 	}
 
-	m.encoded = encoded
+	if m.IsRemote() {
+		// SaveAs may write a local copy without changing the configured
+		// WebDAV source. The copy is not a revision of that source.
+		m.encoded = encoded
+	} else {
+		m.setPersistedBytes(encoded)
+	}
 	return nil
+}
+
+func (m *Manager) setPersistedBytes(encoded []byte) {
+	m.encoded, m.baseline = encoded, encoded
 }
 
 func cloneMasterKey(key vault.MasterKey) vault.MasterKey {
@@ -1062,7 +1090,7 @@ func (m *Manager) synchronizeLocal() error {
 
 	m.model = merged
 	m.config = config
-	m.encoded = encoded.Bytes()
+	m.setPersistedBytes(encoded.Bytes())
 	m.locked = false
 	return nil
 }
@@ -1109,7 +1137,7 @@ func (m *Manager) synchronizeRemote() error {
 
 	m.model = merged
 	m.config = config
-	m.encoded = encoded.Bytes()
+	m.setPersistedBytes(encoded.Bytes())
 	m.remoteVersion = nextVersion
 	m.locked = false
 	return nil
@@ -1125,10 +1153,10 @@ func (m *Manager) currentModelForPersistence() (vault.Model, error) {
 }
 
 func (m *Manager) baseModel() (vault.Model, error) {
-	if len(m.encoded) == 0 {
+	if len(m.baseline) == 0 {
 		return vault.Model{}, nil
 	}
-	model, err := vault.LoadKDBXWithKey(bytes.NewReader(m.encoded), m.key)
+	model, err := vault.LoadKDBXWithKey(bytes.NewReader(m.baseline), m.key)
 	if err != nil {
 		return vault.Model{}, fmt.Errorf("decode baseline vault: %w", err)
 	}
@@ -1148,6 +1176,9 @@ func (m *Manager) mergedToPeer(other vault.Model) (vault.Model, vault.Model, err
 	merged := mergePeerModels(tree.Local, tree.Peer)
 	if !other.HasGroupRoot() {
 		copyTreeLayout(&merged, current)
+	}
+	if err := merged.ValidateGroupMerge(); err != nil {
+		return vault.Model{}, vault.Model{}, err
 	}
 	return merged, current, nil
 }
@@ -1183,7 +1214,7 @@ func (m *Manager) mergedForWebDAVPull(other vault.Model) (vault.Model, error) {
 		return vault.Model{}, err
 	}
 	copyTreeLayout(&merged, current)
-	return merged, nil
+	return checkedGroupMerge(merged)
 }
 
 func (m *Manager) mergedFromPeer(other vault.Model) (vault.Model, error) {
@@ -1198,7 +1229,7 @@ func (m *Manager) mergedFromPeer(other vault.Model) (vault.Model, error) {
 	}
 	merged := mergePeerModels(tree.Local, tree.Peer)
 	copyTreeLayout(&merged, current)
-	return merged, nil
+	return checkedGroupMerge(merged)
 }
 
 func copyTreeLayout(destination *vault.Model, source vault.Model) {
@@ -1212,53 +1243,43 @@ func copyTreeLayout(destination *vault.Model, source vault.Model) {
 
 func (m *Manager) persistMergedToCurrentSource(merged vault.Model) error {
 	merged = normalizeUnderRoot(merged, m.vaultRoot)
+	encoded, err := encodeModelWithConfig(merged, m.key, m.config)
+	if err != nil {
+		return err
+	}
 	switch {
 	case m.remoteClient != nil && m.remotePath != "":
-		if err := saveModelToRemote(*m.remoteClient, m.remotePath, merged, m.key, configOrCurrent(m.config, nil), m.remoteVersion); err != nil {
-			return err
+		version, err := m.remoteClient.Save(m.remotePath, bytes.NewReader(encoded), m.remoteVersion)
+		if err != nil {
+			return fmt.Errorf("save synchronized remote %s: %w", m.remotePath, err)
 		}
-		return m.reloadCurrentRemote(merged)
+		if version.ETag == "" {
+			// Some servers only return the revision on GET. Never adopt
+			// a concurrent writer's ETag for our different image.
+			content, fetched, err := m.remoteClient.Open(m.remotePath)
+			if err != nil {
+				return fmt.Errorf("reopen synchronized remote %s: %w", m.remotePath, err)
+			}
+			if !bytes.Equal(content, encoded) {
+				return fmt.Errorf("remote %s changed after synchronization: %w", m.remotePath, webdav.ErrConflict)
+			}
+			version = fetched
+		}
+		m.remoteVersion = version
 	case m.path != "":
-		if err := saveModelToLocal(m.path, merged, m.key, configOrCurrent(m.config, nil)); err != nil {
-			return err
+		if err := os.MkdirAll(filepath.Dir(m.path), 0o700); err != nil {
+			return fmt.Errorf("create parent dir for %s: %w", m.path, err)
 		}
-		return m.reloadCurrentLocal(merged)
+		if err := os.WriteFile(m.path, encoded, 0o600); err != nil {
+			return fmt.Errorf("write synchronized %s: %w", m.path, err)
+		}
 	default:
 		return ErrNoPath
 	}
-}
-
-func (m *Manager) reloadCurrentLocal(merged vault.Model) error {
-	merged = normalizeUnderRoot(merged, m.vaultRoot)
-	encoded, err := encodeModelWithConfig(merged, m.key, configOrCurrent(m.config, nil))
-	if err != nil {
-		return err
-	}
 	m.model = merged
 	m.vaultRoot = vaultview.KeepassRoot
-	m.encoded = encoded
+	m.setPersistedBytes(encoded)
 	m.locked = false
-	return nil
-}
-
-func (m *Manager) reloadCurrentRemote(merged vault.Model) error {
-	merged = normalizeUnderRoot(merged, m.vaultRoot)
-	encoded, err := encodeModelWithConfig(merged, m.key, configOrCurrent(m.config, nil))
-	if err != nil {
-		return err
-	}
-	content, version, err := m.remoteClient.Open(m.remotePath)
-	if err != nil {
-		return fmt.Errorf("reopen remote %s after synchronize: %w", m.remotePath, err)
-	}
-	m.model = merged
-	m.vaultRoot = vaultview.KeepassRoot
-	m.encoded = encoded
-	m.remoteVersion = version
-	m.locked = false
-	if len(content) > 0 {
-		m.encoded = content
-	}
 	return nil
 }
 
@@ -1267,7 +1288,11 @@ func mergeGroupAwareModels(base, local, latest vault.Model) (vault.Model, error)
 	if err != nil {
 		return vault.Model{}, err
 	}
-	return mergeModels(tree.Base, tree.Local, tree.Peer), nil
+	return checkedGroupMerge(mergeModels(tree.Base, tree.Local, tree.Peer))
+}
+
+func checkedGroupMerge(merged vault.Model) (vault.Model, error) {
+	return merged.FinishGroupMerge()
 }
 
 func mergeModels(base, local, latest vault.Model) vault.Model {
@@ -1332,7 +1357,7 @@ func mergeEntrySet(base, local, latest, movedToOtherLocation []vault.Entry) []va
 		original, hadBase := baseByID[id]
 		if !hadBase || !entriesEqual(original, current) {
 			if latestCurrent, latestChanged := latestByID[id]; hadBase && latestChanged && !entriesEqual(original, latestCurrent) && !entriesEqual(latestCurrent, current) {
-				current = mergeConflictedEntry(current, latestCurrent)
+				current = mergeEntryEditAndPlacement(original, current, latestCurrent)
 			}
 			latestByID[id] = current
 		}
@@ -1367,6 +1392,15 @@ func mergeEntrySet(base, local, latest, movedToOtherLocation []vault.Entry) []va
 			return 0
 		}
 	})
+	return out
+}
+
+func mergeEntryEditAndPlacement(base, local, peer vault.Entry) vault.Entry {
+	out := mergeConflictedEntry(local, peer)
+	if slices.Equal(local.Path, base.Path) && !slices.Equal(peer.Path, base.Path) {
+		// A local content edit did not undo the peer's move.
+		out.Path, out.LocationChangedAt = peer.Path, peer.LocationChangedAt
+	}
 	return out
 }
 

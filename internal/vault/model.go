@@ -539,6 +539,9 @@ func (m *Model) RestoreEntryVersion(id string, historyIndex int) error {
 }
 
 func (m *Model) CreateGroup(parent []string, name string) {
+	if m.HasGroupRoot() && len(parent) > 0 {
+		m.initSpecialPathForEdit(parent[0])
+	}
 	m.Groups = slices.Clone(m.Groups)
 	groupPath := clonePath(m.groupEditPath(parent))
 	for _, part := range splitGroupPath(name) {

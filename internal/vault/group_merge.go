@@ -3,9 +3,12 @@ package vault
 import (
 	"fmt"
 	"maps"
+	"reflect"
 	"slices"
+	"strings"
 
 	"github.com/tobischo/gokeepasslib/v3"
+	w "github.com/tobischo/gokeepasslib/v3/wrappers"
 )
 
 // GroupMerge contains the same resolved group hierarchy projected into each
@@ -63,7 +66,29 @@ func ReconcileGroupTrees(base, local, peer Model, trustBase bool) (GroupMerge, e
 	if templates.overlaps(recycle) {
 		return GroupMerge{}, fmt.Errorf("%w: overlapping templates and recycle bin", ErrGroupIdentityConflict)
 	}
-	return projectGroupMerge(base, local, peer, placements, records, templates, recycle)
+	tree, err := projectGroupMerge(base, local, peer, placements, records, templates, recycle)
+	if err != nil {
+		return GroupMerge{}, err
+	}
+	return reconcileGroupRoot(tree, base, local, peer, baseIDs != nil)
+}
+
+func reconcileGroupRoot(tree GroupMerge, base, local, peer Model, trusted bool) (GroupMerge, error) {
+	left, right := local.groupRecords[""], peer.groupRecords[""]
+	if isZeroUUID(left.uuid) || left.uuid != right.uuid {
+		return tree, nil // An independent destination retains its own root metadata.
+	}
+	original := placedGroup{}
+	if trusted {
+		original = placedGroup{groupRecord: base.groupRecords[""], key: "root"}
+	}
+	metadata, err := reconcileGroupMetadata(original, left.metadata, right.metadata)
+	if err != nil {
+		return GroupMerge{}, err
+	}
+	left.metadata, right.metadata = metadata, metadata
+	tree.Local.groupRecords[""], tree.Peer.groupRecords[""] = left, right
+	return tree, nil
 }
 
 func sharedGroupBaseline(base, local, peer Model, trusted bool) (map[gokeepasslib.UUID]placedGroup, error) {
@@ -116,7 +141,7 @@ func chooseGroupPlacements(base, local, peer map[gokeepasslib.UUID]placedGroup) 
 	}
 	placements := make(map[gokeepasslib.UUID]placedGroup, len(ids))
 	for id := range ids {
-		winner, err := chooseGroupPlacement(base[id], local[id], peer[id])
+		winner, err := reconcileGroupRecord(base[id], local[id], peer[id])
 		if err != nil {
 			return nil, nil, err
 		}
@@ -125,6 +150,45 @@ func chooseGroupPlacements(base, local, peer map[gokeepasslib.UUID]placedGroup) 
 		}
 	}
 	return resolveGroupPaths(placements)
+}
+
+func reconcileGroupRecord(base, local, peer placedGroup) (placedGroup, error) {
+	winner, err := chooseGroupPlacement(base, local, peer)
+	if err != nil || winner.key == "" || local.key == "" || peer.key == "" {
+		return winner, err
+	}
+	winner.metadata, err = reconcileGroupMetadata(base, local.metadata, peer.metadata)
+	return winner, err
+}
+
+func reconcileGroupMetadata(base placedGroup, local, peer *groupKDBXMetadata) (*groupKDBXMetadata, error) {
+	switch {
+	case sameGroupMetadata(local, peer):
+		return local, nil
+	case base.key != "" && sameGroupMetadata(base.metadata, local):
+		return peer, nil
+	case base.key != "" && sameGroupMetadata(base.metadata, peer):
+		return local, nil
+	default:
+		return nil, fmt.Errorf("%w: group metadata differs without an unchanged revision", ErrGroupIdentityConflict)
+	}
+}
+
+func sameGroupMetadata(left, right *groupKDBXMetadata) bool {
+	defaults := groupKDBXMetadata{enableAutoType: w.NewNullableBoolWrapper(true), enableSearching: w.NewNullableBoolWrapper(true)}
+	l, r := defaults, defaults
+	if left != nil {
+		l = *left
+	}
+	if right != nil {
+		r = *right
+	}
+	lData, rData := l.customData, r.customData
+	l.customData, r.customData = nil, nil
+	return reflect.DeepEqual(l, r) && slices.EqualFunc(lData, rData, func(a, b gokeepasslib.CustomData) bool {
+		return a.Key == b.Key && a.Value == b.Value &&
+			wrappedTime(a.LastModificationTime).Equal(wrappedTime(b.LastModificationTime))
+	})
 }
 
 func resolveGroupPaths(placements map[gokeepasslib.UUID]placedGroup) (map[gokeepasslib.UUID]placedGroup, map[string]groupRecord, error) {
@@ -180,6 +244,9 @@ func chooseGroupPlacement(base, local, peer placedGroup) (placedGroup, error) {
 		}
 		if !existing.samePlacement(base) || existing.location.After(base.location) {
 			return placedGroup{}, fmt.Errorf("%w: group deletion conflicts with a move", ErrGroupIdentityConflict)
+		}
+		if !sameGroupMetadata(existing.metadata, base.metadata) {
+			return placedGroup{}, fmt.Errorf("%w: group deletion conflicts with a metadata edit", ErrGroupIdentityConflict)
 		}
 		return placedGroup{}, nil
 	}
@@ -301,8 +368,13 @@ func projectGroupEntries(source Model, entries []Entry, section groupCollection,
 		if old, ok := source.groupRecords[key]; ok && key != "" {
 			if picked, exists := placements[old.uuid]; exists {
 				key = picked.key
-			} else if live {
-				return nil, fmt.Errorf("%w: a deleted group still contains an entry", ErrGroupIdentityConflict)
+			} else {
+				// Keep the unresolved identity distinct from any replacement
+				// at its former path, until the entry merge picks a location.
+				pending := pendingGroupPath(section, old.uuid)
+				out[i].Path = pending
+				out[i].History = historyAtGroup(entry.History, pending)
+				continue
 			}
 		}
 		path := groupViewPath(key, templates, recycle)
@@ -325,6 +397,58 @@ func projectGroupEntries(source Model, entries []Entry, section groupCollection,
 		out[i].History = historyAtGroup(entry.History, path)
 	}
 	return out, nil
+}
+
+func pendingGroupPath(section groupCollection, id gokeepasslib.UUID) []string {
+	root := keepassRoot
+	if section == groupCollectionTemplates {
+		root = templatesRoot
+	}
+	return []string{root, "\x00" + marshalUUID(id)}
+}
+
+// FinishGroupMerge validates the resolved placements and normalizes history
+// paths to their surviving entry. A KDBX history has no placement of its own.
+func (m Model) FinishGroupMerge() (Model, error) {
+	if err := m.ValidateGroupMerge(); err != nil {
+		return Model{}, err
+	}
+	if m.groupRecords != nil {
+		m.Entries = settleGroupHistory(m.Entries)
+		m.Templates = settleGroupHistory(m.Templates)
+		m.RecycleBin = settleGroupHistory(m.RecycleBin)
+	}
+	return m, nil
+}
+
+func settleGroupHistory(entries []Entry) []Entry {
+	out := slices.Clone(entries)
+	for i, entry := range out {
+		out[i].History = historyAtGroup(entry.History, entry.Path)
+	}
+	return out
+}
+
+// ValidateGroupMerge checks the surviving entry locations after entry merge,
+// before any serialization, migration repair, or write.
+func (m Model) ValidateGroupMerge() error {
+	for _, entries := range [...][]Entry{m.Entries, m.Templates, m.RecycleBin} {
+		for _, entry := range entries {
+			for _, segment := range entry.Path {
+				if strings.ContainsRune(segment, 0) {
+					return fmt.Errorf("%w: an entry still belongs to a deleted group", ErrGroupIdentityConflict)
+				}
+			}
+		}
+	}
+	used := m.entryUUIDSet()
+	for _, group := range m.groupRecords {
+		if isZeroUUID(group.uuid) || used[group.uuid] {
+			return fmt.Errorf("%w: merged group UUID collides with another record", ErrGroupIdentityConflict)
+		}
+		used[group.uuid] = true
+	}
+	return nil
 }
 
 func historyAtGroup(history []Entry, path []string) []Entry {

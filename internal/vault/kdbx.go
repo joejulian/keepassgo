@@ -144,6 +144,7 @@ type loadTreeContext struct {
 	recycleBinPath  []string
 	legacyMultiRoot bool
 	groupUUIDs      map[string]gokeepasslib.UUID
+	seenGroupUUIDs  map[gokeepasslib.UUID]bool
 	groupMetadata   map[string]groupKDBXMetadata
 }
 
@@ -233,6 +234,10 @@ func appendImportedEntries(model *Model, db *gokeepasslib.Database, entries []go
 }
 
 func (tree *loadTreeContext) rememberGroup(model *Model, physicalPath, groupPath []string, group gokeepasslib.Group) error {
+	if !isZeroUUID(group.UUID) && tree.seenGroupUUIDs[group.UUID] {
+		return fmt.Errorf("%w: multiple imported groups have the same UUID", ErrGroupIdentityConflict)
+	}
+	tree.seenGroupUUIDs[group.UUID] = true
 	metadata := groupMetadataFromKDBX(group)
 	persistencePath := canonicalSpecialPath(tree, physicalPath)
 	key := logicalGroupKey(persistencePath[1:])
@@ -372,10 +377,11 @@ type MasterKey struct {
 
 func buildGroupTree(db *gokeepasslib.Database, model Model, config *KDBXConfig) (persistenceTree, error) {
 	rootName := persistenceRootName(model)
+	model = model.withSpecialGroupPaths(rootName)
 	rootPath := []string{rootName}
-	hasTemplates := len(model.Templates) > 0 || len(model.TemplatesPath) > 0 || hasSyntheticGroupPath(model.Groups, templatesRoot)
+	hasTemplates := len(model.TemplatesPath) > 0
 	templatesPath := specialPersistencePath(model.TemplatesPath, rootName, templatesRoot)
-	hasRecycleBin := len(model.RecycleBin) > 0 || len(model.RecycleBinPath) > 0 || hasSyntheticGroupPath(model.Groups, recycleBinRoot)
+	hasRecycleBin := len(model.RecycleBinPath) > 0
 	recycleBinPath := specialPersistencePath(model.RecycleBinPath, rootName, recycleBinRoot)
 	var templatesNode, recycleBinNode *groupNode
 	identities := groupIdentityResolver{
@@ -614,6 +620,7 @@ func LoadKDBXWithConfig(r io.Reader, key MasterKey) (Model, *KDBXConfig, error) 
 	if err != nil {
 		return Model{}, nil, fmt.Errorf("repair decoded KDBX entry IDs: %w", err)
 	}
+	model = model.repairGroupUUIDs()
 
 	passkeyRecord, _ := passkeyRecordFromHeader(db.Header)
 	config := &KDBXConfig{
@@ -705,6 +712,7 @@ func loadTreeContextForDatabase(db *gokeepasslib.Database) loadTreeContext {
 	tree := loadTreeContext{
 		rootName:        rootName,
 		groupUUIDs:      map[string]gokeepasslib.UUID{},
+		seenGroupUUIDs:  map[gokeepasslib.UUID]bool{},
 		groupMetadata:   map[string]groupKDBXMetadata{},
 		legacyMultiRoot: legacyMultiRoot,
 	}
