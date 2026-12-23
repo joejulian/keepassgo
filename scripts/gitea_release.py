@@ -515,7 +515,7 @@ def replace_release_assets(
                 raise ReleaseTransactionError(
                     f"published asset failed SHA-256 verification: {name}"
                 )
-        # The workflow also uploads the local files as CI artifacts.
+        # Finish the transaction only if local inputs still match the audited release.
         _verify_local_assets(paths, digests)
     except Exception:
         _restore_after_failure(

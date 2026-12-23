@@ -626,24 +626,3 @@ jobs:
             git push "${scheme}://gitea-actions:${GITEA_TOKEN}@${host}/${GITEA_REPOSITORY}.git" "${release_tag}"
           fi
           "${publisher[@]}" "${release_artifacts[@]}"
-
-      - name: Upload verified release artifacts
-        uses: christopherhx/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7 # v4
-        env:
-          NODE_OPTIONS: --use-system-ca
-          SSL_CERT_FILE: /etc/ssl/certs/ca-certificates.crt
-        with:
-          name: keepassgo-release-${{ gitea.sha }}
-          path: |
-            dist/keepassgo-linux-amd64
-            dist/keepassgo-windows-amd64.exe
-            dist/keepassgo-windows-arm64.exe
-            dist/keepassgo.apk
-            dist/keepassgo_browser-0.8.2.zip
-            dist/checksums.txt
-            dist/checksums.txt.sig
-            dist/checksums.txt.sigstore.json
-            dist/keepassgo-source.spdx.json
-            cosign.pub
-          if-no-files-found: error
-          retention-days: 30

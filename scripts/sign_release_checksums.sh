@@ -19,12 +19,11 @@ public_key="${work_dir}/cosign.pub"
 config="${work_dir}/signing-config.json"
 bundle="${work_dir}/checksums.txt.sigstore.json"
 signature="${work_dir}/checksums.txt.sig"
-evidence="${work_dir}/evidence.sha256"
 verified_manifest="${work_dir}/verified-release.sha256"
 cleanup() {
   local file
   for file in "${manifest}" "${public_key}" "${config}" "${bundle}" \
-    "${signature}" "${evidence}" "${verified_manifest}"; do
+    "${signature}" "${verified_manifest}"; do
     if [[ -f "${file}" ]]; then
       rm -- "${file}"
     fi
@@ -33,9 +32,16 @@ cleanup() {
 }
 trap cleanup EXIT
 
+sha256_digest() {
+  local checksum
+  checksum="$(sha256sum < "$1")" || return
+  printf '%s\n' "${checksum%% *}"
+}
+
 cp -- "${dist_dir}/checksums.txt" "${manifest}"
 cp -- "$2" "${public_key}"
-(cd "${work_dir}" && sha256sum checksums.txt cosign.pub > evidence.sha256)
+manifest_digest="$(sha256_digest "${manifest}")"
+key_digest="$(sha256_digest "${public_key}")"
 
 # Cosign 2 detached verification looks up the signature in Rekor v1.
 cosign signing-config create \
@@ -49,29 +55,63 @@ COSIGN_RELEASE_KEY="${signing_key}" COSIGN_PASSWORD="${COSIGN_PASSWORD}" \
     --signing-config "${config}" --bundle "${bundle}" "${manifest}" >&2
 unset signing_key COSIGN_KEY_B64 COSIGN_PASSWORD
 
-(cd "${work_dir}" && sha256sum checksums.txt.sigstore.json >> evidence.sha256)
+bundle_digest="$(sha256_digest "${bundle}")"
 (cd "${dist_dir}" && sha256sum --check --strict "${manifest}") >&2
 cosign verify-blob --key "${public_key}" --bundle "${bundle}" "${manifest}" >&2
-python3 - "${bundle}" > "${signature}" <<'PY'
+staged_digests="$(
+  python3 - "${work_dir}" "${manifest_digest}" "${key_digest}" "${bundle_digest}" <<'PY'
+import hashlib
 import json
+from pathlib import Path
 import sys
 
-with open(sys.argv[1], encoding="utf-8") as bundle:
-    signature = json.load(bundle).get("messageSignature", {}).get("signature")
+work_dir = Path(sys.argv[1])
+expected = dict(zip(
+    ("checksums.txt", "cosign.pub", "checksums.txt.sigstore.json"),
+    sys.argv[2:],
+    strict=True,
+))
+detached_name = "checksums.txt.sig"
+
+
+def checked_bytes(name):
+    data = (work_dir / name).read_bytes()
+    if hashlib.sha256(data).hexdigest() != expected[name]:
+        sys.exit(f"{name}: FAILED (verification input changed)")
+    return data
+
+
+# Parse the exact byte buffer checked against the pre-verification digest.
+bundle = json.loads(checked_bytes("checksums.txt.sigstore.json").decode("utf-8"))
+message = bundle.get("messageSignature") if isinstance(bundle, dict) else None
+signature = message.get("signature") if isinstance(message, dict) else None
 if not isinstance(signature, str) or not signature:
     sys.exit("Cosign bundle has no message signature")
-print(signature)
+detached = signature.encode("ascii") + b"\n"
+expected[detached_name] = hashlib.sha256(detached).hexdigest()
+sealed = checked_bytes("checksums.txt") + "".join(
+    f"{digest}  {name}\n" for name, digest in expected.items()
+).encode("ascii")
+(work_dir / detached_name).write_bytes(detached)
+(work_dir / "verified-release.sha256").write_bytes(sealed)
+print(expected[detached_name], hashlib.sha256(sealed).hexdigest())
 PY
+)"
+read -r signature_digest verified_digest <<< "${staged_digests}"
 
-# Keep payload digests from the signed manifest and seal the verified evidence.
+# Check the on-disk outputs before promotion against digests derived from their
+# intended bytes. Never bless a truncated signature by hashing the staged file.
 (
   cd "${work_dir}"
-  sha256sum --check --strict evidence.sha256 >&2
-  sha256sum checksums.txt.sig >> evidence.sha256
-  cat checksums.txt evidence.sha256 > verified-release.sha256
-)
-verified_digest="$(sha256sum < "${verified_manifest}")"
+  printf '%s  %s\n' \
+    "${manifest_digest}" checksums.txt \
+    "${key_digest}" cosign.pub \
+    "${bundle_digest}" checksums.txt.sigstore.json \
+    "${signature_digest}" checksums.txt.sig \
+    "${verified_digest}" verified-release.sha256 |
+    sha256sum --check --strict
+) >&2
 mv -- "${signature}" "${dist_dir}/checksums.txt.sig"
 mv -- "${bundle}" "${dist_dir}/checksums.txt.sigstore.json"
 mv -- "${verified_manifest}" "$3"
-printf '%s\n' "${verified_digest%% *}"
+printf '%s\n' "${verified_digest}"

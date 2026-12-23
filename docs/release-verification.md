@@ -1,8 +1,11 @@
 # Verify release downloads
 
-Download the release files you need and their `checksums.txt` manifest into
+Download the files you need and their `checksums.txt` manifest from the release
+page for the tag, including for historical rebuilds. The release is the only
+audited output; the Actions artifacts for current runs contain unsigned build
+inputs, not a second copy of the signed release. Keep the downloaded files in
 the same directory. Get the verification key from the trusted source revision
-that signed the release. Save the key as `cosign.pub` in your download directory.
+that signed the release and save it as `cosign.pub` in your download directory.
 
 For an [audited historical rebuild](../.gitea/workflows/rebuild-release.yml),
 use [`cosign.pub`](../cosign.pub) from the trusted `main` tooling revision that

@@ -248,22 +248,26 @@ def assert_historical_gio(workflow: str) -> None:
 
 
 def assert_checksum_signing(workflow: str, path: Path) -> None:
-    job = workflow_jobs(workflow, path)["publish-release"]
+    jobs = workflow_jobs(workflow, path)
+    job = jobs["publish-release"]
     historical = path == REBUILD_WORKFLOW
     if historical:
         sign_step = "Sign and verify rebuilt artifacts"
         publish_step = "Transactionally replace historical release assets"
-        upload_step = "Upload verified rebuilt CI artifacts"
-        sign_dir, upload_dir = "dist", "release-tools/dist"
+        build_job, unsigned_upload = "build-historical", "Upload unsigned rebuild inputs"
+        sign_dir = "dist"
     else:
         sign_step = "Sign and verify release checksums"
         publish_step = "Publish release artifacts"
-        upload_step = "Upload verified release artifacts"
-        sign_dir, upload_dir = '"${DIST_DIR}"', "dist"
+        build_job, unsigned_upload = "build", "Upload unsigned build inputs"
+        sign_dir = '"${DIST_DIR}"'
+    if "upload-artifact@" in job:
+        raise AssertionError(f"only the audited release may publish signed outputs in {path}")
+    if "upload-artifact@" not in step_block(jobs[build_job], unsigned_upload):
+        raise AssertionError(f"the unsigned build handoff is missing in {path}")
     install = step_block(job, "Install cosign")
     sign = step_block(job, sign_step)
     publish = step_block(job, publish_step)
-    upload = step_block(job, upload_step)
     sign_command = f"{COSIGN_SIGN_HELPER} {sign_dir} cosign.pub {VERIFIED_MANIFEST}"
     signing_digest = f'verified_manifest_sha256="$({sign_command})"'
     sign_lines = {line.strip() for line in sign.splitlines()}
@@ -274,7 +278,7 @@ def assert_checksum_signing(workflow: str, path: Path) -> None:
         or (historical and "working-directory: release-tools" not in sign)
     ):
         raise AssertionError(f"checksum signing must use trusted tooling in {path}")
-    positions = [job.index(step) for step in (install, sign, publish, upload)]
+    positions = [job.index(step) for step in (install, sign, publish)]
     if positions != sorted(positions):
         raise AssertionError(f"checksum signing must precede publication in {path}")
     signing_output = 'printf \'manifest_sha256=%s\\n\' "${verified_manifest_sha256}" >> "${GITHUB_OUTPUT}"'
@@ -288,7 +292,7 @@ def assert_checksum_signing(workflow: str, path: Path) -> None:
         '--verified-manifest-sha256 "${VERIFIED_MANIFEST_SHA256}"',
     }
     publish_lines = {line.strip().removesuffix(" \\") for line in publish.splitlines()}
-    if not publish_manifest <= publish_lines or VERIFIED_MANIFEST in upload:
+    if not publish_manifest <= publish_lines:
         raise AssertionError(f"publication must use the private signing handoff in {path}")
     if historical:
         if "working-directory: release-tools" not in publish_lines:
@@ -300,16 +304,11 @@ def assert_checksum_signing(workflow: str, path: Path) -> None:
 
     publish_dir = sign_dir.strip('"')
     publish_paths = {line.strip('"') for line in publish_lines}
-    upload_paths = {line.strip() for line in upload.splitlines()}
     for name in CHECKSUM_EVIDENCE:
-        if (
-            f"{publish_dir}/{name}" not in publish_paths
-            or f"{upload_dir}/{name}" not in upload_paths
-        ):
-            raise AssertionError(f"{name} is missing from release outputs in {path}")
-    key_path = "release-tools/cosign.pub" if historical else "cosign.pub"
-    if "cosign.pub" not in publish_paths or key_path not in upload_paths:
-        raise AssertionError(f"the verification key is missing from release outputs in {path}")
+        if f"{publish_dir}/{name}" not in publish_paths:
+            raise AssertionError(f"{name} is missing from release assets in {path}")
+    if "cosign.pub" not in publish_paths:
+        raise AssertionError(f"the verification key is missing from release assets in {path}")
 
 
 def main() -> None:

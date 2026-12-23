@@ -174,6 +174,33 @@ class SignReleaseChecksumsTest(unittest.TestCase):
         self.assertIn("checksums.txt.sigstore.json: FAILED", result.stderr)
         self.assert_no_signature_outputs()
 
+    def test_detached_signature_truncated_after_extraction_is_not_sealed(self) -> None:
+        fake_python = self.root / "python3"
+        fake_python.write_text(
+            """#!/usr/bin/env bash
+set -euo pipefail
+if [[ "$1" != "-" ]]; then
+    exec "${BELLAGIO_PYTHON}" "$@"
+fi
+"${BELLAGIO_PYTHON}" "$@"
+# The extractor receives either the bundle or its staging directory.
+staging="$2"
+if [[ ! -d "${staging}" ]]; then
+    staging="$(dirname -- "${staging}")"
+fi
+truncate --size=-1 -- "${staging}/checksums.txt.sig"
+""",
+            encoding="utf-8",
+        )
+        fake_python.chmod(0o755)
+        self.env["BELLAGIO_PYTHON"] = sys.executable
+
+        result = self.run_signer()
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertEqual(result.stdout, "")
+        self.assertIn("checksums.txt.sig: FAILED", result.stderr)
+        self.assert_no_signature_outputs()
+
     def test_corrupt_payload_leaves_no_signature_outputs(self) -> None:
         self.artifact.write_bytes(b"Basher cut the blueprint short")
         self.assertNotEqual(self.run_signer().returncode, 0)
