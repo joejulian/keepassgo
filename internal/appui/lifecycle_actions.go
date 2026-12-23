@@ -701,8 +701,13 @@ func (u *ui) advancedSyncFromAction() error {
 func (u *ui) startChooseSyncLocalSourceAction() {
 	if runtime.GOOS != "android" || u.fileExplorer == nil {
 		u.runAction("choose sync path", func() error {
+			path, err := pickExistingFile()
+			if err != nil {
+				return err
+			}
 			u.clearSyncLocalImport()
-			return u.chooseExistingFileAction(&u.syncLocalPath)
+			u.syncLocalPath.SetText(path)
+			return nil
 		})
 		return
 	}
