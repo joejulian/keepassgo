@@ -2,7 +2,6 @@ package api
 
 import (
 	"context"
-	"time"
 
 	"git.julianfamily.org/keepassgo/internal/apiapproval"
 	"git.julianfamily.org/keepassgo/internal/apitokens"
@@ -20,12 +19,12 @@ func (s *HostedServer) FindBrowserLogins(ctx context.Context, req *keepassgov1.F
 		return nil, err
 	}
 	out, err := authorizedBrowserMatches(matches, func(candidate rankedBrowserMatch) error {
-		return s.authorizeHostedBrowser(ctx, request, token, apitokens.OperationListEntries, candidate.resource, apiapproval.Details{}, candidate.decision)
+		return s.authorizeHostedBrowser(ctx, &request, token, apitokens.OperationListEntries, candidate.resource, apiapproval.Details{}, candidate.decision)
 	})
 	if err != nil {
 		return nil, err
 	}
-	if err := s.checkHostedBrowser(ctx, request, token); err != nil {
+	if err := s.checkHostedRequest(ctx, request, token); err != nil {
 		return nil, err
 	}
 	auditBrowserMatches(s.audit, token, pageHost, len(out))
@@ -67,14 +66,14 @@ func (s *HostedServer) GetBrowserCredential(ctx context.Context, req *keepassgov
 		return nil, err
 	}
 	for _, field := range plan.fields {
-		if err := s.authorizeHostedBrowser(ctx, request, token, field.op, plan.resource, plan.details, field.decision); err != nil {
+		if err := s.authorizeHostedBrowser(ctx, &request, token, field.op, plan.resource, plan.details, field.decision); err != nil {
 			return nil, err
 		}
 	}
 
-	// Reacquire only the publication that authorized the request. Never
-	// resolve an approved ID against a different revision or attachment.
-	if err := s.checkHostedBrowser(ctx, request, token); err != nil {
+	// Reacquire only the original publication or the last exact rule-write
+	// successor. No unrelated revision or attachment can supply the entry.
+	if err := s.checkHostedRequest(ctx, request, token); err != nil {
 		return nil, err
 	}
 	state := request.adapter.Snapshot().State()
@@ -85,7 +84,7 @@ func (s *HostedServer) GetBrowserCredential(ctx context.Context, req *keepassgov
 	if err != nil {
 		return nil, err
 	}
-	if err := s.checkHostedBrowser(ctx, request, token); err != nil {
+	if err := s.checkHostedRequest(ctx, request, token); err != nil {
 		return nil, err
 	}
 	return browserCredentialResponse(s.audit, token, plan.resource, entry), nil
@@ -136,7 +135,7 @@ func (s *HostedServer) beginHostedBrowser(ctx context.Context) (HostedSnapshot, 
 	if err != nil {
 		return HostedSnapshot{}, HostedRequest{}, apitokens.Token{}, err
 	}
-	if err := s.checkHostedBrowser(ctx, request, token); err != nil {
+	if err := s.checkHostedRequest(ctx, request, token); err != nil {
 		return HostedSnapshot{}, HostedRequest{}, apitokens.Token{}, err
 	}
 	if view.State().Locked {
@@ -145,28 +144,9 @@ func (s *HostedServer) beginHostedBrowser(ctx context.Context) (HostedSnapshot, 
 	return view, request, token, nil
 }
 
-func (s *HostedServer) authorizeHostedBrowser(ctx context.Context, request HostedRequest, token apitokens.Token, op apitokens.Operation, resource apitokens.Resource, details apiapproval.Details, decision apitokens.Decision) error {
-	if err := s.checkHostedBrowser(ctx, request, token); err != nil {
+func (s *HostedServer) authorizeHostedBrowser(ctx context.Context, request *HostedRequest, token apitokens.Token, op apitokens.Operation, resource apitokens.Resource, details apiapproval.Details, decision apitokens.Decision) error {
+	if err := s.checkHostedRequest(ctx, *request, token); err != nil {
 		return err
 	}
-	resource.Path = displayAuthorizationPath(resource.Path)
-	details = displayAuthorizationDetails(resource, details)
-	// A remembered decision requires owned, version-bound rule persistence.
-	_, err := authorizeDecision(ctx, s.approvals, s.audit, token, op, resource, details, decision, nil)
-	return err
-}
-
-func (s *HostedServer) checkHostedBrowser(ctx context.Context, request HostedRequest, token apitokens.Token) error {
-	if err := request.Check(ctx); err != nil {
-		return hostedRPCError(err)
-	}
-	// Check can contend with the publisher; cancellation during it must
-	// not turn into a successful credential response.
-	if err := ctx.Err(); err != nil {
-		return hostedRPCError(err)
-	}
-	if token.ExpiresAt != nil && !token.ExpiresAt.After(time.Now()) {
-		return mapAuthenticationError(s.audit, apitokens.ErrExpiredToken)
-	}
-	return nil
+	return s.authorizeHosted(ctx, request, token, op, resource, details, decision)
 }

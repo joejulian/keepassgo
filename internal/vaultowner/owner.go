@@ -45,6 +45,11 @@ func (v Version) Epoch() uint64 {
 // Revision is the publication number within the epoch.
 func (v Version) Revision() uint64 { return v.revision }
 
+// DirectlyFollows reports whether v is the next publication of the same attachment.
+func (v Version) DirectlyFollows(base Version) bool {
+	return v.epoch != nil && v.epoch == base.epoch && v.revision > base.revision && v.revision-base.revision == 1
+}
+
 // FrozenModel is a detached, immutable vault model. Its zero value is empty.
 // Keep it only for the lifetime of the read or prepared operation that needs it.
 type FrozenModel struct {
@@ -167,13 +172,19 @@ func (o *Owner) Retire(ctx context.Context, expected Version) error {
 
 // Commit publishes an in-memory update against an unlocked, unreserved version.
 func (o *Owner) Commit(ctx context.Context, expected Version, update Update) error {
+	_, err := o.CommitVersion(ctx, expected, update)
+	return err
+}
+
+// CommitVersion returns the exact publication produced by this commit.
+func (o *Owner) CommitVersion(ctx context.Context, expected Version, update Update) (Version, error) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	if err := o.checkWritable(ctx, expected); err != nil {
-		return err
+		return Version{}, err
 	}
 	o.publish(update)
-	return nil
+	return o.current.Version, nil
 }
 
 // ReserveWrite claims the single persistence slot for an unlocked version

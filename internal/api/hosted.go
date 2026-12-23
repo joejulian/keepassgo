@@ -21,8 +21,10 @@ type HostedAdapter interface {
 	Check(vaultowner.Version) error
 
 	// Mutate prepares and applies the edit in one dispatcher turn. Return
-	// success only after both owner publication and manager apply succeed.
-	Mutate(ctx context.Context, mutation HostedMutation) error
+	// the exact version produced by that one commit only after both owner
+	// publication and manager apply succeed. Never sample a later snapshot
+	// to obtain the receipt.
+	Mutate(ctx context.Context, mutation HostedMutation) (vaultowner.Version, error)
 
 	// Lifecycle checks the full version at admission and fences completion
 	// against the same target. A nil result means the change has been applied,
@@ -136,10 +138,25 @@ func (r HostedRequest) Check(ctx context.Context) error {
 
 // Mutate submits an edit against the view used for authorization.
 func (r HostedRequest) Mutate(ctx context.Context, edit func(*vault.Model) error) error {
+	_, err := r.mutate(ctx, edit)
+	return err
+}
+
+func (r HostedRequest) mutate(ctx context.Context, edit func(*vault.Model) error) (HostedRequest, error) {
 	if err := r.Check(ctx); err != nil {
-		return err
+		return HostedRequest{}, err
 	}
-	return r.adapter.Mutate(ctx, HostedMutation{version: r.version, edit: edit})
+	if err := ctx.Err(); err != nil {
+		return HostedRequest{}, err
+	}
+	version, err := r.adapter.Mutate(ctx, HostedMutation{version: r.version, edit: edit})
+	if err != nil {
+		return HostedRequest{}, err
+	}
+	if !version.DirectlyFollows(r.version) {
+		return HostedRequest{}, vaultowner.ErrStale
+	}
+	return HostedRequest{adapter: r.adapter, version: version}, nil
 }
 
 // HostedMutation pairs an authorized edit with its base version. The edit must

@@ -73,8 +73,10 @@ func TestHostedBrowserCredentialApprovalFence(t *testing.T) {
 		{name: "same attachment edited", change: reviseHostedBrowserFixture, outcome: apiapproval.OutcomeAllowOnce, want: codes.Aborted},
 		{name: "same attachment locked", change: lockHostedBrowserFixture, outcome: apiapproval.OutcomeAllowOnce, want: codes.Aborted},
 		{name: "token expired", change: func(*hostedLifecycleFake, context.Context) error { time.Sleep(time.Second); return nil }, outcome: apiapproval.OutcomeAllowOnce, want: codes.Unauthenticated},
-		{name: "remembered allow", outcome: apiapproval.OutcomeAllowPermanent, want: codes.Unimplemented},
-		{name: "remembered deny", outcome: apiapproval.OutcomeDenyPermanent, want: codes.Unimplemented},
+		{name: "remembered allow", outcome: apiapproval.OutcomeAllowPermanent, want: codes.OK},
+		{name: "remembered deny", outcome: apiapproval.OutcomeDenyPermanent, want: codes.PermissionDenied},
+		{name: "stale remembered allow", change: reviseHostedBrowserFixture, outcome: apiapproval.OutcomeAllowPermanent, want: codes.Aborted},
+		{name: "expired remembered deny", change: func(*hostedLifecycleFake, context.Context) error { time.Sleep(time.Second); return nil }, outcome: apiapproval.OutcomeDenyPermanent, want: codes.Unauthenticated},
 		{name: "canceled", want: codes.Canceled},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -123,8 +125,22 @@ func TestHostedBrowserCredentialApprovalFence(t *testing.T) {
 				if len(server.ApprovalBroker().Pending()) != 0 {
 					t.Error("GetBrowserCredential left a pending approval")
 				}
-				if tc.change == nil && fake.Snapshot().State().Version != before {
+				remembered := tc.outcome == apiapproval.OutcomeAllowPermanent || tc.outcome == apiapproval.OutcomeDenyPermanent
+				if tc.change == nil && !remembered && fake.Snapshot().State().Version != before {
 					t.Error("GetBrowserCredential modified the vault")
+				}
+				if remembered {
+					effect := apitokens.EffectAllow
+					if tc.outcome == apiapproval.OutcomeDenyPermanent {
+						effect = apitokens.EffectDeny
+					}
+					token := fake.Snapshot().auth.tokens[0]
+					got := hasPolicyRule(token.Policies, apitokens.PolicyRule{
+						Effect: effect, Operation: password.Operation, Resource: password.Resource,
+					})
+					if got != (tc.change == nil) || len(token.Policies) > 1 {
+						t.Errorf("GetBrowserCredential persisted exact password rule = %v, want %v", got, tc.change == nil)
+					}
 				}
 			})
 		})
@@ -141,18 +157,100 @@ func TestHostedBrowserMatchApprovalRejectsReplacement(t *testing.T) {
 			defer close(done)
 			resp, err = server.FindBrowserLogins(ctx, &keepassgov1.FindBrowserLoginsRequest{PageUrl: bellagioPage})
 		}()
-		synctest.Wait()
-		pending := server.ApprovalBroker().Pending()
-		if len(pending) != 1 || pending[0].Operation != apitokens.OperationListEntries {
-			t.Fatal("FindBrowserLogins(Bellagio) did not prompt for list-entries")
-		}
+		pending := pendingHostedMatchApproval(t, server)
 		if err := fake.replace(ctx); err != nil {
 			t.Fatal(err)
 		}
-		resolveHostedBrowserApproval(t, server, pending[0].ID, apiapproval.OutcomeAllowOnce)
+		resolveHostedBrowserApproval(t, server, pending.ID, apiapproval.OutcomeAllowOnce)
 		<-done
 		requireHostedBrowserFailure(t, resp != nil, err, codes.Aborted)
 	})
+}
+
+func TestHostedBrowserRememberedMatchScopeAndReplay(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		fake, server, ctx := newHostedBrowserFixture(t, false)
+		req := &keepassgov1.FindBrowserLoginsRequest{PageUrl: bellagioPage}
+		done := make(chan error, 1)
+		var first *keepassgov1.FindBrowserLoginsResponse
+		go func() {
+			var err error
+			first, err = server.FindBrowserLogins(ctx, req)
+			done <- err
+		}()
+		pending := pendingHostedMatchApproval(t, server)
+		resolveHostedBrowserApproval(t, server, pending.ID, apiapproval.OutcomeAllowPermanent)
+		if err := <-done; err != nil || len(first.GetMatches()) != 1 || first.GetMatches()[0].GetId() != "bellagio-cage" {
+			t.Fatalf("FindBrowserLogins with remembered allow: code = %v, matches = %d; want Bellagio only", status.Code(err), len(first.GetMatches()))
+		}
+		version := fake.Snapshot().State().Version
+		if _, _, err := server.ApprovalBroker().Resolve(pending.ID, apiapproval.OutcomeDenyPermanent); !errors.Is(err, apiapproval.ErrRequestNotFound) {
+			t.Errorf("Resolve(completed request) = %v, want request not found", err)
+		}
+		next, err := server.FindBrowserLogins(ctx, req)
+		if err != nil || len(next.GetMatches()) != 1 || next.GetMatches()[0].GetId() != "bellagio-cage" || fake.Snapshot().State().Version != version {
+			t.Errorf("FindBrowserLogins using saved rule: code = %v, matches = %d; want Bellagio only and unchanged version", status.Code(err), len(next.GetMatches()))
+		}
+	})
+}
+
+func TestHostedBrowserRememberedApprovalAdmissionAndCompletion(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		atAdmission bool
+		expire      bool
+		want        codes.Code
+	}{
+		{name: "cancel before mutation admission", atAdmission: true, want: codes.Canceled},
+		{name: "expire before mutation admission", atAdmission: true, expire: true, want: codes.Unauthenticated},
+		{name: "replacement after approval commit", want: codes.Aborted},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				fake, server, ctx := newHostedBrowserFixture(t, false)
+				ctx, cancel := context.WithCancel(ctx)
+				defer cancel()
+				before := fake.Snapshot().State().Version
+				if tc.atAdmission {
+					fake.beforeDispatch = func() error {
+						if tc.expire {
+							time.Sleep(time.Second)
+						} else {
+							cancel()
+						}
+						return nil
+					}
+				} else {
+					fake.afterMutation = func() error { return fake.replace(ctx) }
+				}
+				done := make(chan error, 1)
+				var resp *keepassgov1.FindBrowserLoginsResponse
+				go func() {
+					var err error
+					resp, err = server.FindBrowserLogins(ctx, &keepassgov1.FindBrowserLoginsRequest{PageUrl: bellagioPage})
+					done <- err
+				}()
+				pending := pendingHostedMatchApproval(t, server)
+				resolveHostedBrowserApproval(t, server, pending.ID, apiapproval.OutcomeAllowPermanent)
+				err := <-done
+				requireHostedBrowserFailure(t, resp != nil, err, tc.want)
+				view := fake.Snapshot()
+				if tc.atAdmission && view.State().Version != before || len(view.auth.tokens[0].Policies) != 0 {
+					t.Error("FindBrowserLogins persisted into a rejected admission or replacement")
+				}
+			})
+		})
+	}
+}
+
+func pendingHostedMatchApproval(t *testing.T, server *HostedServer) apiapproval.Request {
+	t.Helper()
+	synctest.Wait()
+	pending := server.ApprovalBroker().Pending()
+	if len(pending) != 1 || pending[0].Operation != apitokens.OperationListEntries {
+		t.Fatal("FindBrowserLogins(Bellagio) did not prompt for list-entries")
+	}
+	return pending[0]
 }
 
 func pendingHostedBrowserApproval(t *testing.T, server *HostedServer, op apitokens.Operation) apiapproval.Request {

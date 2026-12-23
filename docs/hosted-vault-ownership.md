@@ -64,12 +64,16 @@ for status, local open/save/lock/unlock, and browser login discovery and
 credential retrieval. Browser token and policy checks, URL matching, and
 per-field approval decisions start from one immutable publication. Credential
 retrieval drops the decoded model across prompts and reads the selected entry
-only from that same version afterward. Both browser RPCs recheck version,
-cancellation, and token expiry before returning results.
+only from that publication or an exact successor produced by its own approval
+write. Both browser RPCs recheck version, cancellation, and token expiry
+before returning results.
 
-The other RPCs and both permanent approval outcomes return `Unimplemented`.
-Remembered allow or deny decisions neither write a rule nor grant one-time
-access; they require owned, version-bound rule persistence before cutover.
+The other RPCs remain `Unimplemented`. On an unlocked publication, a
+remembered browser or lifecycle decision edits only the requesting token's
+policy field through the version-checked mutation seam. This is a dirty model
+update, not a separate save. The adapter must return the exact committed
+version so a remembered allow cannot continue on an unrelated revision.
+Remembered decisions on locked publications remain `Unimplemented`.
 [StartHost](../internal/api/host.go) continues to use the legacy service.
 
 Use the existing bearer checks for locked status and the existing manage-vault

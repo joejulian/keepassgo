@@ -76,7 +76,9 @@ func TestHostedServerApprovalFences(t *testing.T) {
 		{name: "allow once", outcome: apiapproval.OutcomeAllowOnce, want: codes.OK},
 		{name: "deny once", outcome: apiapproval.OutcomeDenyOnce, want: codes.PermissionDenied},
 		{name: "replacement while pending", outcome: apiapproval.OutcomeAllowOnce, replace: true, want: codes.Aborted},
-		{name: "permanent allow not wired", outcome: apiapproval.OutcomeAllowPermanent, want: codes.Unimplemented},
+		{name: "permanent allow", outcome: apiapproval.OutcomeAllowPermanent, want: codes.OK},
+		{name: "permanent deny", outcome: apiapproval.OutcomeDenyPermanent, want: codes.PermissionDenied},
+		{name: "stale permanent deny", outcome: apiapproval.OutcomeDenyPermanent, replace: true, want: codes.Aborted},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -109,14 +111,26 @@ func TestHostedServerApprovalFences(t *testing.T) {
 				if got := fake.Snapshot().State().Locked; got != (tc.want == codes.OK) {
 					t.Errorf("LockVault left locked = %v, want %v", got, tc.want == codes.OK)
 				}
-				if tc.want != codes.Unimplemented {
+				if !tc.replace || tc.outcome == apiapproval.OutcomeAllowOnce {
 					want := apiaudit.EventApprovalAllowed
-					if tc.outcome == apiapproval.OutcomeDenyOnce {
+					if tc.outcome == apiapproval.OutcomeDenyOnce || tc.outcome == apiapproval.OutcomeDenyPermanent {
 						want = apiaudit.EventApprovalDenied
 					}
 					events := server.AuditLog().Events()
 					if len(events) != 2 || events[1].Type != apiaudit.EventApprovalRequested || events[0].Type != want {
 						t.Error("LockVault did not audit the approval request and decision")
+					}
+				}
+				if tc.outcome == apiapproval.OutcomeAllowPermanent || tc.outcome == apiapproval.OutcomeDenyPermanent && !tc.replace {
+					token, err := fake.Snapshot().Authenticate(bellagioBearer, time.Now())
+					effect := apitokens.EffectAllow
+					if tc.outcome == apiapproval.OutcomeDenyPermanent {
+						effect = apitokens.EffectDeny
+					}
+					if err != nil || len(token.Policies) != 1 || !hasPolicyRule(token.Policies, apitokens.PolicyRule{
+						Effect: effect, Operation: apitokens.OperationManageVault, Resource: pending[0].Resource,
+					}) {
+						t.Error("LockVault did not retain exactly the approved manage-vault rule")
 					}
 				}
 			})
@@ -135,6 +149,63 @@ func TestHostedServerDoesNotRouteUnsupportedRPCs(t *testing.T) {
 	if _, err := server.GetSessionStatus(t.Context(), nil); status.Code(err) != codes.FailedPrecondition {
 		t.Errorf("GetSessionStatus without adapter: code = %v, want FailedPrecondition", status.Code(err))
 	}
+}
+
+func TestHostedServerRememberedSaveSurvivesLockAndUnlock(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		fake, server, ctx := newHostedServerFixture(t, "")
+		done := make(chan error, 1)
+		go func() {
+			_, err := server.SaveVault(ctx, nil)
+			done <- err
+		}()
+		synctest.Wait()
+		pending := server.ApprovalBroker().Pending()
+		if len(pending) != 1 || pending[0].Operation != apitokens.OperationManageVault {
+			t.Fatal("SaveVault did not prompt for manage-vault")
+		}
+		resolveHostedBrowserApproval(t, server, pending[0].ID, apiapproval.OutcomeAllowPermanent)
+		if err := <-done; err != nil || fake.Snapshot().State().Dirty {
+			t.Fatalf("SaveVault with remembered allow: code = %v, dirty = %v; want OK and clean", status.Code(err), fake.Snapshot().State().Dirty)
+		}
+		if _, err := server.LockVault(ctx, nil); err != nil {
+			t.Fatalf("LockVault using remembered rule: code = %v, want OK", status.Code(err))
+		}
+		if _, err := server.UnlockVault(ctx, nil); err != nil {
+			t.Fatalf("UnlockVault using remembered rule: code = %v, want OK", status.Code(err))
+		}
+		token, err := fake.Snapshot().Authenticate(bellagioBearer, time.Now())
+		if err != nil || len(token.Policies) != 1 || token.Policies[0].Effect != apitokens.EffectAllow {
+			t.Error("reopened fake vault did not contain exactly one remembered allow")
+		}
+	})
+}
+
+func TestHostedServerRejectsRememberedUnlockWhileLocked(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		fake, server, ctx := newHostedServerFixture(t, "")
+		if err := lockHostedBrowserFixture(fake, ctx); err != nil {
+			t.Fatal(err)
+		}
+		version := fake.Snapshot().State().Version
+		done := make(chan error, 1)
+		go func() {
+			_, err := server.UnlockVault(ctx, nil)
+			done <- err
+		}()
+		synctest.Wait()
+		pending := server.ApprovalBroker().Pending()
+		if len(pending) != 1 {
+			t.Fatal("UnlockVault did not prompt for manage-vault")
+		}
+		resolveHostedBrowserApproval(t, server, pending[0].ID, apiapproval.OutcomeAllowPermanent)
+		if got := status.Code(<-done); got != codes.Unimplemented {
+			t.Errorf("UnlockVault with remembered allow: code = %v, want Unimplemented", got)
+		}
+		if state := fake.Snapshot().State(); !state.Locked || state.Version != version {
+			t.Error("UnlockVault with remembered allow modified the locked publication")
+		}
+	})
 }
 
 func TestHostedServerDeniesLifecycleWithoutDispatch(t *testing.T) {

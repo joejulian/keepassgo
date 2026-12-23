@@ -113,11 +113,7 @@ func (s *HostedServer) lifecycle(ctx context.Context, change HostedLifecycleChan
 	if err != nil {
 		return err
 	}
-	resource.Path = displayAuthorizationPath(resource.Path)
-	details := displayAuthorizationDetails(resource, apiapproval.Details{})
-	// Permanent decisions need a version-bound persistence/continuation
-	// contract. Never fall back to legacy persistence or silently allow once.
-	if _, err := authorizeDecision(ctx, s.approvals, s.audit, token, op, resource, details, decision, nil); err != nil {
+	if err := s.authorizeHosted(ctx, &request, token, op, resource, apiapproval.Details{}, decision); err != nil {
 		return err
 	}
 	if token.ExpiresAt != nil && !token.ExpiresAt.After(time.Now()) {
@@ -127,6 +123,20 @@ func (s *HostedServer) lifecycle(ctx context.Context, change HostedLifecycleChan
 	// checks again at admission and fences completion against the target.
 	if err := request.Lifecycle(ctx, change); err != nil {
 		return hostedRPCError(err)
+	}
+	return nil
+}
+
+func (s *HostedServer) checkHostedRequest(ctx context.Context, request HostedRequest, token apitokens.Token) error {
+	if err := request.Check(ctx); err != nil {
+		return hostedRPCError(err)
+	}
+	// Check can contend with the publisher; recheck cancellation afterward.
+	if err := ctx.Err(); err != nil {
+		return hostedRPCError(err)
+	}
+	if token.ExpiresAt != nil && !token.ExpiresAt.After(time.Now()) {
+		return mapAuthenticationError(s.audit, apitokens.ErrExpiredToken)
 	}
 	return nil
 }

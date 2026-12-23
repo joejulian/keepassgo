@@ -167,22 +167,27 @@ func attachHostedTestVault(t *testing.T, model vault.Model) *vaultowner.Owner {
 type hostedTestAdapter struct {
 	owner          *vaultowner.Owner
 	beforeDispatch func() error
+	afterMutation  func() error
 }
 
 func (a *hostedTestAdapter) Snapshot() HostedSnapshot         { return NewHostedSnapshot(a.owner.Snapshot()) }
 func (a *hostedTestAdapter) Check(v vaultowner.Version) error { return a.owner.Check(v) }
 
-func (a *hostedTestAdapter) Mutate(ctx context.Context, mutation HostedMutation) error {
+func (a *hostedTestAdapter) Mutate(ctx context.Context, mutation HostedMutation) (vaultowner.Version, error) {
 	if a.beforeDispatch != nil {
 		if err := a.beforeDispatch(); err != nil {
-			return err
+			return vaultowner.Version{}, err
 		}
 	}
 	model, err := mutation.Prepare(ctx, a.owner)
 	if err != nil {
-		return err
+		return vaultowner.Version{}, err
 	}
-	return a.owner.Commit(ctx, mutation.Version(), vaultowner.Update{Model: vaultowner.FreezeModel(model), Dirty: true})
+	version, err := a.owner.CommitVersion(ctx, mutation.Version(), vaultowner.Update{Model: vaultowner.FreezeModel(model), Dirty: true})
+	if err == nil && a.afterMutation != nil {
+		err = a.afterMutation()
+	}
+	return version, err
 }
 
 func (a *hostedTestAdapter) Lifecycle(ctx context.Context, request HostedLifecycleRequest) error {
