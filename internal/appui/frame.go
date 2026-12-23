@@ -1408,7 +1408,7 @@ func (u *ui) handleAttachmentMutationClicks(gtx layout.Context) {
 			u.attachmentSelection = attachmentRowSelection{}
 			u.cancelAttachmentExport()
 			u.runAction(label, func() error {
-				return errors.New("Select the attachment row again before replacing or removing it.")
+				return errors.New("select the attachment row again before replacing or removing it")
 			})
 			return
 		}
