@@ -145,6 +145,26 @@ func TestDetachReportsPublishedVaultWithFailedParentSync(t *testing.T) {
 	}
 }
 
+func TestDetachAndRepeatedSaveKeepPublishedIdentity(t *testing.T) {
+	var m Manager
+	key, path := saveBellagioDetachVault(t, &m)
+	if err := m.RemoveRemoteBinding(path, "bellagio", "rusty"); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := m.Save(); err != nil {
+			t.Fatalf("save the same vault after detach: %v", err)
+		}
+	}
+	var reopened Manager
+	if err := reopened.Open(path, key); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reopened.model.RemoteProfileByID("bellagio"); !errors.Is(err, vault.ErrRemoteProfileNotFound) {
+		t.Errorf("reopened Bellagio profile = %v, want removed", err)
+	}
+}
+
 func TestDetachFollowsIntermediateSymlinkBeforeParentTraversal(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("test uses POSIX path traversal")

@@ -157,7 +157,7 @@ func (cache localVaultRevision) replace(path string, encoded []byte, stage func(
 		return nil, err
 	}
 	defer removeStagedVault(staged)
-	info, err := os.Lstat(staged)
+	info, err := stagedVaultIdentity(staged)
 	if err != nil {
 		return nil, fmt.Errorf("inspect staged vault: %w", err)
 	}
@@ -175,6 +175,21 @@ func (cache localVaultRevision) replace(path string, encoded []byte, stage func(
 		return nil, err
 	}
 	return info, err
+}
+
+// Stat by handle records the file ID even on Windows, where path-based
+// FileInfo may look up identity lazily after the staged name has moved.
+func stagedVaultIdentity(path string) (os.FileInfo, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	info, statErr := f.Stat()
+	closeErr := f.Close()
+	if err := errors.Join(statErr, closeErr); err != nil {
+		return nil, err
+	}
+	return info, nil
 }
 
 func (cache localVaultRevision) checkPath(path string) error {
