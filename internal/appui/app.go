@@ -2060,7 +2060,7 @@ func (u *ui) entryRowContent(gtx layout.Context, item entry, rowColors listRowCo
 	return layout.UniformInset(inset).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 		return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-				lbl := material.Label(u.theme, titleSize, item.Title)
+				lbl := material.Label(u.theme, titleSize, entryTitleLabel(item.Title))
 				lbl.Color = rowColors.Title
 				return lbl.Layout(gtx)
 			}),
@@ -2405,7 +2405,7 @@ func (u *ui) detailTitleRow(item entry, metrics detailViewMetrics) layout.Widget
 			return lbl.Layout(gtx)
 		}
 		u.syncDetailEditor(&u.detailTitle, item.Title, true)
-		ed := material.Editor(u.theme, &u.detailTitle, "")
+		ed := material.Editor(u.theme, &u.detailTitle, entryTitleLabel(item.Title))
 		ed.TextSize = metrics.titleSize
 		ed.Color = accentColor
 		return u.recordEntryEditorLayout(&u.detailTitle, ed.Layout(gtx))
@@ -2416,7 +2416,7 @@ func (u *ui) detailCompactCopyRow(item entry) layout.Widget {
 	return func(gtx layout.Context) layout.Dimensions {
 		if u.state.Section == appstate.SectionRecycleBin {
 			u.syncDetailEditor(&u.detailTitle, item.Title, true)
-			ed := material.Editor(u.theme, &u.detailTitle, "")
+			ed := material.Editor(u.theme, &u.detailTitle, entryTitleLabel(item.Title))
 			ed.TextSize = unit.Sp(16)
 			return recycleDetailTitle(gtx, u.theme, func(gtx layout.Context) layout.Dimensions {
 				return u.recordEntryEditorLayout(&u.detailTitle, ed.Layout(gtx))

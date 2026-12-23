@@ -193,10 +193,7 @@ func (u *ui) pendingEntryTransitionLabel() string {
 		if !ok {
 			return ""
 		}
-		title := strings.TrimSpace(target.Title)
-		if title == "" {
-			title = "Untitled entry"
-		}
+		title := entryTitleLabel(target.Title)
 		path := strings.Join(u.displayEntryPath(target.Path), " / ")
 		if path == "" {
 			path = "Vault root (/)"
@@ -205,6 +202,13 @@ func (u *ui) pendingEntryTransitionLabel() string {
 	default:
 		return ""
 	}
+}
+
+func entryTitleLabel(title string) string {
+	if strings.TrimSpace(title) == "" {
+		return "Untitled entry"
+	}
+	return title
 }
 
 func entryTransitionSectionLabel(section appstate.Section) string {
