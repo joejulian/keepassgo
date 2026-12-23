@@ -579,11 +579,15 @@ func (m *Manager) SynchronizeToRemote(client webdav.Client, path string) error {
 		return err
 	}
 	merged = normalizeUnderRoot(merged, m.vaultRoot)
+	local := merged
+	copyTreeLayout(&local, current)
+	if _, err := encodeModelWithConfig(local, m.key, m.config); err != nil {
+		return fmt.Errorf("encode current vault before WebDAV push: %w", err)
+	}
 	if err := saveModelToRemote(client, path, merged, m.key, configOrCurrent(config, m.config), version); err != nil {
 		return err
 	}
-	copyTreeLayout(&merged, current)
-	m.model = normalizeUnderRoot(merged, m.vaultRoot)
+	m.model = local
 	m.locked = false
 	logVaultModel("vault synchronization completed", "push", "webdav", merged)
 	return nil
