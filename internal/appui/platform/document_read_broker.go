@@ -54,7 +54,8 @@ func documentMIMEToken(token string) bool {
 type documentReadPhase uint8
 
 const (
-	documentPickerTransition documentReadPhase = iota + 1
+	documentPickerLaunching documentReadPhase = iota
+	documentPickerTransition
 	documentProviderOpening
 )
 
@@ -114,10 +115,15 @@ func (b *documentReadBroker) progress(id int64, phase documentReadPhase) bool {
 // providerActive rechecks admission at each Java worker boundary without
 // holding the broker lock during any provider call.
 func (b *documentReadBroker) providerActive(id int64) bool {
+	return b.activeInPhase(id, documentProviderOpening)
+}
+
+// activeInPhase checks admission without acknowledging a phase transition.
+func (b *documentReadBroker) activeInPhase(id int64, phase documentReadPhase) bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	request := b.pending[id]
-	return request != nil && request.phase == documentProviderOpening && !request.delivering && request.ctx.Err() == nil
+	return request != nil && request.phase == phase && !request.delivering && request.ctx.Err() == nil
 }
 
 // complete calls acquire only if the request still owns the result slot.
@@ -176,7 +182,7 @@ func (b *documentReadBroker) release(id int64, request *documentReadRequest) {
 func (r *documentReadRequest) wait(ctx context.Context, launch, selection, open time.Duration) (io.ReadCloser, error) {
 	timer := time.NewTimer(launch)
 	defer timer.Stop()
-	phase := documentReadPhase(0)
+	phase := documentPickerLaunching
 	phaseError := ErrDocumentPickerLaunch
 	advance := func(next documentReadPhase) bool {
 		if next <= phase {

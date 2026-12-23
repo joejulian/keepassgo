@@ -74,6 +74,7 @@ public final class DocumentReadPickerActivity extends Activity {
     }
 
     private static native boolean nativeProgress(long id, int phase);
+    private static native boolean nativePickerActive(long id);
     private static native boolean nativeProviderActive(long id);
     private static native void nativeFailure(long id, int failure);
     private static native boolean nativeDocument(long id, ParcelFileDescriptor descriptor, int fd, String name);
@@ -86,12 +87,17 @@ public final class DocumentReadPickerActivity extends Activity {
             }
             Request next = new Request(id, mime);
             active = next;
-            Intent intent = new Intent(context, DocumentReadPickerActivity.class);
-            intent.putExtra(REQUEST_ID, id);
-            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_NO_ANIMATION);
             try {
+                Intent intent = new Intent(context, DocumentReadPickerActivity.class);
+                intent.putExtra(REQUEST_ID, id);
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_NO_ANIMATION);
+                // The queued Java cancel may not have run yet.
+                if (!nativePickerActive(id)) {
+                    finishRequest(next, true);
+                    return;
+                }
                 context.startActivity(intent);
-            } catch (RuntimeException failure) {
+            } catch (RuntimeException | LinkageError failure) {
                 fail(next, LAUNCH_FAILED);
             }
         });
@@ -143,7 +149,12 @@ public final class DocumentReadPickerActivity extends Activity {
                 .setType(request.mime)
                 .addCategory(Intent.CATEGORY_OPENABLE);
         try {
-            startActivityForResult(Intent.createChooser(pick, null), PICK_DOCUMENT);
+            Intent chooser = Intent.createChooser(pick, null);
+            if (!nativePickerActive(request.id)) {
+                finishRequest(request, true);
+                return;
+            }
+            startActivityForResult(chooser, PICK_DOCUMENT);
             launched = true;
         } catch (RuntimeException | LinkageError failure) {
             fail(request, LAUNCH_FAILED);
@@ -236,7 +247,13 @@ public final class DocumentReadPickerActivity extends Activity {
             }
             reading.checkActive();
             ContentResolver resolver = context.getContentResolver();
+            // The provider metadata call may outlast the URI grant.
             String name = displayName(resolver, uri, reading);
+            reading.checkActive();
+            if (!hasCurrentReadGrant(context, uri)) {
+                MAIN.post(() -> fail(reading, NO_READ_GRANT));
+                return;
+            }
             reading.checkActive();
             descriptor = resolver.openFileDescriptor(uri, "r", reading.signal);
             if (descriptor == null) {

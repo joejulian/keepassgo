@@ -167,6 +167,14 @@ func Java_org_julianfamily_keepassgo_DocumentReadPickerActivity_nativeProgress(e
 	return 0
 }
 
+//export Java_org_julianfamily_keepassgo_DocumentReadPickerActivity_nativePickerActive
+func Java_org_julianfamily_keepassgo_DocumentReadPickerActivity_nativePickerActive(env *C.JNIEnv, class C.jclass, id C.jlong) C.jboolean {
+	if androidDocumentReads.activeInPhase(int64(id), documentPickerLaunching) {
+		return 1
+	}
+	return 0
+}
+
 //export Java_org_julianfamily_keepassgo_DocumentReadPickerActivity_nativeProviderActive
 func Java_org_julianfamily_keepassgo_DocumentReadPickerActivity_nativeProviderActive(env *C.JNIEnv, class C.jclass, id C.jlong) C.jboolean {
 	if androidDocumentReads.providerActive(int64(id)) {

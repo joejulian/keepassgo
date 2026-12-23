@@ -127,6 +127,7 @@ android-java-test:
 			androidsrc/org/julianfamily/keepassgo/AndroidAppAssociationRequest.java \
 			androidsrc/org/julianfamily/keepassgo/AutofillTargetMatcher.java \
 			androidsrc/org/julianfamily/keepassgo/AutofillCacheStore.java \
+			androidsrc/org/julianfamily/keepassgo/DocumentReadPickerActivity.java \
 			androidsrc/org/julianfamily/keepassgo/KeyboardFillSession.java \
 			androidsrc/org/julianfamily/keepassgo/MobileSessionTimeoutState.java \
 			androidsrc/org/julianfamily/keepassgo/ProcessTextFillRequest.java \
@@ -137,6 +138,7 @@ android-java-test:
 			androidtestsrc/org/julianfamily/keepassgo/AndroidFillingSetupStateBehaviorTest.java \
 			androidtestsrc/org/julianfamily/keepassgo/AndroidAppAssociationRequestBehaviorTest.java \
 			androidtestsrc/org/julianfamily/keepassgo/AutofillCacheStoreBehaviorTest.java \
+			androidtestsrc/org/julianfamily/keepassgo/DocumentReadPickerActivityBehaviorTest.java \
 			androidtestsrc/org/julianfamily/keepassgo/KeyboardFillSessionBehaviorTest.java \
 			androidtestsrc/org/julianfamily/keepassgo/MobileSessionTimeoutStateBehaviorTest.java \
 			androidtestsrc/org/julianfamily/keepassgo/ProcessTextFillRequestBehaviorTest.java \
@@ -148,6 +150,7 @@ android-java-test:
 		"$(JAVA_HOME)/bin/java" -cp "$$tmpdir:$$android_jar" org.julianfamily.keepassgo.AndroidFillingSetupStateBehaviorTest; \
 		"$(JAVA_HOME)/bin/java" -cp "$$tmpdir:$$android_jar" org.julianfamily.keepassgo.AndroidAppAssociationRequestBehaviorTest; \
 		"$(JAVA_HOME)/bin/java" -cp "$$tmpdir:$$android_jar" org.julianfamily.keepassgo.AutofillCacheStoreBehaviorTest; \
+		"$(JAVA_HOME)/bin/java" -cp "$$tmpdir:$$android_jar" org.julianfamily.keepassgo.DocumentReadPickerActivityBehaviorTest; \
 		"$(JAVA_HOME)/bin/java" -cp "$$tmpdir:$$android_jar" org.julianfamily.keepassgo.KeyboardFillSessionBehaviorTest; \
 		"$(JAVA_HOME)/bin/java" -cp "$$tmpdir:$$android_jar" org.julianfamily.keepassgo.MobileSessionTimeoutStateBehaviorTest; \
 		"$(JAVA_HOME)/bin/java" -cp "$$tmpdir:$$android_jar" org.julianfamily.keepassgo.ProcessTextFillRequestBehaviorTest; \
