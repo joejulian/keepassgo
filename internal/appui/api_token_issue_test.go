@@ -310,6 +310,44 @@ func TestUIAPITokenRevokeAutosaveFailureClearsOnlyAppliedSecret(t *testing.T) {
 	}
 }
 
+func TestUIAPITokenFailedSaveDoesNotOfferStaleSecret(t *testing.T) {
+	for _, action := range []string{"Rotate", "Delete Token"} {
+		t.Run(action, func(t *testing.T) {
+			sess := &apiTokenIssueSession{}
+			u := newUIWithState("desktop", sess, statePaths{})
+			id := issueTestAPIToken(t, u, "Bellagio Console")
+			originalSecret := u.apiTokenSecret
+			apply := u.rotateAPITokenAction
+			if action == "Delete Token" {
+				apply = u.deleteAPITokenAction
+			}
+			sess.locked = true
+			if err := apply(); err == nil || u.apiTokenSecret != originalSecret {
+				t.Fatal("rejected action should retain the still-current secret")
+			}
+			sess.locked = false
+			saveErr := errors.New("Bellagio vault save failed")
+			sess.saveErr = saveErr
+			if err := apply(); !errors.Is(err, saveErr) || !strings.Contains(err.Error(), "could not be saved") {
+				t.Fatalf("expected an actionable autosave error, got %v", err)
+			}
+			if u.apiTokenSecret != "" || u.apiTokenSecretID != "" || !u.state.Dirty {
+				t.Fatal("applied mutation left a copyable secret or did not mark the vault dirty")
+			}
+			token, selected := u.selectedAPIToken()
+			if action == "Rotate" && (!selected || token.ID != id) {
+				t.Fatal("rotation should retain the token selection")
+			}
+			if action == "Delete Token" && (selected || u.state.SelectedEntryID != "") {
+				t.Fatal("deletion should clear the token selection")
+			}
+			if len(sess.saves) != 1 {
+				t.Fatalf("successful saves = %d, want only the initial issuance", len(sess.saves))
+			}
+		})
+	}
+}
+
 func issueTestAPIToken(t *testing.T, u *ui, name string) string {
 	t.Helper()
 	if u.state.Section != appstate.SectionAPITokens {

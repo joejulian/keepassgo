@@ -252,7 +252,9 @@ func (s *State) IssueAPITokenWithOptions(options APITokenIssueOptions, now time.
 	return result.token, result.secret, nil
 }
 
-func (s *State) RotateAPIToken(id string, now time.Time) (apitokens.Token, string, error) {
+// RotateAPIToken reports whether rotation changed the live model even if
+// autosave failed. It never returns the replacement secret on failure.
+func (s *State) RotateAPIToken(id string, now time.Time) (apitokens.Token, string, bool, error) {
 	result, err := s.mutateAPITokens(apiaudit.EventTokenRotated, "rotated API token", func(model *vault.Model) (tokenMutationResult, error) {
 		token, err := apitokens.Find(*model, id)
 		if err != nil {
@@ -268,9 +270,9 @@ func (s *State) RotateAPIToken(id string, now time.Time) (apitokens.Token, strin
 		return tokenMutationResult{token: token, secret: secret}, nil
 	})
 	if err != nil {
-		return apitokens.Token{}, "", err
+		return apitokens.Token{}, "", result.applied, err
 	}
-	return result.token, result.secret, nil
+	return result.token, result.secret, result.applied, nil
 }
 
 func (s *State) UpsertAPIToken(token apitokens.Token) error {
@@ -306,8 +308,10 @@ func (s *State) RevokeAPIToken(id string, when time.Time) (applied bool, err err
 	return result.applied, err
 }
 
-func (s *State) DeleteAPIToken(id string) error {
-	_, err := s.mutateAPITokens(apiaudit.EventTokenDeleted, "deleted API token", func(model *vault.Model) (tokenMutationResult, error) {
+// DeleteAPIToken reports whether deletion changed the live model even if
+// autosave failed.
+func (s *State) DeleteAPIToken(id string) (applied bool, err error) {
+	result, err := s.mutateAPITokens(apiaudit.EventTokenDeleted, "deleted API token", func(model *vault.Model) (tokenMutationResult, error) {
 		token, err := apitokens.Find(*model, id)
 		if err != nil {
 			return tokenMutationResult{}, err
@@ -317,7 +321,7 @@ func (s *State) DeleteAPIToken(id string) error {
 		}
 		return tokenMutationResult{token: token}, nil
 	})
-	return err
+	return result.applied, err
 }
 
 type tokenMutationResult struct {

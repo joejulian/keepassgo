@@ -194,8 +194,13 @@ func (u *ui) saveAPITokenAction() error {
 }
 
 func (u *ui) rotateAPITokenAction() error {
-	token, secret, err := u.state.RotateAPIToken(strings.TrimSpace(u.state.SelectedEntryID), u.now())
+	id := strings.TrimSpace(u.state.SelectedEntryID)
+	token, secret, applied, err := u.state.RotateAPIToken(id, u.now())
 	if err != nil {
+		if applied {
+			u.refreshMutatedAPIToken(id)
+			return fmt.Errorf("token rotated in this session but could not be saved; retry rotation to obtain a copyable secret: %w", err)
+		}
 		return err
 	}
 	u.state.SelectedEntryID = token.ID
@@ -216,14 +221,18 @@ func (u *ui) revokeAPITokenAction() error {
 	id := strings.TrimSpace(u.state.SelectedEntryID)
 	applied, err := u.state.RevokeAPIToken(id, u.now())
 	if applied {
-		if u.apiTokenSecretID == id {
-			u.clearAPITokenSecret()
-		}
-		if strings.TrimSpace(u.state.SelectedEntryID) == id {
-			u.loadSelectedAPITokenIntoEditor()
-		}
+		u.refreshMutatedAPIToken(id)
 	}
 	return err
+}
+
+func (u *ui) refreshMutatedAPIToken(id string) {
+	if u.apiTokenSecretID == id {
+		u.clearAPITokenSecret()
+	}
+	if strings.TrimSpace(u.state.SelectedEntryID) == id {
+		u.loadSelectedAPITokenIntoEditor()
+	}
 }
 
 func (u *ui) deleteAPITokenAction() error {
@@ -231,15 +240,20 @@ func (u *ui) deleteAPITokenAction() error {
 	if id == "" {
 		return fmt.Errorf("no API token selected")
 	}
-	if err := u.state.DeleteAPIToken(id); err != nil {
-		return err
+	applied, err := u.state.DeleteAPIToken(id)
+	if applied {
+		if strings.TrimSpace(u.state.SelectedEntryID) == id {
+			u.state.SelectedEntryID = ""
+			u.loadSelectedAPITokenIntoEditor()
+		}
+		if u.apiTokenSecretID == id {
+			u.clearAPITokenSecret()
+		}
+		if err != nil {
+			return fmt.Errorf("token removed from this session but could not be saved; retry saving the vault: %w", err)
+		}
 	}
-	if u.apiTokenSecretID == id {
-		u.clearAPITokenSecret()
-	}
-	u.state.SelectedEntryID = ""
-	u.loadSelectedAPITokenIntoEditor()
-	return nil
+	return err
 }
 
 func parseAPITokenExpiry(text string) (*time.Time, error) {

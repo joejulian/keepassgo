@@ -131,12 +131,12 @@ func TestIssueRotateDisableRevokeAndDeleteAPIToken(t *testing.T) {
 		t.Fatalf("APITokens() = %#v, want issued token", tokens)
 	}
 
-	rotated, rotatedSecret, err := state.RotateAPIToken(issued.ID, now.Add(time.Hour))
-	if err != nil {
-		t.Fatalf("RotateAPIToken() error = %v", err)
+	rotated, rotatedSecret, applied, err := state.RotateAPIToken(issued.ID, now.Add(time.Hour))
+	if err != nil || !applied {
+		t.Fatalf("RotateAPIToken() applied = %t, error = %v; want true, nil", applied, err)
 	}
 	if rotated.ID != issued.ID || rotatedSecret == "" || rotatedSecret == secret {
-		t.Fatalf("RotateAPIToken() = %#v, %q, want same id and new secret", rotated, rotatedSecret)
+		t.Fatal("RotateAPIToken() did not retain the token ID with a distinct replacement secret")
 	}
 
 	if err := state.DisableAPIToken(issued.ID); err != nil {
@@ -154,8 +154,8 @@ func TestIssueRotateDisableRevokeAndDeleteAPIToken(t *testing.T) {
 		t.Fatalf("APITokens() after revoke = %#v, want disabled revoked token", tokens)
 	}
 
-	if err := state.DeleteAPIToken(issued.ID); err != nil {
-		t.Fatalf("DeleteAPIToken() error = %v", err)
+	if applied, err := state.DeleteAPIToken(issued.ID); err != nil || !applied {
+		t.Fatalf("DeleteAPIToken() applied = %t, error = %v; want true, nil", applied, err)
 	}
 	tokens, err = state.APITokens()
 	if err != nil {
