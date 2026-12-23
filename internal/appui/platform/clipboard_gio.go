@@ -46,6 +46,11 @@ func (w frameClipboardWriter) WriteText(text string) error {
 	// and closes Data synchronously when it executes a WriteCmd. Revoke any
 	// unread data now: the deferred command must fail, not set an empty
 	// selection or retain the secret for a later write.
+	// A native-focused frame can still hit this when an editor pointer press
+	// defers a FocusCmd ahead of an app shortcut. Supporting that case needs
+	// a Gio clipboard submission that consumes Data synchronously without
+	// flushing or reordering deferred input, and reports local acceptance
+	// separately from compositor delivery.
 	if data.reader != nil {
 		data.reader = nil
 		return appclipboard.ErrWriteFailed

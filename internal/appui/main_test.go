@@ -4577,48 +4577,101 @@ func TestUISelectingEntryHistoryVersionTracksSelectedVersion(t *testing.T) {
 		t.Fatalf("selectedHistoryEntry().Password = %q, want %q", selected.Password, "bellagio-pass-0")
 	}
 }
-func TestUIKeyboardShortcutActionsDispatchExpectedCommands(t *testing.T) {
+
+func TestUICopyShortcutsUseSavedFieldsWithoutRefreshingAutofillCache(t *testing.T) {
 	t.Parallel()
 
-	u := newUIWithModel("desktop", vault.Model{
-		Entries: []vault.Entry{
-			{
-				ID:       "vault-console",
-				Title:    "Vault Console",
-				Username: "dannyocean",
-				Password: "bellagio-pass-1",
-				URL:      "https://vault.crew.example.invalid",
-				Path:     []string{"Root", "Internet"},
-			},
-		},
-	})
-	writer := &memoryClipboardWriter{}
-	u.clipboardWriter = writer
-	u.showEntriesSection()
-	u.state.NavigateToPath([]string{"Root", "Internet"})
-	u.filter()
-	u.state.SelectedEntryID = "vault-console"
+	saved := vault.Entry{
+		ID: "danny", Title: "Danny Ocean", Username: "dannyocean",
+		Password: "Bellagio rehearsal", URL: "https://bellagio.example.invalid",
+	}
+	for _, tt := range []struct {
+		key    key.Name
+		value  string
+		status string
+	}{
+		{key: "U", value: saved.Username, status: "copy username complete"},
+		{key: "P", value: saved.Password, status: "copy password complete"},
+		{key: "O", value: saved.URL, status: "copy URL complete"},
+	} {
+		t.Run(string(tt.key), func(t *testing.T) {
+			sess := &copyShortcutSession{model: vault.Model{Entries: []vault.Entry{saved}}}
+			u := newUIWithState("desktop", sess, statePaths{})
+			u.state.SelectedEntryID = saved.ID
+			u.loadSelectedEntryIntoEditor()
+			writer := new(memoryClipboardWriter)
+			u.clipboardWriter = writer
+			u.state.ErrorMessage = "Mirage rehearsal failed"
+			// A nonempty but unusable cache path exposes an extra Current call
+			// without creating a cache file even if the old behavior regresses.
+			u.autofillCachePath = "\x00"
+			before := sess.reads
+
+			if !u.handleShortcutKey(tt.key, key.ModShortcut) {
+				t.Fatalf("handleShortcutKey(%q, ModShortcut) = false, want true", tt.key)
+			}
+			if writer.content != tt.value {
+				t.Errorf("handleShortcutKey(%q, ModShortcut) wrote %q, want %q", tt.key, writer.content, tt.value)
+			}
+			if got := u.state.StatusMessage; got != tt.status {
+				t.Errorf("handleShortcutKey(%q, ModShortcut) status = %q, want %q", tt.key, got, tt.status)
+			}
+			if got := u.state.ErrorMessage; got != "" {
+				t.Errorf("handleShortcutKey(%q, ModShortcut) error = %q, want empty", tt.key, got)
+			}
+			if got := sess.reads - before; got != 1 {
+				t.Errorf("handleShortcutKey(%q, ModShortcut) session reads = %d, want one for the copy and none for the cache", tt.key, got)
+			}
+		})
+	}
+}
+
+type copyShortcutSession struct {
+	model vault.Model
+	reads int
+}
+
+func (s *copyShortcutSession) Current() (vault.Model, error) {
+	s.reads++
+	return s.model, nil
+}
+
+func TestUICopyShortcutsUseUnsavedNewDraftFields(t *testing.T) {
+	t.Parallel()
+
+	u := newUIWithState("desktop", &uiSession{model: vault.Model{Entries: []vault.Entry{{
+		ID: "danny", Title: "Danny Ocean", Username: "dannyocean",
+		Password: "Bellagio rehearsal", URL: "https://bellagio.example.invalid",
+	}}}}, statePaths{})
+	u.state.SelectedEntryID = "danny"
 	u.loadSelectedEntryIntoEditor()
+	writer := new(memoryClipboardWriter)
+	u.clipboardWriter = writer
 
-	if err := u.performShortcut(shortcutNewEntry); err != nil {
-		t.Fatalf("performShortcut(new-entry) error = %v", err)
+	if handled := u.handleShortcutKey("N", key.ModShortcut); !handled || !u.editingEntry || u.state.SelectedEntryID != "" {
+		t.Fatalf("handleShortcutKey(N, ModShortcut) = %t, editing=%t, selected=%q; want true and an unselected new draft", handled, u.editingEntry, u.state.SelectedEntryID)
 	}
-	if u.state.SelectedEntryID != "" {
-		t.Fatalf("SelectedEntryID = %q, want empty after new-entry shortcut", u.state.SelectedEntryID)
-	}
+	const username, password, url = "rustyryan", "Mirage rehearsal", "https://mirage.example.invalid"
+	u.entryTitle.SetText("Rusty Ryan")
+	u.entryUsername.SetText(username)
+	u.entryPassword.SetText(password)
+	u.entryURL.SetText(url)
 
-	u.state.SelectedEntryID = "vault-console"
 	for _, tt := range []struct {
 		key  key.Name
 		want string
 	}{
-		{key: "U", want: "dannyocean"},
-		{key: "P", want: "bellagio-pass-1"},
-		{key: "O", want: "https://vault.crew.example.invalid"},
+		{key: "U", want: username},
+		{key: "P", want: password},
+		{key: "O", want: url},
 	} {
+		writer.content = ""
 		if !u.handleShortcutKey(tt.key, key.ModShortcut) || writer.content != tt.want {
-			t.Errorf("handleShortcutKey(%q, ModShortcut) wrote %q, want %q", tt.key, writer.content, tt.want)
+			t.Errorf("handleShortcutKey(%q, ModShortcut) on new draft wrote %q, want %q", tt.key, writer.content, tt.want)
 		}
+	}
+	if !u.hasUnsavedEntryChanges() || u.state.SelectedEntryID != "" {
+		t.Errorf("copy shortcuts left unsaved changes=%t, selected=%q; want an unsaved new draft", u.hasUnsavedEntryChanges(), u.state.SelectedEntryID)
 	}
 }
 
@@ -9419,10 +9472,10 @@ func TestUICopyActionsWriteExpectedClipboardContentsAndSanitizedFeedback(t *test
 	}
 }
 
-func TestUICopyActionSanitizesClipboardBackendErrors(t *testing.T) {
+func TestUICopyShortcutSanitizesClipboardBackendErrors(t *testing.T) {
 	t.Parallel()
 
-	u := newUIWithModel("desktop", vault.Model{
+	u := newUIWithState("desktop", &uiSession{model: vault.Model{
 		Entries: []vault.Entry{
 			{
 				ID:       "vault-console",
@@ -9433,14 +9486,17 @@ func TestUICopyActionSanitizesClipboardBackendErrors(t *testing.T) {
 				Path:     []string{"Root", "Internet"},
 			},
 		},
-	})
+	}}, statePaths{})
 	u.clipboardWriter = failingClipboardWriter{err: os.ErrPermission}
 	u.showEntriesSection()
 	u.state.NavigateToPath([]string{"Root", "Internet"})
 	u.filter()
 	u.state.SelectedEntryID = "vault-console"
+	u.showStatusMessage("Bellagio rehearsal ready")
 
-	u.runCopyFieldAction(clipboard.TargetPassword)
+	if !u.handleShortcutKey("P", key.ModShortcut) {
+		t.Fatal("handleShortcutKey(P, ModShortcut) = false, want true on backend failure")
+	}
 
 	if u.state.ErrorMessage != clipboard.ErrWriteFailed.Error() {
 		t.Fatalf("state.ErrorMessage = %q, want %q", u.state.ErrorMessage, clipboard.ErrWriteFailed.Error())
@@ -9448,8 +9504,8 @@ func TestUICopyActionSanitizesClipboardBackendErrors(t *testing.T) {
 	if strings.Contains(u.state.ErrorMessage, "bellagio-pass-1") {
 		t.Fatalf("state.ErrorMessage = %q, must not contain copied password", u.state.ErrorMessage)
 	}
-	if u.state.StatusMessage != "" {
-		t.Fatalf("state.StatusMessage = %q, want empty on copy failure", u.state.StatusMessage)
+	if u.state.StatusMessage != "" || !u.statusExpiresAt.IsZero() {
+		t.Fatalf("failed copy left status %q (expiry %v), want both cleared", u.state.StatusMessage, u.statusExpiresAt)
 	}
 }
 

@@ -5,10 +5,14 @@ package appui
 import (
 	"image"
 	"testing"
+	"time"
 	"unsafe"
 
 	"gioui.org/app"
+	"gioui.org/f32"
 	"gioui.org/io/input"
+	"gioui.org/io/key"
+	"gioui.org/io/pointer"
 
 	"git.julianfamily.org/keepassgo/internal/clipboard"
 	"git.julianfamily.org/keepassgo/internal/vault"
@@ -87,6 +91,84 @@ func TestWaylandCopyRequiresLiveViewAndWindowFocus(t *testing.T) {
 			t.Errorf("layoutFrame(%s) left writer %T and fallback data %q, want original writer and no fallback data",
 				step.name, u.clipboardWriter, fallback.content)
 		}
+	}
+}
+
+func TestWaylandCopyShortcutFailsClosedDuringSameFrameEditorFocusChange(t *testing.T) {
+	const password = "Bellagio rehearsal"
+	u := newUIWithState("desktop", &uiSession{model: vault.Model{Entries: []vault.Entry{{
+		ID: "danny", Title: "Danny Ocean", Username: "dannyocean", Password: password,
+	}}}}, statePaths{})
+	u.state.SelectedEntryID = "danny"
+	u.loadSelectedEntryIntoEditor()
+	u.beginEntryEdit()
+
+	var window frameClipboardWindow
+	window.updateView(app.WaylandViewEvent{Display: unsafe.Pointer(new(byte)), Surface: unsafe.Pointer(new(byte))})
+	window.updateFocus(true)
+	var router input.Router
+	gtx := entrySwitchContext(u, image.Pt(1200, 800))
+	gtx.Source = router.Source()
+	gtx.Now = time.Unix(1, 0)
+	draw := func() {
+		gtx.Reset()
+		u.layoutFrame(gtx, window.mode())
+		router.Frame(gtx.Ops)
+	}
+
+	u.setKeyboardFocus(detailFocusID(detailFieldUsername))
+	draw()
+	if !gtx.Focused(&u.entryUsername) {
+		t.Fatal("layoutFrame(username focus) did not focus the username editor")
+	}
+	draw() // Publish the caret after the editor receives its focus event.
+	sel := router.EditorState().Selection
+	if sel.Ascent <= 0 {
+		t.Fatalf("EditorState() with username focused has caret ascent %v, want a laid-out caret", sel.Ascent)
+	}
+	usernamePos := sel.Transform.Transform(sel.Pos.Add(f32.Pt(1, -sel.Ascent/2)))
+	u.setKeyboardFocus(detailFocusID(detailFieldTitle))
+	draw()
+	if !gtx.Focused(&u.entryTitle) {
+		t.Fatal("layoutFrame(title focus) did not focus the title editor")
+	}
+
+	// Gio defers the pointer's FocusCmd because the title editor has already
+	// finished polling. The remaining shortcut must not leave text behind.
+	copyKey := key.Event{Name: "P", Modifiers: key.ModShortcut, State: key.Press}
+	router.Queue(copyKey, pointer.Event{
+		Kind: pointer.Press, Source: pointer.Mouse, Buttons: pointer.ButtonPrimary, Position: usernamePos,
+	})
+	gtx.Reset()
+	u.layoutFrame(gtx, window.mode())
+	if !gtx.Focused(&u.entryTitle) {
+		t.Error("layoutFrame(Ctrl+P then username press) moved focus before Router.Frame, want deferred focus")
+	}
+	if u.state.StatusMessage != "" || u.state.ErrorMessage != clipboard.ErrWriteFailed.Error() {
+		t.Errorf("layoutFrame(Ctrl+P then username press) status = %q, error = %q; want no status and %q",
+			u.state.StatusMessage, u.state.ErrorMessage, clipboard.ErrWriteFailed)
+	}
+	router.Frame(gtx.Ops)
+	if !gtx.Focused(&u.entryUsername) {
+		t.Error("Router.Frame() after username press left focus elsewhere, want username focus")
+	}
+	if _, _, ok := router.WriteClipboard(); ok {
+		t.Error("WriteClipboard() after deferred copy reports data, want no write (not even empty data)")
+	}
+	draw()
+	if _, _, ok := router.WriteClipboard(); ok {
+		t.Error("WriteClipboard() in the next frame reports data, want no replay")
+	}
+
+	router.Queue(copyKey)
+	draw()
+	if mime, data, ok := router.WriteClipboard(); !ok || mime != "application/text" || string(data) != password || !router.ClipboardSensitive() {
+		t.Errorf("WriteClipboard() after fresh Ctrl+P = %q, %q, %t (sensitive %t); want exact sensitive password",
+			mime, data, ok, router.ClipboardSensitive())
+	}
+	if u.state.StatusMessage != "Clipboard copy request submitted" || u.state.ErrorMessage != "" {
+		t.Errorf("layoutFrame(fresh Ctrl+P) status = %q, error = %q; want submission-only status and no error",
+			u.state.StatusMessage, u.state.ErrorMessage)
 	}
 }
 

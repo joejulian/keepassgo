@@ -1533,19 +1533,24 @@ func (u *ui) armDeleteCurrentGroupAction() {
 	u.showStatusMessage(fmt.Sprintf("Confirm deleting empty group %q.", strings.Join(u.displayPath(), " / ")))
 }
 
-func (u *ui) runAction(label string, action func() error) {
-	u.runActionWithStatus(label, label+" complete", action)
-}
-
 func (u *ui) runCopyAction(label string, action func() error) {
-	status := label + " complete"
-	if platform.ClipboardWriteIsUnconfirmed(u.clipboardWriter) {
-		status = "Clipboard copy request submitted"
+	if strings.TrimSpace(u.loadingMessage) != "" {
+		return
 	}
-	u.runActionWithStatus(label, status, action)
+	// Copies only update clipboard feedback, not the vault or its on-disk cache.
+	if err := action(); err != nil {
+		u.showActionError(label, err)
+		return
+	}
+	u.state.ErrorMessage = ""
+	if platform.ClipboardWriteIsUnconfirmed(u.clipboardWriter) {
+		u.showStatusMessage("Clipboard copy request submitted")
+		return
+	}
+	u.showStatusMessage(label + " complete")
 }
 
-func (u *ui) runActionWithStatus(label, successStatus string, action func() error) {
+func (u *ui) runAction(label string, action func() error) {
 	if strings.TrimSpace(u.loadingMessage) != "" {
 		return
 	}
@@ -1561,9 +1566,7 @@ func (u *ui) runActionWithStatus(label, successStatus string, action func() erro
 		if errors.Is(err, explorer.ErrUserDecline) {
 			return
 		}
-		u.state.ErrorMessage = u.describeActionError(label, err)
-		u.state.StatusMessage = ""
-		u.statusExpiresAt = time.Time{}
+		u.showActionError(label, err)
 		return
 	}
 	u.loadingMessage = ""
@@ -1576,7 +1579,13 @@ func (u *ui) runActionWithStatus(label, successStatus string, action func() erro
 		}
 		return
 	}
-	u.showStatusMessage(successStatus)
+	u.showStatusMessage(label + " complete")
+}
+
+func (u *ui) showActionError(label string, err error) {
+	u.state.ErrorMessage = u.describeActionError(label, err)
+	u.state.StatusMessage = ""
+	u.statusExpiresAt = time.Time{}
 }
 
 func (u *ui) runBackgroundAction(label string, prepare func() (func() error, error)) {
