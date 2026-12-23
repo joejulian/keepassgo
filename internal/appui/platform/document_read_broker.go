@@ -12,12 +12,12 @@ import (
 
 var (
 	ErrDocumentReadCancelled = errors.New("document selection cancelled")
-	ErrDocumentPickerLaunch  = errors.New("Android document picker did not start")
-	ErrDocumentPickerResult  = errors.New("Android document picker did not return a selection")
+	ErrDocumentPickerLaunch  = errors.New("could not start the Android document picker")
+	ErrDocumentPickerResult  = errors.New("no selection returned by the Android document picker")
 	ErrDocumentReadGrant     = errors.New("selected document did not provide usable read access")
-	ErrDocumentProviderOpen  = errors.New("Android document provider could not open the selected file")
-	ErrDocumentReadStream    = errors.New("Android document stream failed")
-	ErrDocumentReadBusy      = errors.New("Android document reader is still busy")
+	ErrDocumentProviderOpen  = errors.New("could not open the selected file from its Android document provider")
+	ErrDocumentReadStream    = errors.New("could not read the selected Android document")
+	ErrDocumentReadBusy      = errors.New("the Android document reader is still busy")
 )
 
 // DocumentReadOptions configures a one-shot read, not a write or persistent grant.
@@ -42,10 +42,9 @@ func documentMIMEToken(token string) bool {
 	if token == "" {
 		return false
 	}
+	const allowed = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789!#$&^_.+-"
 	for i := range len(token) {
-		b := token[i]
-		if !('a' <= b && b <= 'z' || 'A' <= b && b <= 'Z' || '0' <= b && b <= '9' ||
-			strings.IndexByte("!#$&^_.+-", b) >= 0) {
+		if strings.IndexByte(allowed, token[i]) < 0 {
 			return false
 		}
 	}
