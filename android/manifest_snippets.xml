@@ -5,3 +5,10 @@
 	<uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
 	<uses-permission android:name="android.permission.HIDE_OVERLAY_WINDOWS" />
 	<uses-permission android:name="android.permission.REORDER_TASKS" />
+	<queries>
+		<intent>
+			<action android:name="android.intent.action.CREATE_DOCUMENT" />
+			<category android:name="android.intent.category.OPENABLE" />
+			<data android:mimeType="application/octet-stream" />
+		</intent>
+	</queries>
