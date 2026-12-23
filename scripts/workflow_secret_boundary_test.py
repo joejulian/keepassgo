@@ -35,10 +35,8 @@ CHECKOUT_NODE24_PIN = "fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09"
 SETUP_GO_NODE24_PIN = "924ae3a1cded613372ab5595356fb5720e22ba16"
 BUNDLED_NODE_STEP_NAME = "Verify bundled Node 24"
 GIO_CHECKOUTS = {
-    "Checkout patched Gio": (
-        "repository: joejulian/gio-patched",
-        "path: .ci-dependencies/gio-patched",
-    ),
+    "Gio": ("gio", "gio-patched"),
+    "gogio": ("gogio", "gio-cmd-patched"),
 }
 EXPECTED_BUILD_JOBS = {
     WORKFLOW: {"release-plan", "lint-test", "build"},
@@ -180,13 +178,80 @@ def assert_secret_boundary(
     return workflow
 
 
+def assert_gio_checkout(job: str, name: str, job_name: str, *, historical: bool) -> None:
+    output, repo = GIO_CHECKOUTS[name]
+    prefix = "release-source/" if historical else ""
+    checkout = step_block(job, f"Checkout patched {name}")
+    required_checkout_fragments = {
+        f"repository: joejulian/{repo}",
+        f"path: {prefix}.ci-dependencies/{repo}",
+        f"uses: actions/checkout@{CHECKOUT_NODE24_PIN}",
+        "ref: main",
+        "fetch-depth: 0",
+        "persist-credentials: false",
+    }
+    fetch = step_block(job, f"Fetch patched {name if historical else 'Gio'} refs")
+    required_fetch_fragments = {
+        "set -euo pipefail",
+        f"git -C .ci-dependencies/{repo} fetch --prune --no-tags origin",
+        "+refs/heads/*:refs/remotes/origin/*",
+    }
+    if historical:
+        guard = f"if: steps.gio-dependencies.outputs.{output} == 'true'"
+        required_checkout_fragments.add(guard)
+        required_fetch_fragments.update({guard, "working-directory: release-source"})
+    if any(fragment not in checkout for fragment in required_checkout_fragments):
+        raise AssertionError(f"{name} is not a pinned, credential-free checkout in {job_name}")
+    if any(fragment not in fetch for fragment in required_fetch_fragments):
+        raise AssertionError(f"{job_name} does not fetch the {name} dependency refs")
+    if not (
+        job.index(checkout) < job.index(fetch)
+        < job.index(step_block(job, "Prepare pinned Gio source"))
+    ):
+        raise AssertionError(f"{name} must be fetched before source preparation in {job_name}")
+
+
+def assert_historical_gio(workflow: str) -> None:
+    job = workflow_jobs(workflow, REBUILD_WORKFLOW)["build-historical"]
+    for name in GIO_CHECKOUTS:
+        assert_gio_checkout(job, name, "build-historical", historical=True)
+    plan = step_block(job, "Plan pinned Gio checkouts")
+    prepare = step_block(job, "Prepare pinned Gio source")
+    if "id: gio-dependencies" not in plan:
+        raise AssertionError("historical dependency checkouts must use the trusted plan outputs")
+    trusted_helper = "python3 ../release-tools/scripts/prepare_ci_gio.py --historical"
+    for block, command in (
+        (plan, f'{trusted_helper} --list-checkouts >> "${{GITHUB_OUTPUT}}"'),
+        (prepare, trusted_helper),
+    ):
+        if "working-directory: release-source" not in block or command not in {
+            line.strip() for line in block.splitlines()
+        }:
+            raise AssertionError("historical pinning must use trusted tooling on audited sources")
+    ordered_steps = (
+        "Validate dispatch and audited release tag",
+        "Verify checked-out release source",
+        "Generate pristine historical source SBOM",
+        "Plan pinned Gio checkouts",
+        "Checkout patched Gio",
+        "Checkout patched gogio",
+        "Prepare pinned Gio source",
+        "Test audited source",
+        "Build unsigned APK with trusted tooling",
+    )
+    positions = [job.index(step_block(job, name)) for name in ordered_steps]
+    if positions != sorted(positions):
+        raise AssertionError("historical pins must be prepared after verification and before builds")
+
+
 def main() -> None:
     workflow = assert_secret_boundary(
         WORKFLOW,
         SECRET_STEPS,
         required_event_guard=PUBLISH_EVENT_GUARD,
     )
-    assert_secret_boundary(REBUILD_WORKFLOW, REBUILD_SECRET_STEPS)
+    rebuild_workflow = assert_secret_boundary(REBUILD_WORKFLOW, REBUILD_SECRET_STEPS)
+    assert_historical_gio(rebuild_workflow)
 
     unsigned_apk_block = step_block(workflow, "Build unsigned APK")
     if SECRET_REFERENCE.search(unsigned_apk_block):
@@ -220,31 +285,8 @@ def main() -> None:
 
     for job_name in ("lint-test", "build"):
         job = jobs[job_name]
-        for step_name, required_fragments in GIO_CHECKOUTS.items():
-            checkout = step_block(job, step_name)
-            required_checkout_fragments = {
-                *required_fragments,
-                f"uses: actions/checkout@{CHECKOUT_NODE24_PIN}",
-                "ref: main",
-                "fetch-depth: 0",
-                "persist-credentials: false",
-            }
-            if any(
-                fragment not in checkout
-                for fragment in required_checkout_fragments
-            ):
-                raise AssertionError(
-                    f"{step_name} is not a pinned, credential-free checkout in {job_name}"
-                )
-
-        fetch = step_block(job, "Fetch patched Gio refs")
-        required_fetch_fragments = {
-            "set -euo pipefail",
-            "git -C .ci-dependencies/gio-patched fetch --no-tags origin",
-            "+refs/heads/*:refs/remotes/origin/*",
-        }
-        if any(fragment not in fetch for fragment in required_fetch_fragments):
-            raise AssertionError(f"{job_name} does not fetch the Gio dependency refs")
+        for name in GIO_CHECKOUTS:
+            assert_gio_checkout(job, name, job_name, historical=False)
 
         source = step_block(job, "Prepare pinned Gio source")
         required_source_fragments = {
@@ -264,8 +306,8 @@ def main() -> None:
         raise AssertionError("publish-release does not depend on the release plan")
 
     for path, expected_setup_go_steps, expected_checkout_steps in (
-        (WORKFLOW, 2, 6),
-        (REBUILD_WORKFLOW, 1, 3),
+        (WORKFLOW, 2, 8),
+        (REBUILD_WORKFLOW, 1, 5),
     ):
         contents = path.read_text(encoding="utf-8")
         if contents.count(COSIGN_INSTALL_COMMAND) != 1:
