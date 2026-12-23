@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 """Verify pull-request CI cannot receive release-signing secrets."""
 
+import os
 import re
+import subprocess
+import tempfile
 from pathlib import Path
 
 WORKFLOW = Path(".gitea/workflows/ci.yml")
@@ -78,6 +81,55 @@ def workflow_jobs(workflow: str, path: Path) -> dict[str, str]:
         ]
         for index, marker in enumerate(job_markers)
     }
+
+
+def assert_required_validation(lint_job: str, build_job: str) -> None:
+    steps = {
+        "Checkout": ("source", "SOURCE"),
+        "Test KeePass source interoperability": ("keepass_interop", "KEEPASS_INTEROP"),
+        "Lint": ("go_lint", "GO_LINT"),
+        "Test": ("go_test", "GO_TEST"),
+        "Firefox extension lint": ("firefox_lint", "FIREFOX_LINT"),
+    }
+    gate = step_block(lint_job, "Confirm required validation completed")
+    if "    outputs:\n      validated: ${{ steps.validation.outputs.validated }}\n" not in lint_job:
+        raise AssertionError("lint-test does not expose its validation outcome")
+    if "id: validation\n" not in gate or "if: always()\n" not in gate or not lint_job.rstrip().endswith(gate.rstrip()):
+        raise AssertionError("required validation must always run at the end of lint-test")
+    for name, (identifier, env) in steps.items():
+        if f"id: {identifier}\n" not in step_block(lint_job, name):
+            raise AssertionError(f"missing required CI step identifier: {identifier}")
+        if f"{env}: ${{{{ steps.{identifier}.outcome }}}}\n" not in gate:
+            raise AssertionError(f"gate does not inspect required outcome for {name}")
+    if "PRIOR_JOB_STATUS: ${{ job.status }}\n" not in gate:
+        raise AssertionError("gate does not check for other earlier failures")
+    build_gate = step_block(build_job, "Require completed validation")
+    if "needs: lint-test\n" not in build_job or not build_job.split("    steps:\n", 1)[1].startswith(build_gate):
+        raise AssertionError("build must check validation before any work")
+    if "VALIDATED: ${{ needs.lint-test.outputs.validated }}\n" not in build_gate:
+        raise AssertionError("build does not consume the lint-test gate outcome")
+
+    def run(block: str, variables: dict[str, str]) -> subprocess.CompletedProcess[str]:
+        script = block.split("\n        run: |\n", 1)[1]
+        return subprocess.run(
+            ["bash", "-c", script], env={"PATH": os.defpath, **variables},
+            capture_output=True, text=True, check=False,
+        )
+
+    with tempfile.TemporaryDirectory() as scratch:
+        output = Path(scratch) / "outputs"
+        success = {env: "success" for _, env in steps.values()}
+        success.update(GITHUB_OUTPUT=str(output), PRIOR_JOB_STATUS="success")
+        for name in (env for env in success if env != "GITHUB_OUTPUT"):
+            for status in ("", "failure", "skipped", "cancelled"):
+                result = run(gate, {**success, name: status})
+                if result.returncode == 0 or output.exists() or name not in result.stderr:
+                    raise AssertionError(f"gate accepted required validation {name}={status!r}")
+        if run(gate, success).returncode != 0 or output.read_text() != "validated=true\n":
+            raise AssertionError("gate did not attest successful validation")
+    for status in ("", "false", "success", "true"):
+        if (run(build_gate, {"VALIDATED": status}).returncode == 0) != (status == "true"):
+            raise AssertionError(f"build accepted the wrong validation status: {status!r}")
 
 
 def job_runner(job: str, name: str, path: Path) -> str:
@@ -282,6 +334,7 @@ def main() -> None:
         raise AssertionError("lint-test does not wait for release-plan")
     if GENERATED_TAG_SKIP_GUARD not in lint_job:
         raise AssertionError("lint-test does not skip CI-generated tag runs")
+    assert_required_validation(lint_job, jobs["build"])
 
     for job_name in ("lint-test", "build"):
         job = jobs[job_name]
