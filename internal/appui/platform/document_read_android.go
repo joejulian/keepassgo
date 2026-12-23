@@ -54,7 +54,6 @@ import (
 	"errors"
 	"io"
 	"os"
-	"sync"
 	"time"
 	"unicode/utf16"
 	"unsafe"
@@ -63,15 +62,19 @@ import (
 const (
 	documentActivity       = "org.julianfamily.keepassgo.DocumentReadPickerActivity"
 	documentLaunchDeadline = 15 * time.Second
+	documentPickDeadline   = 5 * time.Minute
 	documentOpenDeadline   = 45 * time.Second
-	documentPipeIdleLimit  = 45 * time.Second
+	documentReadIdleLimit  = 45 * time.Second
+	documentReadLifetime   = 2 * time.Minute
 )
 
 var androidDocumentReads documentReadBroker
+var androidDocumentReaders = make(documentReaderLane, 1)
 
 // ChooseReadDocument opens a one-shot Android document stream. The context
-// covers both the picker request and the returned stream. The caller owns
-// Close. Name, when present, is untrusted display metadata, never a path.
+// covers both the picker and the stream. Close retires the stream immediately;
+// physical release can wait on a blocked regular-file syscall. An occupied
+// reader slot fails closed. Name is untrusted display metadata, never a path.
 func ChooseReadDocument(ctx context.Context, options DocumentReadOptions) (io.ReadCloser, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -80,21 +83,35 @@ func ChooseReadDocument(ctx context.Context, options DocumentReadOptions) (io.Re
 	if err != nil {
 		return nil, err
 	}
-	id, request := androidDocumentReads.begin()
-	defer androidDocumentReads.release(id, request)
+	if len(androidDocumentReaders) == cap(androidDocumentReaders) {
+		// Recheck at handoff, but avoid asking the user to disclose a
+		// document when the physical reader is already occupied.
+		return nil, ErrDocumentReadBusy
+	}
+	id, request := androidDocumentReads.begin(ctx)
+	if request == nil {
+		return nil, ErrDocumentReadBusy
+	}
+	retireActivity := true
+	defer func() {
+		androidDocumentReads.release(id, request)
+		if retireActivity {
+			_ = callDocumentActivity(id, "")
+		}
+	}()
 	if err := callDocumentActivity(id, mime); err != nil {
-		return nil, err
+		return nil, ErrDocumentPickerLaunch
 	}
-	file, err := request.wait(ctx, documentLaunchDeadline, documentOpenDeadline)
+	file, err := request.wait(ctx, documentLaunchDeadline, documentPickDeadline, documentOpenDeadline)
 	if err != nil {
-		_ = callDocumentActivity(id, "") // The Go ownership slot is retired either way.
 		return nil, err
 	}
-	stream := file.(*androidDocumentStream) // The JNI callback is the sole producer.
-	stream.mu.Lock()
-	stream.stopOnCancel = context.AfterFunc(ctx, func() { _ = stream.Close() })
-	stream.mu.Unlock()
-	return stream, nil
+	if err := ctx.Err(); err != nil {
+		_ = file.Close()
+		return nil, err
+	}
+	retireActivity = false
+	return file, nil
 }
 
 // A non-empty MIME type launches; the internal cancellation call sends only the ID.
@@ -142,34 +159,53 @@ func Java_org_julianfamily_keepassgo_DocumentReadPickerActivity_nativeProgress(e
 }
 
 //export Java_org_julianfamily_keepassgo_DocumentReadPickerActivity_nativeFailure
-func Java_org_julianfamily_keepassgo_DocumentReadPickerActivity_nativeFailure(env *C.JNIEnv, class C.jclass, id C.jlong, cancelled C.jboolean) {
-	if cancelled != 0 {
+func Java_org_julianfamily_keepassgo_DocumentReadPickerActivity_nativeFailure(env *C.JNIEnv, class C.jclass, id C.jlong, failure C.jint) {
+	// Values shared with DocumentReadPickerActivity. Only static errors
+	// cross JNI; provider exceptions may include URI/name metadata.
+	switch failure {
+	case 0:
 		androidDocumentReads.fail(int64(id), ErrDocumentReadCancelled)
-		return
+	case 1:
+		androidDocumentReads.fail(int64(id), ErrDocumentPickerLaunch)
+	case 2:
+		androidDocumentReads.fail(int64(id), ErrDocumentPickerResult)
+	case 3:
+		androidDocumentReads.fail(int64(id), ErrDocumentReadGrant)
+	case 5:
+		androidDocumentReads.fail(int64(id), ErrDocumentReadBusy)
+	default:
+		androidDocumentReads.fail(int64(id), ErrDocumentProviderOpen)
 	}
-	androidDocumentReads.fail(int64(id), errors.New("Android could not open the selected file"))
 }
 
 //export Java_org_julianfamily_keepassgo_DocumentReadPickerActivity_nativeDocument
 func Java_org_julianfamily_keepassgo_DocumentReadPickerActivity_nativeDocument(env *C.JNIEnv, _ C.jclass, id C.jlong, descriptor C.jobject, fd C.jint, name C.jstring) C.jboolean {
 	var accepted C.jboolean
-	androidDocumentReads.complete(int64(id), func() documentReadResult {
-		file, pipe, err := duplicateDocumentFD(int(fd))
-		if err != nil {
-			return documentReadResult{err: err}
-		}
-		// Keep the single ParcelFileDescriptor alive to check reliable
-		// pipe errors at EOF. No Java byte array or JNI data buffer exists.
-		retained := C.documentRetain(env, descriptor)
-		if C.documentIsNull(retained) != 0 {
-			_ = file.Close()
-			_ = androidJNIError(env, "retain Android document descriptor")
-			return documentReadResult{err: errors.New("could not retain the selected document")}
-		}
-		accepted = 1
-		return documentReadResult{file: &androidDocumentStream{
-			file: file, pipe: pipe, descriptor: retained, name: documentDisplayName(env, name),
-		}}
+	androidDocumentReads.complete(int64(id), func(ctx context.Context) documentReadResult {
+		stream, err := androidDocumentReaders.open(ctx, documentReadLifetime, documentReadIdleLimit, func() (documentReadSource, error) {
+			file, pipe, err := duplicateDocumentFD(int(fd))
+			if err != nil {
+				return documentReadSource{}, ErrDocumentProviderOpen
+			}
+			// Keep the single ParcelFileDescriptor alive to check reliable
+			// pipe errors at EOF. No document bytes cross JNI.
+			retained := C.documentRetain(env, descriptor)
+			if C.documentIsNull(retained) != 0 {
+				_ = file.Close()
+				_ = androidJNIError(env, "retain Android document descriptor")
+				return documentReadSource{}, ErrDocumentProviderOpen
+			}
+			accepted = 1
+			source := documentReadSource{
+				file: &androidDocumentStream{file: file, pipe: pipe, descriptor: retained},
+				name: documentDisplayName(env, name),
+			}
+			if pipe {
+				source.interrupt = func() { _ = file.Close() }
+			}
+			return source, nil
+		})
+		return documentReadResult{file: stream, err: err}
 	})
 	return accepted // Only true transfers the Java descriptor to the Go stream.
 }
@@ -188,19 +224,14 @@ func documentDisplayName(env *C.JNIEnv, name C.jstring) string {
 }
 
 type androidDocumentStream struct {
-	file         *os.File
-	mu           sync.Mutex // Protects the JNI descriptor and cancellation registration.
-	descriptor   C.jobject
-	name         string
-	pipe         bool
-	stopOnCancel func() bool
+	file       *os.File
+	descriptor C.jobject
+	pipe       bool
 }
-
-func (d *androidDocumentStream) Name() string { return d.name }
 
 func (d *androidDocumentStream) Read(p []byte) (int, error) {
 	if d.pipe {
-		if err := d.file.SetReadDeadline(time.Now().Add(documentPipeIdleLimit)); err != nil {
+		if err := d.file.SetReadDeadline(time.Now().Add(documentReadIdleLimit)); err != nil {
 			return 0, err
 		}
 	}
@@ -224,23 +255,9 @@ func (d *androidDocumentStream) Close() error {
 }
 
 func (d *androidDocumentStream) callDescriptor(close bool) error {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	if close && d.stopOnCancel != nil {
-		d.stopOnCancel()
-		d.stopOnCancel = nil
-	}
-	if C.documentIsNull(d.descriptor) != 0 {
-		if close {
-			return nil
-		}
-		return os.ErrClosed
-	}
+	// Both operations run on the owning reader worker. The pipe interrupt
+	// only ever closes the Go duplicate and never touches the JNI reference.
 	descriptor := d.descriptor
-	if close {
-		var zero C.jobject
-		d.descriptor = zero
-	}
 	var err error
 	gioRunInJVM(gioJavaVM(), func(env *C.JNIEnv) {
 		if close {
