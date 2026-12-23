@@ -76,24 +76,8 @@ func SaveKDBXWithConfigAndKey(wr io.Writer, model Model, key MasterKey, config *
 		config.metadata.applyTo(db.Content.Meta)
 	}
 	db.Content.Root = &gokeepasslib.RootData{}
-	if config != nil && config.Header != nil {
-		db.Header = cloneHeader(config.Header)
-		db.Hashes = gokeepasslib.NewHashes(db.Header)
-	}
-	if err := preparePasskeyHeader(db.Header, config, key); err != nil {
+	if err := configureKDBXHeaders(db, key, config); err != nil {
 		return err
-	}
-	if db.Header.IsKdbx4() {
-		if config != nil && config.InnerHeader != nil {
-			db.Content.InnerHeader = cloneInnerHeader(config.InnerHeader)
-		} else if db.Content.InnerHeader == nil {
-			db.Content.InnerHeader = &gokeepasslib.InnerHeader{
-				InnerRandomStreamID:  gokeepasslib.ChaChaStreamID,
-				InnerRandomStreamKey: randomBytes(64),
-			}
-		}
-	} else {
-		db.Content.InnerHeader = nil
 	}
 	tree, err := buildGroupTree(db, model, config)
 	if err != nil {
@@ -117,6 +101,28 @@ func SaveKDBXWithConfigAndKey(wr io.Writer, model Model, key MasterKey, config *
 		return fmt.Errorf("encode kdbx: %w", err)
 	}
 
+	return nil
+}
+
+func configureKDBXHeaders(db *gokeepasslib.Database, key MasterKey, config *KDBXConfig) error {
+	if config != nil && config.Header != nil {
+		db.Header = cloneHeader(config.Header)
+		db.Hashes = gokeepasslib.NewHashes(db.Header)
+	}
+	if err := preparePasskeyHeader(db.Header, config, key); err != nil {
+		return err
+	}
+	switch {
+	case !db.Header.IsKdbx4():
+		db.Content.InnerHeader = nil
+	case config != nil && config.InnerHeader != nil:
+		db.Content.InnerHeader = cloneInnerHeader(config.InnerHeader)
+	case db.Content.InnerHeader == nil:
+		db.Content.InnerHeader = &gokeepasslib.InnerHeader{
+			InnerRandomStreamID:  gokeepasslib.ChaChaStreamID,
+			InnerRandomStreamKey: randomBytes(64),
+		}
+	}
 	return nil
 }
 
@@ -355,24 +361,19 @@ func buildGroupTree(db *gokeepasslib.Database, model Model, config *KDBXConfig) 
 
 	hasTemplates := len(model.Templates) > 0 || len(model.TemplatesPath) > 0 || hasSyntheticGroupPath(model.Groups, templatesRoot, rootName)
 	templatesPath := specialPersistencePath(model.TemplatesPath, rootName, templatesRoot)
-	var templatesNode *groupNode
-	if hasTemplates {
-		preferred := gokeepasslib.UUID{}
-		if config != nil {
-			preferred = config.TemplatesGroupUUID
-		}
-		templatesNode = ensureGroupPath(root, templatesPath, config, preferred)
-	}
-
 	hasRecycleBin := len(model.RecycleBin) > 0 || len(model.RecycleBinPath) > 0 || hasSyntheticGroupPath(model.Groups, recycleBinRoot, rootName)
 	recycleBinPath := specialPersistencePath(model.RecycleBinPath, rootName, recycleBinRoot)
-	var recycleBinNode *groupNode
+	var templatesNode, recycleBinNode *groupNode
+	var templatesUUID, recycleBinUUID gokeepasslib.UUID
+	if config != nil {
+		templatesUUID = config.TemplatesGroupUUID
+		recycleBinUUID = config.RecycleBinGroupUUID
+	}
+	if hasTemplates {
+		templatesNode = ensureGroupPath(root, templatesPath, config, templatesUUID)
+	}
 	if hasRecycleBin {
-		preferred := gokeepasslib.UUID{}
-		if config != nil {
-			preferred = config.RecycleBinGroupUUID
-		}
-		recycleBinNode = ensureGroupPath(root, recycleBinPath, config, preferred)
+		recycleBinNode = ensureGroupPath(root, recycleBinPath, config, recycleBinUUID)
 	}
 
 	for _, entry := range model.Entries {
