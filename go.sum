@@ -466,6 +466,8 @@ github.com/tobischo/argon2 v0.1.0 h1:mwAx/9DK/4rP0xzNifb/XMAf43dU3eG1B3aeF88qu4Y
 github.com/tobischo/argon2 v0.1.0/go.mod h1:4NLmLFwhWPbT66nRZNgcktV/mibJ6fESoeEp43h9GRw=
 github.com/tobischo/argon2 v0.2.0 h1:qo701fE9AsxHUIfHlO9HxBwMgvsW+ADgddXP5GVYvaA=
 github.com/tobischo/argon2 v0.2.0/go.mod h1:CcHsOigH7ztpY+OxaaVC7F4z1RXDU51vXIu/B6gKbho=
+github.com/tobischo/argon2 v0.3.1 h1:tT30YOs+gWHku/2eRY+So6tW57PNB7PpYXlPlLy5tAI=
+github.com/tobischo/argon2 v0.3.1/go.mod h1:QTKniA85DOby/ppXS32+FEGuKxp0BAozm5qhTKw7dLc=
 github.com/tobischo/gokeepasslib/v3 v3.6.2 h1:SJzzllmNe7iZLudLJ3Lzdm3pDb++AJqZlmqG+SR8bVc=
 github.com/tobischo/gokeepasslib/v3 v3.6.2/go.mod h1:ga7HFqG0TZSLNao/QOnV2+yngkrf5186saPxSQ1Xp7o=
 github.com/tobischo/gokeepasslib/v3 v3.7.2 h1:fEHhXDV2JTCyTP+VptFrmsfo9emOq7HEKHE1aWbD0oY=
