@@ -1,4 +1,4 @@
-//go:build keepassgo_one_shot_document
+//go:build android
 
 package appui
 

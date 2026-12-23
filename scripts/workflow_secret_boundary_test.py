@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 """Verify pull-request CI cannot receive release-signing secrets."""
 
+import os
 import re
+import subprocess
+import tempfile
 from pathlib import Path
 
 WORKFLOW = Path(".gitea/workflows/ci.yml")
@@ -29,6 +32,9 @@ SECRET_REFERENCE = re.compile(r"\$\{\{\s*secrets\.")
 AUTOMATIC_TOKEN_BINDING = "GITEA_TOKEN: ${{ secrets.RELEASE_GITEA_TOKEN }}"
 LEGACY_RELEASE_TOKEN = "KEEPASSGO_RELEASE_TOKEN"
 COSIGN_INSTALL_COMMAND = "scripts/install_cosign.sh /usr/local/bin/cosign"
+COSIGN_SIGN_HELPER = "scripts/sign_release_checksums.sh"
+CHECKSUM_EVIDENCE = ("checksums.txt", "checksums.txt.sig", "checksums.txt.sigstore.json")
+VERIFIED_MANIFEST = "verified-release.sha256"
 BUILD_RUNNER_LABEL = "keepassgo-android"
 SIGNING_RUNNER_LABEL = "keepassgo-signing"
 CHECKOUT_NODE24_PIN = "3d3c42e5aac5ba805825da76410c181273ba90b1"
@@ -77,6 +83,55 @@ def workflow_jobs(workflow: str, path: Path) -> dict[str, str]:
         ]
         for index, marker in enumerate(job_markers)
     }
+
+
+def assert_required_validation(lint_job: str, build_job: str) -> None:
+    steps = {
+        "Checkout": ("source", "SOURCE"),
+        "Test KeePass source interoperability": ("keepass_interop", "KEEPASS_INTEROP"),
+        "Lint": ("go_lint", "GO_LINT"),
+        "Test": ("go_test", "GO_TEST"),
+        "Firefox extension lint": ("firefox_lint", "FIREFOX_LINT"),
+    }
+    gate = step_block(lint_job, "Confirm required validation completed")
+    if "    outputs:\n      validated: ${{ steps.validation.outputs.validated }}\n" not in lint_job:
+        raise AssertionError("lint-test does not expose its validation outcome")
+    if "id: validation\n" not in gate or "if: always()\n" not in gate or not lint_job.rstrip().endswith(gate.rstrip()):
+        raise AssertionError("required validation must always run at the end of lint-test")
+    for name, (identifier, env) in steps.items():
+        if f"id: {identifier}\n" not in step_block(lint_job, name):
+            raise AssertionError(f"missing required CI step identifier: {identifier}")
+        if f"{env}: ${{{{ steps.{identifier}.outcome }}}}\n" not in gate:
+            raise AssertionError(f"gate does not inspect required outcome for {name}")
+    if "PRIOR_JOB_STATUS: ${{ job.status }}\n" not in gate:
+        raise AssertionError("gate does not check for other earlier failures")
+    build_gate = step_block(build_job, "Require completed validation")
+    if "needs: lint-test\n" not in build_job or not build_job.split("    steps:\n", 1)[1].startswith(build_gate):
+        raise AssertionError("build must check validation before any work")
+    if "VALIDATED: ${{ needs.lint-test.outputs.validated }}\n" not in build_gate:
+        raise AssertionError("build does not consume the lint-test gate outcome")
+
+    def run(block: str, variables: dict[str, str]) -> subprocess.CompletedProcess[str]:
+        script = block.split("\n        run: |\n", 1)[1]
+        return subprocess.run(
+            ["bash", "-c", script], env={"PATH": os.defpath, **variables},
+            capture_output=True, text=True, check=False,
+        )
+
+    with tempfile.TemporaryDirectory() as scratch:
+        output = Path(scratch) / "outputs"
+        success = {env: "success" for _, env in steps.values()}
+        success.update(GITHUB_OUTPUT=str(output), PRIOR_JOB_STATUS="success")
+        for name in (env for env in success if env != "GITHUB_OUTPUT"):
+            for status in ("", "failure", "skipped", "cancelled"):
+                result = run(gate, {**success, name: status})
+                if result.returncode == 0 or output.exists() or name not in result.stderr:
+                    raise AssertionError(f"gate accepted required validation {name}={status!r}")
+        if run(gate, success).returncode != 0 or output.read_text() != "validated=true\n":
+            raise AssertionError("gate did not attest successful validation")
+    for status in ("", "false", "success", "true"):
+        if (run(build_gate, {"VALIDATED": status}).returncode == 0) != (status == "true"):
+            raise AssertionError(f"build accepted the wrong validation status: {status!r}")
 
 
 def job_runner(job: str, name: str, path: Path) -> str:
@@ -243,6 +298,70 @@ def assert_historical_gio(workflow: str) -> None:
         raise AssertionError("historical pins must be prepared after verification and before builds")
 
 
+def assert_checksum_signing(workflow: str, path: Path) -> None:
+    jobs = workflow_jobs(workflow, path)
+    job = jobs["publish-release"]
+    historical = path == REBUILD_WORKFLOW
+    if historical:
+        sign_step = "Sign and verify rebuilt artifacts"
+        publish_step = "Transactionally replace historical release assets"
+        build_job, unsigned_upload = "build-historical", "Upload unsigned rebuild inputs"
+        sign_dir = "dist"
+    else:
+        sign_step = "Sign and verify release checksums"
+        publish_step = "Publish release artifacts"
+        build_job, unsigned_upload = "build", "Upload unsigned build inputs"
+        sign_dir = '"${DIST_DIR}"'
+    if "upload-artifact@" in job:
+        raise AssertionError(f"only the audited release may publish signed outputs in {path}")
+    if "upload-artifact@" not in step_block(jobs[build_job], unsigned_upload):
+        raise AssertionError(f"the unsigned build handoff is missing in {path}")
+    install = step_block(job, "Install cosign")
+    sign = step_block(job, sign_step)
+    publish = step_block(job, publish_step)
+    sign_command = f"{COSIGN_SIGN_HELPER} {sign_dir} cosign.pub {VERIFIED_MANIFEST}"
+    signing_digest = f'verified_manifest_sha256="$({sign_command})"'
+    sign_lines = {line.strip() for line in sign.splitlines()}
+    if (
+        workflow.count(COSIGN_SIGN_HELPER) != 1
+        or signing_digest not in sign_lines
+        or COSIGN_INSTALL_COMMAND not in install
+        or (historical and "working-directory: release-tools" not in sign)
+    ):
+        raise AssertionError(f"checksum signing must use trusted tooling in {path}")
+    positions = [job.index(step) for step in (install, sign, publish)]
+    if positions != sorted(positions):
+        raise AssertionError(f"checksum signing must precede publication in {path}")
+    signing_output = 'printf \'manifest_sha256=%s\\n\' "${verified_manifest_sha256}" >> "${GITHUB_OUTPUT}"'
+    if not {"id: verified-release", signing_digest, signing_output} <= sign_lines:
+        raise AssertionError(f"signing must pin the verified release manifest in {path}")
+    if sign.index(signing_digest) > sign.index(signing_output):
+        raise AssertionError(f"the manifest digest must come from the completed signer in {path}")
+    publish_manifest = {
+        "VERIFIED_MANIFEST_SHA256: ${{ steps.verified-release.outputs.manifest_sha256 }}",
+        f"--verified-manifest {VERIFIED_MANIFEST}",
+        '--verified-manifest-sha256 "${VERIFIED_MANIFEST_SHA256}"',
+    }
+    publish_lines = {line.strip().removesuffix(" \\") for line in publish.splitlines()}
+    if not publish_manifest <= publish_lines:
+        raise AssertionError(f"publication must use the private signing handoff in {path}")
+    if historical:
+        if "working-directory: release-tools" not in publish_lines:
+            raise AssertionError(f"historical publication must use the trusted tooling directory in {path}")
+    else:
+        preflight = '"${publisher[@]}" --check-only "${release_artifacts[@]}"'
+        if preflight not in publish_lines or publish.index(preflight) > publish.index("git push "):
+            raise AssertionError(f"automatic publication must verify assets before pushing a tag in {path}")
+
+    publish_dir = sign_dir.strip('"')
+    publish_paths = {line.strip('"') for line in publish_lines}
+    for name in CHECKSUM_EVIDENCE:
+        if f"{publish_dir}/{name}" not in publish_paths:
+            raise AssertionError(f"{name} is missing from release assets in {path}")
+    if "cosign.pub" not in publish_paths:
+        raise AssertionError(f"the verification key is missing from release assets in {path}")
+
+
 def main() -> None:
     workflow = assert_secret_boundary(
         WORKFLOW,
@@ -281,6 +400,7 @@ def main() -> None:
         raise AssertionError("lint-test does not wait for release-plan")
     if GENERATED_TAG_SKIP_GUARD not in lint_job:
         raise AssertionError("lint-test does not skip CI-generated tag runs")
+    assert_required_validation(lint_job, jobs["build"])
 
     for job_name in ("lint-test", "build"):
         job = jobs[job_name]
@@ -309,6 +429,7 @@ def main() -> None:
         (REBUILD_WORKFLOW, 1, 5, 24),
     ):
         contents = path.read_text(encoding="utf-8")
+        assert_checksum_signing(contents, path)
         if contents.count(COSIGN_INSTALL_COMMAND) != 1:
             raise AssertionError(f"{path} does not use the pinned Cosign installer")
         if "sigstore/cosign-installer@" in contents:
@@ -372,9 +493,9 @@ def main() -> None:
 
     installer = Path("scripts/install_cosign.sh").read_text(encoding="utf-8")
     required_cosign_pins = {
-        "cosign_version='v2.6.3'",
-        "cosign_linux_amd64_sha256='7c78a7f2efc00088bd788a758db6e0928e79f3e0eb83eb5d3c499ed98da4c4f4'",
-        "cosign_linux_arm64_sha256='b7c23659a50a59fd8eec44b87188e9062157d0c87796cac7b38727e5390c4917'",
+        "cosign_version='v3.1.7'",
+        "cosign_linux_amd64_sha256='51c91de4d1a42872db0067b48518175e8cb08f6c1d53c21bdc8cb1c552f53afe'",
+        "cosign_linux_arm64_sha256='c84ae4e7cf6e53144927a255cc74f160d737d916332d2e78eec681ec33b90977'",
         "--retry-all-errors",
         "--retry 5",
     }

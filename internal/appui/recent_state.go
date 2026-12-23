@@ -1544,6 +1544,9 @@ func (u *ui) runAction(label string, action func() error) {
 	if err := action(); err != nil {
 		u.loadingMessage = ""
 		u.loadingActionLabel = ""
+		if errors.Is(err, explorer.ErrUserDecline) {
+			return
+		}
 		u.state.ErrorMessage = u.describeActionError(label, err)
 		u.state.StatusMessage = ""
 		u.statusExpiresAt = time.Time{}

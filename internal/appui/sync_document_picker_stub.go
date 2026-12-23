@@ -1,7 +1,6 @@
-//go:build !keepassgo_one_shot_document
+//go:build !android
 
 package appui
 
-// Enable keepassgo_one_shot_document when building on the one-shot transport.
-// Never fall back to the shared explorer, which can retain document grants.
+// Desktop uses its own path picker.
 func androidSyncDocumentPicker() syncDocumentPicker { return nil }

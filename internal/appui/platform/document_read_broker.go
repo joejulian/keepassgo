@@ -1,0 +1,210 @@
+package platform
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"strings"
+	"sync"
+	"time"
+)
+
+var (
+	ErrDocumentReadCancelled = errors.New("document selection cancelled")
+	ErrDocumentPickerLaunch  = errors.New("Android document picker did not start")
+	ErrDocumentPickerResult  = errors.New("Android document picker did not return a selection")
+	ErrDocumentReadGrant     = errors.New("selected document did not provide usable read access")
+	ErrDocumentProviderOpen  = errors.New("Android document provider could not open the selected file")
+	ErrDocumentReadStream    = errors.New("Android document stream failed")
+	ErrDocumentReadBusy      = errors.New("Android document reader is still busy")
+)
+
+// DocumentReadOptions configures a one-shot read, not a write or persistent grant.
+type DocumentReadOptions struct {
+	// MIMEType is a single media type or wildcard such as image/*. Empty means */*.
+	MIMEType string
+}
+
+func documentMIMEType(options DocumentReadOptions) (string, error) {
+	value := options.MIMEType
+	if value == "" || value == "*/*" {
+		return "*/*", nil
+	}
+	major, minor, ok := strings.Cut(value, "/")
+	if len(value) > 127 || !ok || !documentMIMEToken(major) || minor != "*" && !documentMIMEToken(minor) {
+		return "", errors.New("document picker requires one bounded MIME type")
+	}
+	return strings.ToLower(value), nil
+}
+
+func documentMIMEToken(token string) bool {
+	if token == "" {
+		return false
+	}
+	for i := range len(token) {
+		b := token[i]
+		if !('a' <= b && b <= 'z' || 'A' <= b && b <= 'Z' || '0' <= b && b <= '9' ||
+			strings.IndexByte("!#$&^_.+-", b) >= 0) {
+			return false
+		}
+	}
+	return true
+}
+
+type documentReadPhase uint8
+
+const (
+	documentPickerTransition documentReadPhase = iota + 1
+	documentProviderOpening
+)
+
+type documentReadResult struct {
+	file io.ReadCloser
+	err  error
+}
+
+type documentReadRequest struct {
+	progress   chan documentReadPhase
+	result     chan documentReadResult
+	delivering bool            // Protected by the broker mutex.
+	ctx        context.Context // The JNI callback cannot receive a Go context directly.
+}
+
+// documentReadBroker transfers at most one owned stream to the waiting Go
+// worker. Cancellation and callbacks serialize their ownership changes here.
+type documentReadBroker struct {
+	mu      sync.Mutex
+	next    int64
+	pending map[int64]*documentReadRequest
+}
+
+func (b *documentReadBroker) begin(ctx context.Context) (int64, *documentReadRequest) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.pending == nil {
+		b.pending = make(map[int64]*documentReadRequest)
+	}
+	if len(b.pending) != 0 {
+		return 0, nil
+	}
+	b.next++
+	// There are at most two progress events and one terminal event per request.
+	request := &documentReadRequest{ctx: ctx, progress: make(chan documentReadPhase, 2), result: make(chan documentReadResult, 1)}
+	b.pending[b.next] = request
+	return b.next, request
+}
+
+func (b *documentReadBroker) progress(id int64, phase documentReadPhase) {
+	if phase != documentPickerTransition && phase != documentProviderOpening {
+		return
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if request := b.pending[id]; request != nil {
+		select {
+		case request.progress <- phase:
+		default:
+		}
+	}
+}
+
+// complete calls acquire only if the request still owns the result slot.
+// This lets JNI keep its descriptor when a callback is stale.
+func (b *documentReadBroker) complete(id int64, acquire func(context.Context) documentReadResult) bool {
+	b.mu.Lock()
+	request := b.pending[id]
+	if request == nil || request.delivering {
+		b.mu.Unlock()
+		return false
+	}
+	request.delivering = true
+	b.mu.Unlock()
+
+	// Descriptor validation may enter the provider's filesystem. Never
+	// hold the broker lock across it; cancellation may retire this slot.
+	result := acquire(request.ctx)
+	b.mu.Lock()
+	if b.pending[id] == request {
+		delete(b.pending, id)
+		request.result <- result
+		b.mu.Unlock()
+		return true
+	}
+	b.mu.Unlock()
+	if result.file != nil {
+		_ = result.file.Close()
+	}
+	return false
+}
+
+func (b *documentReadBroker) fail(id int64, err error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if request := b.pending[id]; request != nil {
+		delete(b.pending, id)
+		request.result <- documentReadResult{err: err}
+	}
+}
+
+func (b *documentReadBroker) release(id int64, request *documentReadRequest) {
+	b.mu.Lock()
+	delete(b.pending, id)
+	b.mu.Unlock()
+	// After removing the slot there can be no new producer. If cancellation
+	// won the select, release an already-queued stream ourselves.
+	select {
+	case result := <-request.result:
+		if result.file != nil {
+			_ = result.file.Close() // Cancellation is deliberately quiet.
+		}
+	default:
+	}
+}
+
+func (r *documentReadRequest) wait(ctx context.Context, launch, selection, open time.Duration) (io.ReadCloser, error) {
+	timer := time.NewTimer(launch)
+	defer timer.Stop()
+	phase := documentReadPhase(0)
+	phaseError := ErrDocumentPickerLaunch
+	advance := func(next documentReadPhase) bool {
+		if next <= phase {
+			return false
+		}
+		phase = next
+		if next == documentProviderOpening {
+			phaseError = ErrDocumentProviderOpen
+			timer.Reset(open)
+		} else {
+			phaseError = ErrDocumentPickerResult
+			timer.Reset(selection)
+		}
+		return true
+	}
+wait:
+	for {
+		select {
+		case result := <-r.result:
+			return result.file, result.err
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case next := <-r.progress:
+			advance(next)
+		case <-timer.C:
+			// A ready result or genuine phase advance wins a racing
+			// timeout. Stale/duplicate progress must never disarm it.
+			for {
+				select {
+				case result := <-r.result:
+					return result.file, result.err
+				case next := <-r.progress:
+					if advance(next) {
+						continue wait
+					}
+				default:
+					return nil, fmt.Errorf("%w: %w", phaseError, context.DeadlineExceeded)
+				}
+			}
+		}
+	}
+}

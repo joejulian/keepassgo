@@ -750,7 +750,12 @@ func (u *ui) chooseSyncLocalSource(goos string) {
 	switch u.syncLocalPicker(goos) {
 	case syncLocalPickerDesktop:
 		u.runAction("choose sync path", func() error {
-			return u.chooseExistingFileAction(&u.syncLocalPath)
+			path, err := pickExistingFile()
+			if err != nil {
+				return err
+			}
+			u.syncLocalPath.SetText(path)
+			return nil
 		})
 		return
 	case syncLocalPickerDocument:

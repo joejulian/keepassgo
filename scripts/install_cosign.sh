@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-cosign_version='v2.6.3'
-cosign_linux_amd64_sha256='7c78a7f2efc00088bd788a758db6e0928e79f3e0eb83eb5d3c499ed98da4c4f4'
-cosign_linux_arm64_sha256='b7c23659a50a59fd8eec44b87188e9062157d0c87796cac7b38727e5390c4917'
+cosign_version='v3.1.7'
+cosign_linux_amd64_sha256='51c91de4d1a42872db0067b48518175e8cb08f6c1d53c21bdc8cb1c552f53afe'
+cosign_linux_arm64_sha256='c84ae4e7cf6e53144927a255cc74f160d737d916332d2e78eec681ec33b90977'
 
 download_cosign() {
   local url="$1"

@@ -1,6 +1,7 @@
 package appui
 
 import (
+	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -182,11 +183,20 @@ func (s *uiSession) Unlock(vault.MasterKey) error {
 }
 
 func pickExistingFile() (string, error) {
-	if path, err := runFilePicker("kdialog", "--getopenfilename", "--title", "Choose KeePass file"); err == nil {
-		return path, nil
+	return pickExistingFileWith(runFilePicker)
+}
+
+func pickExistingFileWith(run func(string, ...string) (string, error)) (string, error) {
+	path, first := run("kdialog", "--getopenfilename", "--title", "Choose KeePass file")
+	if first == nil || errors.Is(first, explorer.ErrUserDecline) {
+		return path, first
 	}
-	if path, err := runFilePicker("zenity", "--file-selection", "--title=Choose KeePass file"); err == nil {
-		return path, nil
+	path, second := run("zenity", "--file-selection", "--title=Choose KeePass file")
+	if second == nil || errors.Is(second, explorer.ErrUserDecline) {
+		return path, second
+	}
+	if !errors.Is(first, exec.ErrNotFound) || !errors.Is(second, exec.ErrNotFound) {
+		return "", fmt.Errorf("could not open the file picker: %w", errors.Join(first, second))
 	}
 	return "", fmt.Errorf("no supported file picker found; install kdialog or zenity")
 }
@@ -198,9 +208,28 @@ func runFilePicker(name string, args ...string) (string, error) {
 	cmd := exec.Command(name, args...)
 	output, err := cmd.Output()
 	if err != nil {
+		var exit *exec.ExitError
+		// Both supported dialogs return 1 for Cancel and can print
+		// graphics/portal warnings even when the dialog opened normally.
+		if errors.As(err, &exit) && exit.ExitCode() == 1 && isPickerCancelDiagnostic(exit.Stderr) {
+			return "", explorer.ErrUserDecline
+		}
 		return "", err
 	}
 	return parsePickedFilePath(output)
+}
+
+func isPickerCancelDiagnostic(output []byte) bool {
+	for line := range strings.SplitSeq(string(output), "\n") {
+		line = strings.TrimSpace(line)
+		switch {
+		case line == "", strings.Contains(line, "warning:"), strings.Contains(line, "-WARNING"), strings.Contains(line, "-DEBUG:"):
+		case strings.HasPrefix(line, "Gtk-Message:") && strings.Contains(line, "GtkDialog mapped without a transient parent"):
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 func parsePickedFilePath(output []byte) (string, error) {

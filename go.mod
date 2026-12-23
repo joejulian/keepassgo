@@ -2,7 +2,7 @@ module git.julianfamily.org/keepassgo
 
 go 1.27.5
 
-replace gioui.org => git.julianfamily.org/joejulian/gio-patched.git v0.9.1-0.20261223052804-dd130a62c49c
+replace gioui.org => git.julianfamily.org/joejulian/gio-patched.git v0.9.1-0.20261223091402-6aa4c6a279ac
 
 replace gioui.org/cmd => git.julianfamily.org/joejulian/gio-cmd-patched.git v0.9.1-0.20261223054322-dffcc0e7d72d
 
@@ -13,6 +13,7 @@ require (
 	github.com/google/go-cmp v0.7.0
 	github.com/tobischo/gokeepasslib/v3 v3.7.2
 	golang.org/x/exp/shiny v0.0.0-20261221221335-b60be12c2001
+	golang.org/x/sys v0.51.0
 	google.golang.org/grpc v1.86.0
 	google.golang.org/protobuf v1.36.12
 )
@@ -226,7 +227,6 @@ require (
 	golang.org/x/mod v0.44.0 // indirect
 	golang.org/x/net v0.65.0 // indirect
 	golang.org/x/sync v0.25.0 // indirect
-	golang.org/x/sys v0.51.0 // indirect
 	golang.org/x/text v0.45.0 // indirect
 	golang.org/x/tools v0.54.0 // indirect
 	google.golang.org/genproto/googleapis/rpc v0.0.0-20261221170044-6871568f69e5 // indirect
