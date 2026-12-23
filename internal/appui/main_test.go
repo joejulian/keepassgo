@@ -4006,6 +4006,7 @@ func TestUISavesDuplicatesDeletesAndRestoresEntriesFromTheEditor(t *testing.T) {
 	if got := u.filteredTitles(); !slices.Equal(got, []string{"Vault Console", "Vault Console (Copy)"}) {
 		t.Fatalf("filteredTitles() after duplicate = %v, want copy present", got)
 	}
+	copyID := u.state.SelectedEntryID
 
 	if err := u.deleteSelectedEntryAction(); err != nil {
 		t.Fatalf("deleteSelectedEntryAction() error = %v", err)
@@ -4015,7 +4016,7 @@ func TestUISavesDuplicatesDeletesAndRestoresEntriesFromTheEditor(t *testing.T) {
 		t.Fatalf("recycle filteredTitles() = %v, want deleted copy", got)
 	}
 
-	u.state.SelectedEntryID = "vault-console-copy"
+	u.state.SelectedEntryID = copyID
 	if err := u.restoreSelectedRecycleEntryAction(); err != nil {
 		t.Fatalf("restoreSelectedRecycleEntryAction() error = %v", err)
 	}
