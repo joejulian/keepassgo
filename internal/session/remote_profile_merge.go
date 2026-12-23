@@ -10,7 +10,7 @@ type profileRevision struct {
 func profileRevisions(profiles []vault.RemoteProfile) (map[string]profileRevision, error) {
 	revisions := make(map[string]profileRevision, len(profiles))
 	for _, profile := range profiles {
-		if existing, ok := revisions[profile.ID]; ok && existing.profile != profile {
+		if _, ok := revisions[profile.ID]; ok {
 			return nil, ErrRemoteProfileConflict
 		}
 		revisions[profile.ID] = profileRevision{profile: profile, present: true}

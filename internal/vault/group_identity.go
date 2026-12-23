@@ -16,9 +16,10 @@ import (
 var ErrGroupIdentityConflict = errors.New("vault groups cannot be reconciled")
 
 type groupRecord struct {
-	uuid     gokeepasslib.UUID
-	metadata *groupKDBXMetadata
-	location time.Time
+	uuid        gokeepasslib.UUID
+	metadata    *groupKDBXMetadata
+	location    time.Time
+	syntheticID bool
 }
 
 // Keys omit the database root's name. A prefix distinguishes the root from
@@ -48,6 +49,13 @@ func (m Model) HasGroupRoot() bool {
 func (m Model) SharesGroupRoot(other Model) bool {
 	root := m.groupRecords[""].uuid
 	return !isZeroUUID(root) && root == other.groupRecords[""].uuid
+}
+
+// SharesPersistedGroupRoot excludes the deterministic fallback for a damaged
+// root UUID. Equal fallback IDs do not prove that two imports share ancestry.
+func (m Model) SharesPersistedGroupRoot(other Model) bool {
+	return m.SharesGroupRoot(other) &&
+		!m.groupRecords[""].syntheticID && !other.groupRecords[""].syntheticID
 }
 
 // persistedGroupPath is independent of the session's normalization of the
@@ -308,6 +316,10 @@ func (m *Model) initSpecialPathForEdit(section string) {
 // Repair a colliding serialized ID before publishing the model. The same
 // invalid source must decode to the same identities on both sides of a merge.
 func (m Model) repairGroupUUIDs() Model {
+	return m.repairGroupUUIDsFromImage(nil)
+}
+
+func (m Model) repairGroupUUIDsFromImage(source []byte) Model {
 	used := m.entryUUIDSet()
 	reserved := maps.Clone(used)
 	for _, group := range m.groupRecords {
@@ -322,7 +334,14 @@ func (m Model) repairGroupUUIDs() Model {
 				repaired = m.copyGroupRecords()
 			}
 			previous := group.uuid
-			group.uuid = replacementGroupUUID(previous, key, reserved)
+			identityKey := key
+			if key == "" && len(source) != 0 {
+				// A damaged root provides no ancestry. Keep decoding the same
+				// image stable without assigning all imports the same root.
+				identityKey = fmt.Sprintf("root image %x", source)
+			}
+			group.uuid = replacementGroupUUID(previous, identityKey, reserved)
+			group.syntheticID = true
 			if !isZeroUUID(previous) {
 				remapped[previous] = group.uuid
 			}

@@ -2,6 +2,7 @@ package session
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -9,7 +10,66 @@ import (
 	"testing"
 
 	"git.julianfamily.org/keepassgo/internal/vault"
+	"github.com/tobischo/gokeepasslib/v3"
 )
+
+func TestDamagedRootAndSplitMetadataDoNotEraseProfiles(t *testing.T) {
+	t.Parallel()
+	key := vault.MasterKey{Password: "synthetic rehearsal"}
+	profile := vault.RemoteProfile{ID: "local", Name: "Local rehearsal"}
+	image := func(t *testing.T, items ...vault.RemoteProfile) []byte {
+		t.Helper()
+		db := gokeepasslib.NewDatabase(gokeepasslib.WithDatabaseKDBXVersion40())
+		root, _ := rehearsalRoot(db, key)
+		root.UUID = gokeepasslib.UUID{}
+		db.Content.Root.Groups = []gokeepasslib.Group{root}
+		for _, item := range items {
+			payload, err := json.Marshal([]vault.RemoteProfile{item})
+			if err != nil {
+				t.Fatal(err)
+			}
+			db.Content.Meta.CustomData = append(db.Content.Meta.CustomData, gokeepasslib.CustomData{
+				Key: "keepassgo.remoteProfiles", Value: string(payload),
+			})
+		}
+		return encodeRehearsal(t, db)
+	}
+	dir := t.TempDir()
+	path := filepath.Join(dir, "vault.kdbx")
+	write := func(content []byte) {
+		t.Helper()
+		if err := os.WriteFile(path, content, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(image(t, profile))
+	var current Manager
+	if err := current.Open(path, key); err != nil {
+		t.Fatal(err)
+	}
+	write(image(t))
+	if err := current.Synchronize(); err != nil {
+		t.Fatal(err)
+	}
+	model, err := current.Current()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := model.RemoteProfileByID(profile.ID); got != profile || err != nil {
+		t.Errorf("damaged root replacement: profile = %v, %v; want preserved", got, err)
+	}
+	for _, second := range []vault.RemoteProfile{profile, {ID: profile.ID, Name: "Other definition"}} {
+		ambiguous := image(t, profile, second)
+		write(ambiguous)
+		if err := current.Synchronize(); !errors.Is(err, ErrRemoteProfileConflict) {
+			t.Fatalf("split duplicate profile definitions: sync = %v; want profile conflict", err)
+		}
+		after, err := os.ReadFile(path)
+		if err != nil || !bytes.Equal(after, ambiguous) {
+			t.Fatalf("ambiguous replacement was changed: read error %v", err)
+		}
+	}
+}
 
 func TestLocalSyncDoesNotTrustReplacementVaultForProfileDeletion(t *testing.T) {
 	t.Parallel()

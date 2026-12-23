@@ -622,11 +622,12 @@ func LoadKDBXWithConfig(r io.Reader, key MasterKey) (Model, *KDBXConfig, error) 
 		}
 	}
 	model.RemoteProfiles = remoteProfilesFromMeta(db.Content.Meta)
-	entryIDRepairs, err := model.repairEntryIDs(deterministicEntryIDGenerator(sourceHash.Sum(nil)))
+	imageDigest := sourceHash.Sum(nil)
+	entryIDRepairs, err := model.repairEntryIDs(deterministicEntryIDGenerator(imageDigest))
 	if err != nil {
 		return Model{}, nil, fmt.Errorf("repair decoded KDBX entry IDs: %w", err)
 	}
-	model = model.repairGroupUUIDs()
+	model = model.repairGroupUUIDsFromImage(imageDigest)
 
 	passkeyRecord, _ := passkeyRecordFromHeader(db.Header)
 	config := &KDBXConfig{
@@ -812,17 +813,20 @@ func remoteProfilesFromMeta(meta *gokeepasslib.MetaData) []RemoteProfile {
 	if meta == nil {
 		return nil
 	}
+	var all []RemoteProfile
 	for _, item := range meta.CustomData {
 		if item.Key != remoteProfilesKey {
 			continue
 		}
 		var profiles []RemoteProfile
 		if err := json.Unmarshal([]byte(item.Value), &profiles); err != nil {
-			return nil
+			continue
 		}
-		return profiles
+		// Retain repeated items so synchronization can reject an ambiguous
+		// ID instead of silently accepting the first definition.
+		all = append(all, profiles...)
 	}
-	return nil
+	return all
 }
 
 func newCredentials(key MasterKey) (*gokeepasslib.DBCredentials, error) {

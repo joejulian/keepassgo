@@ -1361,7 +1361,7 @@ func mergeGroupAwareModels(base, local, latest vault.Model) (vault.Model, error)
 		return vault.Model{}, err
 	}
 	merged := mergeModels(tree.Base, tree.Local, tree.Peer)
-	sharedBaseline := base.SharesGroupRoot(local) && base.SharesGroupRoot(latest)
+	sharedBaseline := base.SharesPersistedGroupRoot(local) && base.SharesPersistedGroupRoot(latest)
 	merged.RemoteProfiles, err = mergeRemoteProfiles(base.RemoteProfiles, local.RemoteProfiles, latest.RemoteProfiles, sharedBaseline)
 	if err != nil {
 		return vault.Model{}, err
