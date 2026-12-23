@@ -1251,6 +1251,7 @@ func mergeModels(base, local, latest vault.Model) vault.Model {
 	merged.Templates = mergeEntrySet(base.Templates, local.Templates, latest.Templates, nil)
 	merged.RecycleBin = mergeEntrySet(base.RecycleBin, local.RecycleBin, latest.RecycleBin, local.Entries)
 	merged.Groups = mergeGroups(base.Groups, local.Groups, latest.Groups)
+	merged.MergeGroupPathEdits(local, latest)
 	resolveEntryLocations(&merged)
 	return merged
 }
@@ -1261,6 +1262,7 @@ func mergePeerModels(primary, secondary vault.Model) vault.Model {
 	merged.Templates = mergePeerEntrySet(primary.Templates, secondary.Templates)
 	merged.RecycleBin = mergePeerEntrySet(primary.RecycleBin, secondary.RecycleBin)
 	merged.Groups = mergePeerGroups(primary.Groups, secondary.Groups)
+	merged.MergeGroupPathEdits(primary, secondary)
 	resolveEntryLocations(&merged)
 	return merged
 }
