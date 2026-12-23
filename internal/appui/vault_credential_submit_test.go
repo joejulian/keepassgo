@@ -21,7 +21,7 @@ func TestMasterPasswordShapeAndPrivacyAcrossEarlyInput(t *testing.T) {
 	gtx := entrySwitchContext(u, image.Pt(480, 920))
 	gtx.Source = router.Source()
 	frame := func() {
-		gtx.Ops.Reset()
+		gtx.Reset()
 		u.layout(gtx)
 		router.Frame(gtx.Ops)
 	}
@@ -50,13 +50,13 @@ func TestMasterPasswordShapeAndPrivacyAcrossEarlyInput(t *testing.T) {
 	}
 	assertShape := func(stage string, want []image.Rectangle) {
 		t.Helper()
-		if got := shape(&u.masterPassword); !slices.Equal(got, want) {
+		if got := shape(u.masterPassword); !slices.Equal(got, want) {
 			t.Errorf("master password glyph bounds after %s = %v, want %v", stage, got, want)
 		}
 	}
 	assertPrivate := func(stage string) {
 		t.Helper()
-		if !gtx.Focused(&u.masterPassword) {
+		if !gtx.Focused(u.masterPassword) {
 			t.Fatalf("master password focus before %s = false, want true", stage)
 		}
 		u.masterPassword.SetCaret(len(dummy), 0)
@@ -86,9 +86,9 @@ func TestMasterPasswordShapeAndPrivacyAcrossEarlyInput(t *testing.T) {
 		t.Error("constructed master password editor was not masked and sensitive before its first frame")
 	}
 	frame()
-	router.Source().Execute(key.FocusCmd{Tag: &u.masterPassword})
+	router.Source().Execute(key.FocusCmd{Tag: u.masterPassword})
 	frame()
-	if !gtx.Focused(&u.masterPassword) {
+	if !gtx.Focused(u.masterPassword) {
 		t.Fatal("master password editor did not receive focus")
 	}
 	typeDummy()
@@ -112,6 +112,7 @@ func TestMasterPasswordShapeAndPrivacyAcrossEarlyInput(t *testing.T) {
 	u.toggleMasterPassword.Click()
 	frame()
 	u.clearMasterPassword()
+	u.requestMasterPassFocus = true
 	if u.masterPassword.Len() != 0 || u.masterPassword.Mask != '•' {
 		t.Error("clearing a revealed master password did not empty and re-mask it before the next frame")
 	}
@@ -124,11 +125,136 @@ func TestMasterPasswordFieldInitializesZeroEditor(t *testing.T) {
 	u := &ui{theme: material.NewTheme()}
 	gtx := entrySwitchContext(u, image.Pt(320, 160))
 	u.masterPasswordField(gtx, "")
-	ed := &u.masterPassword
+	ed := u.masterPassword
 	if ed.Mask != '•' || !ed.Sensitive || !ed.SingleLine || !ed.Submit || ed.InputHint != key.HintPassword {
 		t.Errorf("masterPasswordField with zero editor: mask %q, sensitive %t, single line %t, submit %t, hint %v; want bullet, true, true, true, password",
 			ed.Mask, ed.Sensitive, ed.SingleLine, ed.Submit, ed.InputHint)
 	}
+}
+
+func TestVaultPasswordSubmitUsesFirstAcceptedText(t *testing.T) {
+	u, manager, _ := newMobileSessionTestUI(t)
+	if err := u.lockAction(); err != nil {
+		t.Fatal("fixture did not lock")
+	}
+	const correct = "danny-ocean-bellagio"
+	old := u.masterPassword
+	old.SetText(correct)
+	var router input.Router
+	gtx := entrySwitchContext(u, image.Pt(480, 920))
+	gtx.Source = router.Source()
+	frame := func() {
+		gtx.Reset()
+		u.layout(gtx)
+		router.Frame(gtx.Ops)
+	}
+	frame()
+	frame()
+	if !gtx.Focused(old) {
+		t.Fatal("master password editor did not receive focus")
+	}
+	enter := input.EditorKeyEvent{Event: key.Event{Name: key.NameReturn, State: key.Press}}
+	router.Queue(enter, key.EditEvent{Range: key.Range{End: len(correct)}, Text: "Rusty"}, enter,
+		key.Event{Name: key.NameReturn, State: key.Press})
+	frame()
+	if u.backgroundActionSerial != 1 || u.masterPassword == old || u.masterPassword.Len() != 0 {
+		t.Fatal("credential submission did not dispatch once and retire its editor")
+	}
+	u.applyBackgroundResult(waitForBackgroundResult(t, u))
+	if manager.IsLocked() {
+		t.Fatal("the later edit displaced the accepted password")
+	}
+}
+
+func TestChangingRecentTargetRetiresDraftAndRejectsStaleInput(t *testing.T) {
+	u := newUIWithState("desktop", &session.Manager{}, statePaths{})
+	u.selectLocalLifecycleTarget("/Bellagio/Ocean.kdbx")
+	old := u.masterPassword
+	old.SetText("Ocean")
+	u.selectLocalLifecycleTarget("/Bellagio/Ocean.kdbx")
+	if u.masterPassword != old || u.masterPassword.Len() == 0 {
+		t.Fatal("same-target selection discarded the draft")
+	}
+	u.recentVaults = []string{"/Mirage/Rusty.kdbx"}
+	u.recentVaultClicks = make([]widget.Clickable, 1)
+	var router input.Router
+	gtx := entrySwitchContext(u, image.Pt(1180, 760))
+	gtx.Source = router.Source()
+	frame := func() {
+		gtx.Reset()
+		u.layout(gtx)
+		router.Frame(gtx.Ops)
+	}
+	frame()
+	frame()
+	if !gtx.Focused(old) {
+		t.Fatal("old master password editor did not receive focus")
+	}
+	u.recentVaultClicks[0].Click()
+	u.toggleMasterPassword.Click()
+	u.openVault.Click()
+	router.Queue(key.EditEvent{Text: "Linus"})
+	frame()
+	frame()
+	if u.showMasterPassword || u.backgroundActionSerial != 0 {
+		t.Fatal("queued reveal or open action crossed the target boundary")
+	}
+	if u.masterPassword == old || !gtx.Focused(u.masterPassword) || u.masterPassword.Len() != 0 {
+		t.Fatal("changing the target did not isolate the fresh, focused editor from stale IME text")
+	}
+	router.Queue(key.Event{Name: "Z", State: key.Press, Modifiers: key.ModShortcut})
+	frame()
+	if u.masterPassword.Len() != 0 {
+		t.Fatal("undo restored the previous target's password")
+	}
+}
+
+func assertVaultCredentialEditorsRetired(t *testing.T, u *ui, master, suffix *widget.Editor) {
+	t.Helper()
+	if u.masterPassword == master || u.quickUnlockSuffix == suffix ||
+		u.masterPassword.Len() != 0 || u.quickUnlockSuffix.Len() != 0 {
+		t.Error("credential retirement did not replace both editor tags with empty editors")
+	}
+}
+
+func TestRecentRemoteRetiresOnlyOnTargetChange(t *testing.T) {
+	u := newUIWithState("desktop", &session.Manager{}, statePaths{})
+	record := recentRemoteRecord{BaseURL: "https://bellagio.example.invalid", Path: "Ocean.kdbx"}
+	u.selectRecentRemoteTarget(record)
+	u.masterPassword.SetText("Ocean")
+	u.quickUnlockSuffix.SetText("gio")
+	master, suffix := u.masterPassword, u.quickUnlockSuffix
+	u.selectRecentRemoteTarget(record)
+	if u.masterPassword != master || u.quickUnlockSuffix != suffix || u.masterPassword.Len() == 0 {
+		t.Fatal("same remote target did not retain its credential draft")
+	}
+	record.Path = "Rusty.kdbx"
+	u.selectRecentRemoteTarget(record)
+	assertVaultCredentialEditorsRetired(t, u, master, suffix)
+}
+
+func TestTypedKeyFileChangeRetiresVaultDraft(t *testing.T) {
+	u := newUIWithState("desktop", &session.Manager{}, statePaths{})
+	u.selectLocalLifecycleTarget("/Bellagio/Ocean.kdbx")
+	u.masterPassword.SetText("Ocean")
+	master, suffix := u.masterPassword, u.quickUnlockSuffix
+	var router input.Router
+	gtx := entrySwitchContext(u, image.Pt(1180, 760))
+	gtx.Source = router.Source()
+	frame := func() {
+		gtx.Reset()
+		u.layout(gtx)
+		router.Frame(gtx.Ops)
+	}
+	frame()
+	gtx.Execute(key.FocusCmd{Tag: &u.keyFilePath})
+	frame()
+	router.Queue(key.EditEvent{Text: "/Bellagio/Rusty.key"})
+	frame()
+	if u.keyFilePath.Text() != "/Bellagio/Rusty.key" {
+		t.Fatal("key-file editor did not receive the test edit")
+	}
+	assertVaultCredentialEditorsRetired(t, u, master, suffix)
 }
 
 func TestVaultPasswordSubmitsScopedAndroidReturn(t *testing.T) {
@@ -157,7 +283,7 @@ func TestVaultPasswordSubmitsScopedAndroidReturn(t *testing.T) {
 			}
 			frame()
 			frame()
-			if !gtx.Focused(&u.masterPassword) {
+			if !gtx.Focused(u.masterPassword) {
 				t.Fatal("test master password editor did not receive focus")
 			}
 			if tc.edit {

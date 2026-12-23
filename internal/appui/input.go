@@ -59,7 +59,7 @@ func detailFocusID(field detailField) focusID {
 	return focusID("detail:" + string(field))
 }
 
-func (u *ui) processShortcuts(gtx layout.Context) {
+func (u *ui) processShortcuts(gtx layout.Context, skipCredentialReturn bool) {
 	event.Op(gtx.Ops, u)
 	for {
 		ev, ok := gtx.Event(
@@ -87,32 +87,81 @@ func (u *ui) processShortcuts(gtx layout.Context) {
 		if !ok || ke.State != key.Press {
 			continue
 		}
+		if skipCredentialReturn && ke.Name == key.NameReturn {
+			continue
+		}
 		u.noteMobileActivity()
 
 		handled := u.handleKeyPress(ke.Name, ke.Modifiers)
+		if ke.Name == key.NameReturn && u.credentialEditorsRetired {
+			skipCredentialReturn = true
+		}
 		if !handled && (ke.Name == key.NameBack || ke.Name == key.NameEscape) {
 			_ = u.handlePhoneBack()
 		}
 	}
 }
 
-// Drain focused credential editor events before global shortcuts or layout can
-// consume them. Android's keyboard action is an editor-scoped Enter.
-func (u *ui) handleVaultCredentialSubmit(gtx layout.Context) {
-	busy := u.loadingMessage != "" || u.pendingEntryTransition.pending()
-	switch {
-	case u.isVaultLocked() && u.quickUnlockSuffixAvailable() && gtx.Focused(&u.quickUnlockSuffix):
-		if credentialEditorSubmitted(gtx, &u.quickUnlockSuffix) && !busy {
-			u.noteMobileActivity()
-			u.runAction("quick unlock", u.quickUnlockWithSuffixAction)
+func (u *ui) handleLifecyclePathInput(gtx layout.Context) bool {
+	if !u.shouldShowLifecycleSetup() && !u.isVaultLocked() {
+		return false
+	}
+	// Preserve desktop Return on a path field, but only dispatch it after
+	// checking whether edits or selections invalidated the credential draft.
+	pressedReturn := false
+	for {
+		ev, ok := gtx.Event(
+			key.Filter{Focus: &u.vaultPath, Name: key.NameReturn},
+			key.Filter{Focus: &u.keyFilePath, Name: key.NameReturn},
+		)
+		if !ok {
+			break
 		}
-	case (u.isVaultLocked() || u.shouldShowLifecycleSetup()) && gtx.Focused(&u.masterPassword):
-		u.prepareMasterPasswordInput(gtx)
-		if credentialEditorSubmitted(gtx, &u.masterPassword) && !busy {
-			u.noteMobileActivity()
-			u.submitMasterPassword()
+		if ke, ok := ev.(key.Event); ok && ke.State == key.Press {
+			pressedReturn = true
 		}
 	}
+	u.changeLifecycleTarget(func() {
+		if u.lifecycleMode == "local" && u.shouldShowLifecycleSetup() {
+			drainEditorInput(gtx, &u.vaultPath)
+		}
+		drainEditorInput(gtx, &u.keyFilePath)
+	})
+	return pressedReturn
+}
+
+func drainEditorInput(gtx layout.Context, editor *widget.Editor) {
+	for {
+		if _, ok := editor.Update(gtx); !ok {
+			return
+		}
+	}
+}
+
+// Drain focused credential editor events before global shortcuts or layout can
+// consume them. Android's keyboard action is an editor-scoped Enter.
+func (u *ui) handleVaultCredentialSubmit(gtx layout.Context) bool {
+	busy := u.loadingMessage != "" || u.pendingEntryTransition.pending()
+	switch {
+	case u.quickUnlockSuffix != nil && u.isVaultLocked() && u.quickUnlockSuffixAvailable() && gtx.Focused(u.quickUnlockSuffix):
+		if submit, ok := firstCredentialSubmit(gtx, u.quickUnlockSuffix); ok {
+			if !busy {
+				u.noteMobileActivity()
+				u.runAction("quick unlock", func() error { return u.quickUnlockWithSuffix(submit.Text) })
+			}
+			return true
+		}
+	case u.masterPassword != nil && (u.isVaultLocked() || u.shouldShowLifecycleSetup()) && gtx.Focused(u.masterPassword):
+		u.prepareMasterPasswordInput(gtx)
+		if submit, ok := firstCredentialSubmit(gtx, u.masterPassword); ok {
+			if !busy {
+				u.noteMobileActivity()
+				u.submitMasterPassword(submit.Text)
+			}
+			return true
+		}
+	}
+	return false
 }
 
 func (u *ui) setMasterPasswordRevealed(revealed bool) {
@@ -121,7 +170,10 @@ func (u *ui) setMasterPasswordRevealed(revealed bool) {
 }
 
 func (u *ui) syncMasterPasswordEditor() {
-	ed := &u.masterPassword
+	if u.masterPassword == nil {
+		u.masterPassword = new(widget.Editor)
+	}
+	ed := u.masterPassword
 	ed.SingleLine = true
 	ed.Submit = true
 	ed.Sensitive = true
@@ -140,8 +192,8 @@ func (u *ui) prepareMasterPasswordInput(gtx layout.Context) {
 	// revealed editor. Master password reveal is visual only.
 	for {
 		_, ok := gtx.Event(
-			key.Filter{Focus: &u.masterPassword, Name: "C", Required: key.ModShortcut},
-			key.Filter{Focus: &u.masterPassword, Name: "X", Required: key.ModShortcut},
+			key.Filter{Focus: u.masterPassword, Name: "C", Required: key.ModShortcut},
+			key.Filter{Focus: u.masterPassword, Name: "X", Required: key.ModShortcut},
 		)
 		if !ok {
 			return
@@ -149,30 +201,57 @@ func (u *ui) prepareMasterPasswordInput(gtx layout.Context) {
 	}
 }
 
-func credentialEditorSubmitted(gtx layout.Context, editor *widget.Editor) bool {
-	submitted := false
+// clearMasterPassword retires the Gio event tag and drops its undo history.
+func (u *ui) clearMasterPassword() {
+	u.credentialEditorsRetired = true
+	if u.masterPassword != nil {
+		*u.masterPassword = widget.Editor{}
+	}
+	u.masterPassword = nil
+	u.setMasterPasswordRevealed(false)
+}
+
+func (u *ui) resetQuickUnlockSuffix() {
+	if u.quickUnlockSuffix != nil {
+		u.credentialEditorsRetired = true
+		*u.quickUnlockSuffix = widget.Editor{}
+	}
+	u.quickUnlockSuffix = &widget.Editor{
+		SingleLine: true, Submit: true, Sensitive: true, Mask: '•', InputHint: key.HintPassword, MaxLen: 3,
+	}
+}
+
+func (u *ui) retireVaultCredentials() {
+	u.clearMasterPassword()
+	u.resetQuickUnlockSuffix()
+	u.requestMasterPassFocus = false
+	u.requestQuickUnlockFocus = false
+}
+
+// Stop at the accepted submit. Later queued input belongs to the retiring tag.
+func firstCredentialSubmit(gtx layout.Context, editor *widget.Editor) (widget.SubmitEvent, bool) {
 	for {
 		ev, ok := editor.Update(gtx)
 		if !ok {
-			return submitted
+			return widget.SubmitEvent{}, false
 		}
-		if _, ok := ev.(widget.SubmitEvent); ok {
-			submitted = true
+		if submit, ok := ev.(widget.SubmitEvent); ok {
+			return submit, true
 		}
 	}
 }
 
-func (u *ui) submitMasterPassword() {
+func (u *ui) submitMasterPassword(password string) {
 	if u.loadingMessage != "" {
 		return
 	}
 	switch {
 	case u.isVaultLocked():
-		u.startUnlockAction()
+		u.startUnlockWithPassword(password)
 	case u.lifecycleMode == "remote":
-		u.startOpenRemoteAction()
+		u.startOpenRemoteWithPassword(password)
 	default:
-		u.startOpenVaultAction()
+		u.startOpenVaultWithPassword(password)
 	}
 }
 
@@ -221,11 +300,11 @@ func (u *ui) handleKeyPress(name key.Name, modifiers key.Modifiers) bool {
 			u.runAction("quick unlock", u.quickUnlockWithSuffixAction)
 			return true
 		}
-		u.submitMasterPassword()
+		u.submitMasterPassword(u.masterPassword.Text())
 		return true
 	}
 	if u.shouldShowLifecycleSetup() && name == key.NameReturn {
-		u.submitMasterPassword()
+		u.submitMasterPassword(u.masterPassword.Text())
 		return true
 	}
 

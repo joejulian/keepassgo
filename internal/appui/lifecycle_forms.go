@@ -1367,11 +1367,11 @@ func (u *ui) quickUnlockPanel(gtx layout.Context) layout.Dimensions {
 					u.theme,
 					"Last 3 Password Characters",
 					"One incorrect attempt ends Quick Unlock and requires the full master key.",
-					&u.quickUnlockSuffix,
+					u.quickUnlockSuffix,
 					true,
 				)(gtx)
 				if u.requestQuickUnlockFocus {
-					gtx.Execute(key.FocusCmd{Tag: &u.quickUnlockSuffix})
+					gtx.Execute(key.FocusCmd{Tag: u.quickUnlockSuffix})
 					gtx.Execute(op.InvalidateCmd{})
 					u.requestQuickUnlockFocus = false
 				}
@@ -1410,7 +1410,7 @@ func (u *ui) masterPasswordField(gtx layout.Context, help string) layout.Dimensi
 					return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
 						layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
 							gtx.Constraints.Min.X = gtx.Constraints.Max.X
-							ed := material.Editor(u.theme, &u.masterPassword, "Master Password")
+							ed := material.Editor(u.theme, u.masterPassword, "Master Password")
 							dims := ed.Layout(gtx)
 							u.requestMasterPasswordFocusIfNeeded(gtx)
 							return dims

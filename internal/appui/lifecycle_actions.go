@@ -25,6 +25,7 @@ var pendingSharedLookupURLPattern = regexp.MustCompile(`https?://[^\s<>"']+`)
 // repair any empty or duplicate entry ID from an imported or older vault, and
 // refresh the visible entry list.
 func (u *ui) finishOpeningVault() error {
+	u.retireVaultCredentials()
 	u.editingEntry = false
 	u.clearPendingEntryTransition()
 	u.rotateEntryEditors()
@@ -78,8 +79,13 @@ func (u *ui) createVaultAction() error {
 }
 
 func (u *ui) openVaultAction() error {
-	key, err := u.currentMasterKey()
-	defer u.clearMasterPassword()
+	return u.openVaultWithPassword(u.masterPassword.Text())
+}
+
+func (u *ui) openVaultWithPassword(password string) error {
+	key, err := u.masterKeyForPassword(password)
+	u.clearMasterPassword()
+	u.requestMasterPassFocus = true
 	if err != nil {
 		return err
 	}
@@ -109,13 +115,21 @@ func (u *ui) openVaultAction() error {
 }
 
 func (u *ui) startOpenVaultAction() {
-	manager, ok := u.state.Session.(*session.Manager)
-	if !ok {
-		u.runAction("open vault", u.openVaultAction)
+	u.startOpenVaultWithPassword(u.masterPassword.Text())
+}
+
+func (u *ui) startOpenVaultWithPassword(password string) {
+	if u.loadingMessage != "" {
 		return
 	}
-	key, err := u.currentMasterKey()
+	manager, ok := u.state.Session.(*session.Manager)
+	if !ok {
+		u.runAction("open vault", func() error { return u.openVaultWithPassword(password) })
+		return
+	}
+	key, err := u.masterKeyForPassword(password)
 	u.clearMasterPassword()
+	u.requestMasterPassFocus = false
 	if err != nil {
 		u.state.ErrorMessage = u.describeActionError("open vault", err)
 		u.requestMasterPassFocus = true
@@ -222,8 +236,13 @@ func (u *ui) saveAsAction() error {
 }
 
 func (u *ui) openRemoteAction() error {
-	key, err := u.currentMasterKey()
-	defer u.clearMasterPassword()
+	return u.openRemoteWithPassword(u.masterPassword.Text())
+}
+
+func (u *ui) openRemoteWithPassword(password string) error {
+	key, err := u.masterKeyForPassword(password)
+	u.clearMasterPassword()
+	u.requestMasterPassFocus = true
 	if err != nil {
 		return err
 	}
@@ -263,13 +282,21 @@ func (u *ui) openRemoteAction() error {
 }
 
 func (u *ui) startOpenRemoteAction() {
-	manager, ok := u.state.Session.(*session.Manager)
-	if !ok {
-		u.runAction("open remote vault", u.openRemoteAction)
+	u.startOpenRemoteWithPassword(u.masterPassword.Text())
+}
+
+func (u *ui) startOpenRemoteWithPassword(password string) {
+	if u.loadingMessage != "" {
 		return
 	}
-	key, err := u.currentMasterKey()
+	manager, ok := u.state.Session.(*session.Manager)
+	if !ok {
+		u.runAction("open remote vault", func() error { return u.openRemoteWithPassword(password) })
+		return
+	}
+	key, err := u.masterKeyForPassword(password)
 	u.clearMasterPassword()
+	u.requestMasterPassFocus = false
 	if err != nil {
 		u.state.ErrorMessage = u.describeActionError("open remote vault", err)
 		u.requestMasterPassFocus = true
@@ -358,8 +385,8 @@ func (u *ui) startOpenRemoteAction() {
 }
 
 func (u *ui) lockAction() error {
-	u.clearMasterPassword()
 	if err := u.state.Lock(); err != nil {
+		u.retireVaultCredentials()
 		return err
 	}
 	u.stopMobileSession()
@@ -370,8 +397,13 @@ func (u *ui) lockAction() error {
 }
 
 func (u *ui) unlockAction() error {
-	key, err := u.currentMasterKey()
-	defer u.clearMasterPassword()
+	return u.unlockWithPassword(u.masterPassword.Text())
+}
+
+func (u *ui) unlockWithPassword(password string) error {
+	key, err := u.masterKeyForPassword(password)
+	u.clearMasterPassword()
+	u.requestMasterPassFocus = true
 	if err != nil {
 		return err
 	}
@@ -385,13 +417,21 @@ func (u *ui) unlockAction() error {
 }
 
 func (u *ui) startUnlockAction() {
-	manager, ok := u.state.Session.(*session.Manager)
-	if !ok {
-		u.runAction("unlock vault", u.unlockAction)
+	u.startUnlockWithPassword(u.masterPassword.Text())
+}
+
+func (u *ui) startUnlockWithPassword(password string) {
+	if u.loadingMessage != "" {
 		return
 	}
-	key, err := u.currentMasterKey()
+	manager, ok := u.state.Session.(*session.Manager)
+	if !ok {
+		u.runAction("unlock vault", func() error { return u.unlockWithPassword(password) })
+		return
+	}
+	key, err := u.masterKeyForPassword(password)
 	u.clearMasterPassword()
+	u.requestMasterPassFocus = false
 	if err != nil {
 		u.state.ErrorMessage = u.describeActionError("unlock vault", err)
 		u.requestMasterPassFocus = true
@@ -444,11 +484,6 @@ func (u *ui) consumeSessionWarning() {
 	if warning := strings.TrimSpace(warningSession.ConsumeWarning()); warning != "" {
 		u.showStatusMessage(warning)
 	}
-}
-
-func (u *ui) clearMasterPassword() {
-	u.setMasterPasswordRevealed(false)
-	u.masterPassword.SetText("")
 }
 
 func (u *ui) synchronizeAction() error {
@@ -752,8 +787,7 @@ func (u *ui) startChooseVaultPathAction() {
 			if err != nil {
 				return err
 			}
-			u.setSelectedVaultPath(path)
-			u.requestMasterPassFocus = true
+			u.selectLocalLifecycleTarget(path)
 			return nil
 		})
 		return
@@ -975,8 +1009,7 @@ func (u *ui) importSharedVaultBytesAction(name string, content []byte) error {
 	if err != nil {
 		return err
 	}
-	u.lifecycleMode = "local"
-	u.setSelectedVaultPath(target)
+	u.selectLocalLifecycleTarget(target)
 	u.noteRecentVault(target)
 	u.state.ErrorMessage = ""
 	u.state.StatusMessage = ""

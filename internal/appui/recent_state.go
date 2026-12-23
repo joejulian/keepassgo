@@ -462,6 +462,50 @@ func (u *ui) latestRecentVault() (string, time.Time) {
 	return "", time.Time{}
 }
 
+type lifecycleCredentialTarget struct {
+	mode, localPath, baseURL, remotePath, keyFile string
+}
+
+func (u *ui) lifecycleCredentialTarget() lifecycleCredentialTarget {
+	target := lifecycleCredentialTarget{
+		mode: u.lifecycleMode, localPath: strings.TrimSpace(u.vaultPath.Text()), keyFile: strings.TrimSpace(u.keyFilePath.Text()),
+	}
+	if u.lifecycleMode == "remote" {
+		target.baseURL = strings.TrimSpace(u.remoteBaseURL.Text())
+		target.remotePath = strings.TrimSpace(u.remotePath.Text())
+	}
+	return target
+}
+
+// changeLifecycleTarget retires drafts only for a different authentication target.
+func (u *ui) changeLifecycleTarget(change func()) {
+	before := u.lifecycleCredentialTarget()
+	change()
+	if u.lifecycleCredentialTarget() != before {
+		if u.activeBackgroundAction != 0 {
+			u.cancelLifecycleBusyState()
+		}
+		u.clearPasskeyFlow()
+		u.retireVaultCredentials()
+	}
+}
+
+func (u *ui) selectLocalLifecycleTarget(path string) {
+	u.changeLifecycleTarget(func() {
+		u.lifecycleMode = "local"
+		u.setSelectedVaultPath(path)
+	})
+	u.requestMasterPassFocus = true
+}
+
+func (u *ui) selectRecentRemoteTarget(record recentRemoteRecord) {
+	u.changeLifecycleTarget(func() {
+		u.lifecycleMode = "remote"
+		u.applyRecentRemoteRecord(record)
+	})
+	u.requestMasterPassFocus = true
+}
+
 func (u *ui) setSelectedVaultPath(path string) {
 	u.selectedLocalVaultPath = strings.TrimSpace(path)
 	u.vaultPath.SetText(path)
@@ -492,13 +536,14 @@ func (u *ui) switchToLifecycleSelection(mode string) {
 	u.state.StatusMessage = ""
 	u.loadingMessage = ""
 	u.loadingActionLabel = ""
+	u.activeBackgroundAction = 0
 	u.lastLifecycleAction = ""
 	u.lifecycleMode = mode
 	u.editingEntry = false
 	u.clearPendingEntryTransition()
 	u.currentPath = nil
 	u.syncedPath = nil
-	u.clearMasterPassword()
+	u.retireVaultCredentials()
 	u.keyFilePath.SetText("")
 	u.search.SetText("")
 	switch mode {
@@ -1599,7 +1644,7 @@ func (u *ui) applyBackgroundResult(result backgroundActionResult) {
 	}
 	if result.err != nil {
 		u.state.ErrorMessage = u.describeActionError(result.label, result.err)
-		if strings.HasPrefix(result.label, "open ") {
+		if strings.HasPrefix(result.label, "open ") || result.label == "unlock vault" {
 			u.requestMasterPassFocus = true
 		}
 		u.state.StatusMessage = ""

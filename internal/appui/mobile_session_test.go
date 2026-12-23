@@ -215,13 +215,16 @@ func TestMobileQuickLockSuffixRoundTripRotatesSessionToken(t *testing.T) {
 	if !manager.QuickUnlockAvailable() || !bridge.locked {
 		t.Fatalf("quick lock state = (%t, %t), want (true, true)", manager.QuickUnlockAvailable(), bridge.locked)
 	}
+	u.masterPassword.SetText("Ocean")
 	u.quickUnlockSuffix.SetText("gio")
+	master, suffix := u.masterPassword, u.quickUnlockSuffix
 	if err := u.quickUnlockWithSuffixAction(); err != nil {
 		t.Fatalf("quickUnlockWithSuffixAction() error = %v", err)
 	}
 	if manager.IsLocked() {
 		t.Fatal("manager.IsLocked() = true after suffix quick unlock")
 	}
+	assertVaultCredentialEditorsRetired(t, u, master, suffix)
 	if len(bridge.startedTokens) != 2 {
 		t.Fatalf("len(startedTokens) = %d, want 2", len(bridge.startedTokens))
 	}
@@ -312,12 +315,21 @@ func TestBiometricUnlockRefreshesAutofillAndResumesPendingRequest(t *testing.T) 
 	u.mobileSession.biometricPending = true
 	bridge.biometricPending = true
 	bridge.biometricToken = u.mobileSession.token
+	u.masterPassword.SetText("Ocean")
+	u.quickUnlockSuffix.SetText("gio")
+	master, suffix := u.masterPassword, u.quickUnlockSuffix
 
 	u.processBiometricResult(layout.Context{})
 
 	if manager.IsLocked() {
 		t.Fatal("manager.IsLocked() = true after biometric unlock")
 	}
+	assertVaultCredentialEditorsRetired(t, u, master, suffix)
+	master, suffix = u.masterPassword, u.quickUnlockSuffix
+	if err := u.quickLockAction(); err != nil {
+		t.Fatalf("relock after biometric unlock: %v", err)
+	}
+	assertVaultCredentialEditorsRetired(t, u, master, suffix)
 	if bridge.autofillUnlockCompletions != 1 {
 		t.Fatalf("autofillUnlockCompletions = %d, want 1", bridge.autofillUnlockCompletions)
 	}

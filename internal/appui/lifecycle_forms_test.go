@@ -21,6 +21,8 @@ func TestCanceledAndroidPickerDoesNotReportCompletion(t *testing.T) {
 		t.Run(label, func(t *testing.T) {
 			u := newUIWithState("phone", &session.Manager{}, statePaths{})
 			u.setSelectedVaultPath("/Bellagio/crew.kdbx")
+			u.masterPassword.SetText("Ocean")
+			master := u.masterPassword
 			u.syncLocalPath.SetText("/Bellagio/other-crew.kdbx")
 			u.runBackgroundAction(label, func() (func() error, error) {
 				return nil, fmt.Errorf("choose document: %w", explorer.ErrUserDecline)
@@ -28,6 +30,9 @@ func TestCanceledAndroidPickerDoesNotReportCompletion(t *testing.T) {
 			u.applyBackgroundResult(waitForBackgroundResult(t, u))
 			if u.loadingMessage != "" || u.state.StatusMessage != "" || u.state.ErrorMessage != "" {
 				t.Errorf("cancel left loading=%q, status=%q, error=%q", u.loadingMessage, u.state.StatusMessage, u.state.ErrorMessage)
+			}
+			if u.masterPassword != master || u.masterPassword.Len() == 0 {
+				t.Error("cancel retired an unchanged target's draft")
 			}
 			if u.vaultPath.Text() != "/Bellagio/crew.kdbx" || u.syncLocalPath.Text() != "/Bellagio/other-crew.kdbx" {
 				t.Error("cancel changed an existing vault or sync selection")
@@ -69,7 +74,7 @@ func TestFreshStartupTypesIntoVaultPathWithoutClick(t *testing.T) {
 
 	// An explicit focus move, followed by window reactivation, must not
 	// reapply startup focus.
-	router.Source().Execute(key.FocusCmd{Tag: &u.masterPassword})
+	router.Source().Execute(key.FocusCmd{Tag: u.masterPassword})
 	frame()
 	router.Queue(key.FocusEvent{Focus: false}, key.FocusEvent{Focus: true})
 	router.Queue(key.EditEvent{Text: "Ocean"})

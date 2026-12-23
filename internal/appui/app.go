@@ -228,8 +228,8 @@ type ui struct {
 	remotePath         widget.Editor
 	remoteUsername     widget.Editor
 	remotePassword     widget.Editor
-	masterPassword     widget.Editor
-	quickUnlockSuffix  widget.Editor
+	masterPassword     *widget.Editor
+	quickUnlockSuffix  *widget.Editor
 	passkeyLabel       widget.Editor
 	keyFilePath        widget.Editor
 	apiTokenName       widget.Editor
@@ -413,6 +413,7 @@ type ui struct {
 	selectedHistoryIndex                 int
 	showPassword                         bool
 	showMasterPassword                   bool
+	credentialEditorsRetired             bool
 	showEntryEditPassword                bool
 	generatedPasswordDraft               bool
 	toggleMasterPassword                 widget.Clickable
@@ -612,7 +613,6 @@ func newUIWithState(mode string, sess appstate.CurrentSession, paths statePaths)
 		syncRemotePath:           widget.Editor{SingleLine: true, InputHint: key.HintURL},
 		syncRemoteUsername:       widget.Editor{SingleLine: true, Submit: false},
 		syncRemotePassword:       widget.Editor{SingleLine: true, Submit: false, Mask: '•', InputHint: key.HintPassword},
-		quickUnlockSuffix:        widget.Editor{SingleLine: true, Submit: true, Sensitive: true, Mask: '•', InputHint: key.HintPassword, MaxLen: 3},
 		passkeyLabel:             widget.Editor{SingleLine: true, Submit: false},
 		keyFilePath:              widget.Editor{SingleLine: true, Submit: false},
 		apiTokenName:             widget.Editor{SingleLine: true, Submit: false},
@@ -709,6 +709,7 @@ func newUIWithState(mode string, sess appstate.CurrentSession, paths statePaths)
 		selectedAPIPolicyIndex:    -1,
 	}
 	u.syncMasterPasswordEditor()
+	u.resetQuickUnlockSuffix()
 	if bridge, ok := any(mobileBridge).(passkeyPlatform); ok {
 		u.passkeyBridge = bridge
 	}
@@ -1070,7 +1071,10 @@ func (u *ui) ensureHistoryClickables() {
 }
 
 func (u *ui) currentMasterKey() (vault.MasterKey, error) {
-	password := u.masterPassword.Text()
+	return u.masterKeyForPassword(u.masterPassword.Text())
+}
+
+func (u *ui) masterKeyForPassword(password string) (vault.MasterKey, error) {
 	path := strings.TrimSpace(u.keyFilePath.Text())
 	if password == "" && path == "" {
 		return vault.MasterKey{}, fmt.Errorf("master password or key file is required")

@@ -244,6 +244,7 @@ func (u *ui) quickLockAction() error {
 }
 
 func (u *ui) prepareLockedUI() {
+	u.retireVaultCredentials()
 	quickUnlock := u.quickUnlockAvailable()
 	u.requestMasterPassFocus = !quickUnlock
 	u.requestQuickUnlockFocus = quickUnlock && !u.mobileSession.biometricAvailable && u.quickUnlockSuffixAvailable()
@@ -255,12 +256,15 @@ func (u *ui) prepareLockedUI() {
 }
 
 func (u *ui) quickUnlockWithSuffixAction() error {
+	return u.quickUnlockWithSuffix(u.quickUnlockSuffix.Text())
+}
+
+func (u *ui) quickUnlockWithSuffix(suffix string) error {
 	quickSession, ok := u.state.Session.(quickUnlockSession)
 	if !ok || !u.mobileSuffixQuickUnlock {
 		return session.ErrQuickUnlockUnavailable
 	}
-	suffix := u.quickUnlockSuffix.Text()
-	u.quickUnlockSuffix.SetText("")
+	u.resetQuickUnlockSuffix()
 	if err := quickSession.QuickUnlockWithSuffix(suffix); err != nil {
 		if errors.Is(err, session.ErrQuickUnlockFailed) {
 			u.stopMobileSession()
@@ -344,7 +348,6 @@ func (u *ui) invalidateQuickUnlock(message string) {
 
 func (u *ui) finishQuickUnlock() error {
 	u.mobileSession.biometricPending = false
-	u.quickUnlockSuffix.SetText("")
 	if err := u.finishOpeningVault(); err != nil {
 		return err
 	}

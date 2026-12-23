@@ -8837,11 +8837,15 @@ func TestUIImportSharedVaultBytesActionCopiesVaultAndSelectsIt(t *testing.T) {
 
 	u := newUIWithState("phone", &session.Manager{}, paths)
 	u.lifecycleMode = "remote"
+	u.masterPassword.SetText("Ocean")
+	u.quickUnlockSuffix.SetText("gio")
+	master, suffix := u.masterPassword, u.quickUnlockSuffix
 
 	if err := u.importSharedVaultBytesAction("shared-home.kdbx", encoded.Bytes()); err != nil {
 		t.Fatalf("importSharedVaultBytesAction() error = %v", err)
 	}
 
+	assertVaultCredentialEditorsRetired(t, u, master, suffix)
 	wantPath := filepath.Join(dir, "shared-home.kdbx")
 	if got := u.vaultPath.Text(); got != wantPath {
 		t.Fatalf("vaultPath = %q, want %q", got, wantPath)
@@ -9268,13 +9272,13 @@ func TestMasterPasswordPeekResetsAfterOpeningVault(t *testing.T) {
 	u := newUIWithSession("desktop", &session.Manager{})
 	u.masterPassword.SetText("correct horse battery staple")
 	u.vaultPath.SetText(path)
-	u.showPassword = true
+	u.setMasterPasswordRevealed(true)
 
 	if err := u.openVaultAction(); err != nil {
 		t.Fatalf("openVaultAction() error = %v", err)
 	}
-	if u.showPassword {
-		t.Fatal("showPassword = true after openVaultAction(), want false")
+	if u.showMasterPassword {
+		t.Fatal("showMasterPassword = true after openVaultAction(), want false")
 	}
 }
 

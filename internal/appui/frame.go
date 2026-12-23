@@ -338,7 +338,7 @@ func (u *ui) requestMasterPasswordFocusIfNeeded(gtx layout.Context) {
 	if !u.requestMasterPassFocus {
 		return
 	}
-	gtx.Execute(key.FocusCmd{Tag: &u.masterPassword})
+	gtx.Execute(key.FocusCmd{Tag: u.masterPassword})
 	gtx.Execute(op.InvalidateCmd{})
 	u.requestMasterPassFocus = false
 }
@@ -443,12 +443,16 @@ func (u *ui) shouldUseCompactPhoneDetailPane() bool {
 	return !ok
 }
 
-func (u *ui) chooseExistingFileAction(target *widget.Editor) error {
+func (u *ui) chooseKeyFileAction() error {
 	path, err := pickExistingFile()
 	if err != nil {
 		return err
 	}
-	target.SetText(path)
+	before := u.lifecycleCredentialTarget()
+	u.changeLifecycleTarget(func() { u.keyFilePath.SetText(path) })
+	if u.lifecycleCredentialTarget() != before {
+		u.requestMasterPassFocus = true
+	}
 	return nil
 }
 
@@ -721,19 +725,29 @@ func (u *ui) layout(gtx layout.Context) layout.Dimensions {
 	}
 	selectionCopy := u.handleEntryInputUpdates(gtx)
 	u.handleCustomFieldClicks(gtx)
+	u.handleLifecycleModeClicks(gtx)
+	u.handleFileSelectionClicks(gtx)
+	u.handleRecentSelectionClicks(gtx)
+	u.handleClearSelectionClicks(gtx)
+	pathReturn := u.handleLifecyclePathInput(gtx)
 	// Apply visibility changes before the credential editor drains this frame's input.
 	for u.toggleMasterPassword.Clicked(gtx) {
-		u.setMasterPasswordRevealed(!u.showMasterPassword)
+		if !u.credentialEditorsRetired {
+			u.setMasterPasswordRevealed(!u.showMasterPassword)
+		}
 	}
-	u.handleVaultCredentialSubmit(gtx)
-	u.processShortcuts(gtx)
+	credentialSubmitted := !u.credentialEditorsRetired && u.handleVaultCredentialSubmit(gtx)
+	if pathReturn && !u.credentialEditorsRetired && !credentialSubmitted {
+		credentialSubmitted = u.handleKeyPress(key.NameReturn, 0)
+	}
+	u.processShortcuts(gtx, u.credentialEditorsRetired || credentialSubmitted)
 	u.clearPendingFocusIfRequested(gtx)
-	u.handleLifecycleClicks(gtx)
-	u.handleHeaderAndDialogClicks(gtx)
+	u.handleLifecycleClicks(gtx, u.credentialEditorsRetired || credentialSubmitted)
+	u.handleHeaderAndDialogClicks(gtx, u.credentialEditorsRetired || credentialSubmitted)
 	u.handleSettingsClicks(gtx)
 	u.handleSectionAndSyncClicks(gtx)
 	u.handleApprovalAndAPIClicks(gtx)
-	u.handleSelectionClicks(gtx)
+	u.handleRemoteSelectionClicks(gtx)
 	u.handleVaultAndEntryClicks(gtx)
 	u.handleGroupClicks(gtx)
 	u.handleInputUpdates(gtx)
@@ -761,39 +775,54 @@ func (u *ui) layout(gtx layout.Context) layout.Dimensions {
 		u.consumeEntrySelectionCopy(gtx, selectionCopy)
 	}
 	u.entryCopyAwaitingLayout = nil
+	u.credentialEditorsRetired = false
 	return dims
 }
 
-func (u *ui) handleLifecycleClicks(gtx layout.Context) {
+func (u *ui) handleLifecycleClicks(gtx layout.Context, credentialSubmitted bool) {
 	for u.createVault.Clicked(gtx) {
-		u.runAction("create vault", u.createVaultAction)
+		if !credentialSubmitted {
+			u.runAction("create vault", u.createVaultAction)
+		}
 	}
 	for u.openVault.Clicked(gtx) {
-		u.startOpenVaultAction()
+		if !credentialSubmitted {
+			u.startOpenVaultAction()
+		}
 	}
 	for u.lifecycleRemoteSyncAction.Clicked(gtx) {
-		if !u.lifecycleBusy() {
+		if !credentialSubmitted && !u.lifecycleBusy() {
 			u.beginLifecycleRemoteSyncOpen()
 		}
 	}
 	for u.unlockVault.Clicked(gtx) {
-		u.startUnlockAction()
+		if !credentialSubmitted {
+			u.startUnlockAction()
+		}
 	}
 	for u.quickUnlockVault.Clicked(gtx) {
-		u.runAction("quick unlock", u.quickUnlockWithSuffixAction)
+		if !credentialSubmitted {
+			u.runAction("quick unlock", u.quickUnlockWithSuffixAction)
+		}
 	}
 	for u.biometricUnlockVault.Clicked(gtx) {
-		u.runAction("biometric unlock", u.requestBiometricUnlockAction)
+		if !credentialSubmitted {
+			u.runAction("biometric unlock", u.requestBiometricUnlockAction)
+		}
 	}
 	for u.passkeyUnlockVault.Clicked(gtx) {
-		u.startPasskeyUnlockAction()
+		if !credentialSubmitted {
+			u.startPasskeyUnlockAction()
+		}
 	}
 	for u.cancelLifecycleProgress.Clicked(gtx) {
 		u.cancelLifecycleBusyState()
 	}
 	for u.retryLifecycleOpen.Clicked(gtx) {
-		u.state.ErrorMessage = ""
-		u.retryLastLifecycleOpen()
+		if !credentialSubmitted {
+			u.state.ErrorMessage = ""
+			u.retryLastLifecycleOpen()
+		}
 	}
 	for u.toggleLifecycleAdvanced.Clicked(gtx) {
 		if !u.lifecycleBusy() {
@@ -803,13 +832,13 @@ func (u *ui) handleLifecycleClicks(gtx layout.Context) {
 	}
 }
 
-func (u *ui) handleHeaderAndDialogClicks(gtx layout.Context) {
-	u.handleHeaderActionClicks(gtx)
+func (u *ui) handleHeaderAndDialogClicks(gtx layout.Context, skipCredentialActions bool) {
+	u.handleHeaderActionClicks(gtx, skipCredentialActions)
 	u.handleDialogControlClicks(gtx)
 	u.handleBannerClicks(gtx)
 }
 
-func (u *ui) handleHeaderActionClicks(gtx layout.Context) {
+func (u *ui) handleHeaderActionClicks(gtx layout.Context, skipCredentialActions bool) {
 	for u.saveVault.Clicked(gtx) {
 		u.runAction("save vault", u.saveAction)
 	}
@@ -817,10 +846,14 @@ func (u *ui) handleHeaderActionClicks(gtx layout.Context) {
 		u.runAction("save-as vault", u.saveAsAction)
 	}
 	for u.openRemote.Clicked(gtx) {
-		u.startOpenRemoteAction()
+		if !skipCredentialActions {
+			u.startOpenRemoteAction()
+		}
 	}
 	for u.changeMasterKey.Clicked(gtx) {
-		u.runAction("change master key", u.changeMasterKeyAction)
+		if !skipCredentialActions {
+			u.runAction("change master key", u.changeMasterKeyAction)
+		}
 	}
 	for u.synchronizeVault.Clicked(gtx) {
 		u.startSynchronizeAction()
@@ -1003,7 +1036,6 @@ func (u *ui) handleSettingsSyncDefaultClicks(gtx layout.Context) {
 
 func (u *ui) handleSectionAndSyncClicks(gtx layout.Context) {
 	u.handleSectionClicks(gtx)
-	u.handleLifecycleModeClicks(gtx)
 	u.handleSyncChoiceClicks(gtx)
 	u.handleRemoteBindingClicks(gtx)
 }
@@ -1038,13 +1070,13 @@ func (u *ui) handleSectionClicks(gtx layout.Context) {
 func (u *ui) handleLifecycleModeClicks(gtx layout.Context) {
 	for u.showLocalLifecycle.Clicked(gtx) {
 		if !u.lifecycleBusy() {
-			u.lifecycleMode = "local"
+			u.changeLifecycleTarget(func() { u.lifecycleMode = "local" })
 			u.requestMasterPassFocus = true
 		}
 	}
 	for u.showRemoteLifecycle.Clicked(gtx) {
 		if !u.lifecycleBusy() {
-			u.lifecycleMode = "remote"
+			u.changeLifecycleTarget(func() { u.lifecycleMode = "remote" })
 			u.selectedRemoteConnection = false
 			u.requestMasterPassFocus = true
 		}
@@ -1188,13 +1220,6 @@ func (u *ui) handleAPIPolicyClicks(gtx layout.Context) {
 	}
 }
 
-func (u *ui) handleSelectionClicks(gtx layout.Context) {
-	u.handleFileSelectionClicks(gtx)
-	u.handleRecentSelectionClicks(gtx)
-	u.handleRemoteSelectionClicks(gtx)
-	u.handleClearSelectionClicks(gtx)
-}
-
 func (u *ui) handleFileSelectionClicks(gtx layout.Context) {
 	for u.pickVaultPath.Clicked(gtx) {
 		if !u.lifecycleBusy() {
@@ -1208,7 +1233,7 @@ func (u *ui) handleFileSelectionClicks(gtx layout.Context) {
 	}
 	for u.pickKeyFile.Clicked(gtx) {
 		if !u.lifecycleBusy() {
-			u.runAction("choose key file", func() error { return u.chooseExistingFileAction(&u.keyFilePath) })
+			u.runAction("choose key file", u.chooseKeyFileAction)
 		}
 	}
 	for u.pickSyncLocalPath.Clicked(gtx) {
@@ -1220,18 +1245,14 @@ func (u *ui) handleRecentSelectionClicks(gtx layout.Context) {
 	for i := range u.recentVaultClicks {
 		for u.recentVaultClicks[i].Clicked(gtx) {
 			if !u.lifecycleBusy() && i < len(u.recentVaults) {
-				u.lifecycleMode = "local"
-				u.setSelectedVaultPath(u.recentVaults[i])
-				u.requestMasterPassFocus = true
+				u.selectLocalLifecycleTarget(u.recentVaults[i])
 			}
 		}
 	}
 	for i := range u.recentRemoteClicks {
 		for u.recentRemoteClicks[i].Clicked(gtx) {
 			if !u.lifecycleBusy() && i < len(u.recentRemotes) {
-				u.lifecycleMode = "remote"
-				u.applyRecentRemoteRecord(u.recentRemotes[i])
-				u.requestMasterPassFocus = true
+				u.selectRecentRemoteTarget(u.recentRemotes[i])
 			}
 		}
 	}
@@ -1273,7 +1294,7 @@ func (u *ui) handleClearSelectionClicks(gtx layout.Context) {
 			u.switchToLifecycleSelection("local")
 			continue
 		}
-		u.setSelectedVaultPath("")
+		u.selectLocalLifecycleTarget("")
 		u.state.ErrorMessage = ""
 		u.state.StatusMessage = ""
 		u.requestMasterPassFocus = true
@@ -1286,9 +1307,11 @@ func (u *ui) handleClearSelectionClicks(gtx layout.Context) {
 			u.switchToLifecycleSelection("remote")
 			continue
 		}
-		u.selectedRemoteConnection = false
-		u.remoteBaseURL.SetText("")
-		u.remotePath.SetText("")
+		u.changeLifecycleTarget(func() {
+			u.selectedRemoteConnection = false
+			u.remoteBaseURL.SetText("")
+			u.remotePath.SetText("")
+		})
 		u.remoteUsername.SetText("")
 		u.remotePassword.SetText("")
 		u.state.ErrorMessage = ""

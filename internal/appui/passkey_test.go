@@ -83,6 +83,9 @@ func TestPhonePasskeyEnrollmentAndFullUnlock(t *testing.T) {
 	if err := manager.Lock(); err != nil {
 		t.Fatalf("Lock() error = %v", err)
 	}
+	u.masterPassword.SetText("Ocean")
+	u.quickUnlockSuffix.SetText("gio")
+	master, suffix := u.masterPassword, u.quickUnlockSuffix
 	u.startPasskeyUnlockAction()
 	if len(bridge.getRequests) != 1 {
 		t.Fatalf("get requests = %d, want 1", len(bridge.getRequests))
@@ -93,6 +96,7 @@ func TestPhonePasskeyEnrollmentAndFullUnlock(t *testing.T) {
 	if manager.IsLocked() {
 		t.Fatal("manager.IsLocked() = true after passkey unlock")
 	}
+	assertVaultCredentialEditorsRetired(t, u, master, suffix)
 
 	var reopened session.Manager
 	restarted := newUIWithSession("phone", &reopened)
