@@ -2,11 +2,55 @@ package session
 
 import (
 	"errors"
+	"path/filepath"
 	"slices"
 	"testing"
 
 	"git.julianfamily.org/keepassgo/internal/vault"
 )
+
+func TestExplicitFileSyncRetainsProfilesFromBothVaults(t *testing.T) {
+	t.Parallel()
+	for _, direction := range []string{"pull", "push"} {
+		t.Run(direction, func(t *testing.T) {
+			dir := t.TempDir()
+			currentPath, peerPath := filepath.Join(dir, "current.kdbx"), filepath.Join(dir, "peer.kdbx")
+			key := vault.MasterKey{Password: "synthetic rehearsal"}
+			ours := vault.RemoteProfile{ID: "local", Name: "Local rehearsal", Backend: vault.RemoteBackendWebDAV}
+			theirs := vault.RemoteProfile{ID: "peer", Name: "Peer rehearsal", Backend: vault.RemoteBackendWebDAV}
+			writeKDBXTestFile(t, currentPath, vault.Model{RemoteProfiles: []vault.RemoteProfile{ours}}, key)
+			writeKDBXTestFile(t, peerPath, vault.Model{RemoteProfiles: []vault.RemoteProfile{theirs}}, key)
+			var current Manager
+			if err := current.Open(currentPath, key); err != nil {
+				t.Fatal(err)
+			}
+			destination := currentPath
+			if direction == "pull" {
+				if err := current.SynchronizeFromLocal(peerPath); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				destination = peerPath
+				if err := current.SynchronizeToLocal(peerPath); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var reopened Manager
+			if err := reopened.Open(destination, key); err != nil {
+				t.Fatal(err)
+			}
+			got, err := reopened.Current()
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, want := range []vault.RemoteProfile{ours, theirs} {
+				if profile, err := got.RemoteProfileByID(want.ID); profile != want || err != nil {
+					t.Errorf("reopen after %s: profile %q = %v, %v; want %v", direction, want.ID, profile, err, want)
+				}
+			}
+		})
+	}
+}
 
 func TestReconcileRemoteProfileRevisions(t *testing.T) {
 	t.Parallel()
