@@ -186,7 +186,7 @@ jobs:
 
       - name: Install pinned web-ext
         shell: bash
-        run: npm install -g web-ext@10.6.0
+        run: npm install -g web-ext@10.10.0
 
       - name: Test audited source
         working-directory: release-source
