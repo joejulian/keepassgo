@@ -16,10 +16,9 @@ import (
 var ErrGroupIdentityConflict = errors.New("vault groups cannot be reconciled")
 
 type groupRecord struct {
-	uuid        gokeepasslib.UUID
-	metadata    *groupKDBXMetadata
-	location    time.Time
-	syntheticID bool
+	uuid     gokeepasslib.UUID
+	metadata *groupKDBXMetadata
+	location time.Time
 }
 
 // Keys omit the database root's name. A prefix distinguishes the root from
@@ -49,13 +48,6 @@ func (m Model) HasGroupRoot() bool {
 func (m Model) SharesGroupRoot(other Model) bool {
 	root := m.groupRecords[""].uuid
 	return !isZeroUUID(root) && root == other.groupRecords[""].uuid
-}
-
-// SharesPersistedGroupRoot excludes the deterministic fallback for a damaged
-// root UUID. Equal fallback IDs do not prove that two imports share ancestry.
-func (m Model) SharesPersistedGroupRoot(other Model) bool {
-	return m.SharesGroupRoot(other) &&
-		!m.groupRecords[""].syntheticID && !other.groupRecords[""].syntheticID
 }
 
 // persistedGroupPath is independent of the session's normalization of the
@@ -341,7 +333,6 @@ func (m Model) repairGroupUUIDsFromImage(source []byte) Model {
 				identityKey = fmt.Sprintf("root image %x", source)
 			}
 			group.uuid = replacementGroupUUID(previous, identityKey, reserved)
-			group.syntheticID = true
 			if !isZeroUUID(previous) {
 				remapped[previous] = group.uuid
 			}

@@ -37,6 +37,10 @@ type KDBXConfig struct {
 
 var ErrInvalidMasterKey = errors.New("invalid master key")
 
+// ErrRemoteProfileMetadata indicates settings that cannot safely be parsed or
+// written without choosing between duplicate profile definitions.
+var ErrRemoteProfileMetadata = errors.New("remote profile settings are malformed or contain duplicate IDs")
+
 const (
 	templatesRoot     = "Templates"
 	recycleBinRoot    = "Recycle Bin"
@@ -58,6 +62,13 @@ func SaveKDBXWithKey(wr io.Writer, model Model, key MasterKey) error {
 }
 
 func SaveKDBXWithConfigAndKey(wr io.Writer, model Model, key MasterKey, config *KDBXConfig) error {
+	seenProfiles := make(map[string]bool, len(model.RemoteProfiles))
+	for _, profile := range model.RemoteProfiles {
+		if seenProfiles[profile.ID] {
+			return ErrRemoteProfileMetadata
+		}
+		seenProfiles[profile.ID] = true
+	}
 	model = model.Clone()
 	if _, err := model.RepairEntryIDs(); err != nil {
 		return fmt.Errorf("repair entry IDs for KDBX: %w", err)
@@ -621,7 +632,10 @@ func LoadKDBXWithConfig(r io.Reader, key MasterKey) (Model, *KDBXConfig, error) 
 			return Model{}, nil, fmt.Errorf("import KDBX entries: %w", err)
 		}
 	}
-	model.RemoteProfiles = remoteProfilesFromMeta(db.Content.Meta)
+	model.RemoteProfiles, err = remoteProfilesFromMeta(db.Content.Meta)
+	if err != nil {
+		return Model{}, nil, err
+	}
 	imageDigest := sourceHash.Sum(nil)
 	entryIDRepairs, err := model.repairEntryIDs(deterministicEntryIDGenerator(imageDigest))
 	if err != nil {
@@ -809,9 +823,9 @@ func customDataForModel(model Model, config *KDBXConfig) []gokeepasslib.CustomDa
 	return customData
 }
 
-func remoteProfilesFromMeta(meta *gokeepasslib.MetaData) []RemoteProfile {
+func remoteProfilesFromMeta(meta *gokeepasslib.MetaData) ([]RemoteProfile, error) {
 	if meta == nil {
-		return nil
+		return nil, nil
 	}
 	var all []RemoteProfile
 	for _, item := range meta.CustomData {
@@ -819,14 +833,14 @@ func remoteProfilesFromMeta(meta *gokeepasslib.MetaData) []RemoteProfile {
 			continue
 		}
 		var profiles []RemoteProfile
-		if err := json.Unmarshal([]byte(item.Value), &profiles); err != nil {
-			continue
+		if err := json.Unmarshal([]byte(item.Value), &profiles); err != nil || profiles == nil {
+			return nil, ErrRemoteProfileMetadata
 		}
 		// Retain repeated items so synchronization can reject an ambiguous
 		// ID instead of silently accepting the first definition.
 		all = append(all, profiles...)
 	}
-	return all
+	return all, nil
 }
 
 func newCredentials(key MasterKey) (*gokeepasslib.DBCredentials, error) {

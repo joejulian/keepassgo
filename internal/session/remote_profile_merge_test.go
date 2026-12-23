@@ -58,6 +58,27 @@ func TestDamagedRootAndSplitMetadataDoNotEraseProfiles(t *testing.T) {
 	if got, err := model.RemoteProfileByID(profile.ID); got != profile || err != nil {
 		t.Errorf("damaged root replacement: profile = %v, %v; want preserved", got, err)
 	}
+	var reopened Manager
+	if err := reopened.Open(path, key); err != nil {
+		t.Fatal(err)
+	}
+	persisted, err := reopened.Current()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := persisted.RemoteProfileByID(profile.ID); got != profile || err != nil {
+		t.Errorf("profile after damaged root repair and reopen = %v, %v; want preserved", got, err)
+	}
+	if !model.RemoveRemoteProfileByID(profile.ID) {
+		t.Fatal("profile missing before deletion")
+	}
+	current.Replace(model)
+	if err := current.Synchronize(); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := current.Current(); err != nil || len(got.RemoteProfiles) != 0 {
+		t.Fatalf("profile deletion after repaired-root save = %v, %v; want deleted", got.RemoteProfiles, err)
+	}
 	for _, second := range []vault.RemoteProfile{profile, {ID: profile.ID, Name: "Other definition"}} {
 		ambiguous := image(t, profile, second)
 		write(ambiguous)
@@ -106,7 +127,17 @@ func TestProfileConflictLeavesLocalAndPeerImagesUntouched(t *testing.T) {
 	profile := vault.RemoteProfile{ID: "conflicting", Name: "Local definition"}
 	different := vault.RemoteProfile{ID: profile.ID, Name: "Peer definition"}
 	writeKDBXTestFile(t, path, vault.Model{RemoteProfiles: []vault.RemoteProfile{profile}}, key)
-	writeKDBXTestFile(t, other, vault.Model{RemoteProfiles: []vault.RemoteProfile{profile, different}}, key)
+	db := gokeepasslib.NewDatabase(gokeepasslib.WithDatabaseKDBXVersion40())
+	root, _ := rehearsalRoot(db, key)
+	db.Content.Root.Groups = []gokeepasslib.Group{root}
+	payload, err := json.Marshal([]vault.RemoteProfile{profile, different})
+	if err != nil {
+		t.Fatal(err)
+	}
+	db.Content.Meta.CustomData = []gokeepasslib.CustomData{{Key: "keepassgo.remoteProfiles", Value: string(payload)}}
+	if err := os.WriteFile(other, encodeRehearsal(t, db), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	read := func(path string) []byte {
 		t.Helper()
 		image, err := os.ReadFile(path)
@@ -130,6 +161,67 @@ func TestProfileConflictLeavesLocalAndPeerImagesUntouched(t *testing.T) {
 		if !bytes.Equal(current.EncodedBytes(), localImage) {
 			t.Fatal("sync changed the current encoded image despite the profile conflict")
 		}
+	}
+}
+
+func TestMalformedProfileMetadataRejectsSyncBeforeWriting(t *testing.T) {
+	t.Parallel()
+	key := vault.MasterKey{Password: "synthetic rehearsal"}
+	profile := vault.RemoteProfile{ID: "local", Name: "Local rehearsal"}
+	db := gokeepasslib.NewDatabase(gokeepasslib.WithDatabaseKDBXVersion40())
+	root, _ := rehearsalRoot(db, key)
+	db.Content.Root.Groups = []gokeepasslib.Group{root}
+	profiles, err := json.Marshal([]vault.RemoteProfile{profile})
+	if err != nil {
+		t.Fatal(err)
+	}
+	db.Content.Meta.CustomData = []gokeepasslib.CustomData{{Key: "keepassgo.remoteProfiles", Value: string(profiles)}}
+	path := filepath.Join(t.TempDir(), "vault.kdbx")
+	if err := os.WriteFile(path, encodeRehearsal(t, db), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var current Manager
+	if err := current.Open(path, key); err != nil {
+		t.Fatal(err)
+	}
+	db.Content.Meta.CustomData[0].Value = "[{"
+	broken := encodeRehearsal(t, db)
+	if err := os.WriteFile(path, broken, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := current.Synchronize(); !errors.Is(err, vault.ErrRemoteProfileMetadata) {
+		t.Fatalf("synchronize malformed profile metadata = %v; want metadata error", err)
+	}
+	if got, err := os.ReadFile(path); err != nil || !bytes.Equal(got, broken) {
+		t.Fatalf("synchronize rewrote malformed image: read error %v", err)
+	}
+}
+
+func TestRecreatingMissingVaultRejectsDuplicateRemoteProfiles(t *testing.T) {
+	t.Parallel()
+	key := vault.MasterKey{Password: "synthetic rehearsal"}
+	path := filepath.Join(t.TempDir(), "missing.kdbx")
+	db := gokeepasslib.NewDatabase(gokeepasslib.WithDatabaseKDBXVersion40())
+	root, _ := rehearsalRoot(db, key)
+	db.Content.Root.Groups = []gokeepasslib.Group{root}
+	db.Content.Meta.CustomData = []gokeepasslib.CustomData{{
+		Key: "keepassgo.remoteProfiles", Value: `[{"ID":"overlap","Name":"One"},{"ID":"overlap","Name":"Two"}]`,
+	}}
+	if err := os.WriteFile(path, encodeRehearsal(t, db), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var current Manager
+	if err := current.Open(path, key); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(path, filepath.Join(filepath.Dir(path), "retained.kdbx")); err != nil {
+		t.Fatal(err)
+	}
+	if err := current.Synchronize(); !errors.Is(err, vault.ErrRemoteProfileMetadata) {
+		t.Fatalf("synchronize missing file with duplicate metadata = %v; want metadata error", err)
+	}
+	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("invalid vault should not have been recreated: stat error %v", err)
 	}
 }
 

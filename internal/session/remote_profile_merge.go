@@ -45,21 +45,9 @@ func mergeRemoteProfiles(base, local, peer []vault.RemoteProfile, sharedBaseline
 				continue
 			}
 			seen[profile.ID] = true
-			b, l, r := ancestor[profile.ID], ours[profile.ID], theirs[profile.ID]
-			var selected profileRevision
-			switch {
-			case l == r:
-				selected = l
-			case sharedBaseline && l == b:
-				selected = r
-			case sharedBaseline && r == b:
-				selected = l
-			case !sharedBaseline && !l.present:
-				selected = r
-			case !sharedBaseline && !r.present:
-				selected = l
-			default:
-				return nil, ErrRemoteProfileConflict
+			selected, err := chooseProfileRevision(ancestor[profile.ID], ours[profile.ID], theirs[profile.ID], sharedBaseline)
+			if err != nil {
+				return nil, err
 			}
 			if selected.present {
 				result = append(result, selected.profile)
@@ -67,4 +55,21 @@ func mergeRemoteProfiles(base, local, peer []vault.RemoteProfile, sharedBaseline
 		}
 	}
 	return result, nil
+}
+
+func chooseProfileRevision(base, local, peer profileRevision, sharedBaseline bool) (profileRevision, error) {
+	switch {
+	case local == peer:
+		return local, nil
+	case sharedBaseline && local == base:
+		return peer, nil
+	case sharedBaseline && peer == base:
+		return local, nil
+	case !sharedBaseline && !local.present:
+		return peer, nil
+	case !sharedBaseline && !peer.present:
+		return local, nil
+	default:
+		return profileRevision{}, ErrRemoteProfileConflict
+	}
 }
