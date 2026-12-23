@@ -10,6 +10,14 @@ import (
 	"git.julianfamily.org/keepassgo/internal/vault"
 )
 
+func mergeWebDAVPushTestModels(local, peer vault.Model) (vault.Model, error) {
+	tree, err := vault.ReconcileGroupTrees(vault.Model{}, local, peer, false)
+	if err != nil {
+		return vault.Model{}, err
+	}
+	return mergeWebDAVPush(tree)
+}
+
 func TestWebDAVPushResolvesEntryHistory(t *testing.T) {
 	t.Parallel()
 
@@ -47,7 +55,7 @@ func TestWebDAVPushResolvesEntryHistory(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			merged, err := mergeWebDAVPush(local, vault.Model{Entries: []vault.Entry{tt.remote}})
+			merged, err := mergeWebDAVPushTestModels(local, vault.Model{Entries: []vault.Entry{tt.remote}})
 			if err != nil {
 				t.Fatalf("mergeWebDAVPush(%s) = %v, want success", tt.name, err)
 			}
@@ -114,7 +122,7 @@ func TestWebDAVEntryAncestryKeepsGroupChanges(t *testing.T) {
 	if err := local.MoveGroup([]string{"keepass", "Escape"}, []string{"keepass", "Crew"}); err != nil {
 		t.Fatalf("MoveGroup(Escape, Crew) = %v, want success", err)
 	}
-	merged, err := mergeWebDAVPush(local, remote)
+	merged, err := mergeWebDAVPushTestModels(local, remote)
 	if err != nil {
 		t.Fatalf("mergeWebDAVPush(moved group, remote edit) = %v, want success", err)
 	}
@@ -124,7 +132,7 @@ func TestWebDAVEntryAncestryKeepsGroupChanges(t *testing.T) {
 		t.Errorf("mergeWebDAVPush(moved group, remote edit) notes/path = %q/%q, want %q/%q", entry.Notes, entry.Path, updated.Notes, wantPath)
 	}
 	local.Entries[0].LocationChangedAt = original.LocationChangedAt
-	if _, err := mergeWebDAVPush(local, remote); !errors.Is(err, ErrRemoteEntryLocationConflict) {
+	if _, err := mergeWebDAVPushTestModels(local, remote); !errors.Is(err, ErrRemoteEntryLocationConflict) {
 		t.Errorf("mergeWebDAVPush(unstamped legacy move, remote edit) = %v, want location conflict", err)
 	}
 }
@@ -155,7 +163,7 @@ func TestWebDAVRestorePropagatesAfterReopen(t *testing.T) {
 	peer := vault.Model{RootGroupName: "keepass", Entries: []vault.Entry{{
 		ID: id, Notes: "Service elevator", Path: path, LocationChangedAt: stamp,
 		History: []vault.Entry{{ID: "casino-floor-history", Notes: "Casino floor", Path: path, LocationChangedAt: stamp}},
-	}}}
+	}}}.WithGroupRecords()
 	restored := peer.Clone()
 	if err := restored.RestoreEntryVersion(id, 0); err != nil {
 		t.Fatalf("RestoreEntryVersion(%s, 0) = %v, want success", id, err)
@@ -168,7 +176,7 @@ func TestWebDAVRestorePropagatesAfterReopen(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadKDBX(restored route) = %v, want success", err)
 	}
-	merged, err := mergeWebDAVPush(peer, reopened)
+	merged, err := mergeWebDAVPushTestModels(peer, reopened)
 	if err != nil {
 		t.Fatalf("mergeWebDAVPush(stale cache, restored peer) = %v, want success", err)
 	}
@@ -202,7 +210,7 @@ func TestWebDAVRestoreIsNotAnAncestorOfSiblingEdit(t *testing.T) {
 			edited := remote.Entries[0]
 			edited.Notes = "Loading dock"
 			remote.UpsertEntry(edited)
-			merged, err := mergeWebDAVPush(local, remote)
+			merged, err := mergeWebDAVPushTestModels(local, remote)
 			if err != nil {
 				t.Fatalf("mergeWebDAVPush(%s) = %v, want success", test.name, err)
 			}
@@ -230,7 +238,7 @@ func TestWebDAVRejectsDivergentProfilesWithoutSharedBaseline(t *testing.T) {
 		name  string
 		merge func(vault.Model, vault.Model) (vault.Model, error)
 	}{
-		{name: "push", merge: mergeWebDAVPush},
+		{name: "push", merge: mergeWebDAVPushTestModels},
 		{name: "pull", merge: func(local, remote vault.Model) (vault.Model, error) {
 			// The saved local snapshot is not a shared WebDAV ancestor.
 			return mergeWebDAVPull(local, local, remote)
@@ -309,10 +317,10 @@ func TestWebDAVConcurrentDeletionKeepsEditInReopenedRecycleBin(t *testing.T) {
 		name  string
 		merge func() (vault.Model, error)
 	}{
-		{name: "push deletion", merge: func() (vault.Model, error) { return mergeWebDAVPush(deleted, edited) }},
-		{name: "push edit", merge: func() (vault.Model, error) { return mergeWebDAVPush(edited, deleted) }},
+		{name: "push deletion", merge: func() (vault.Model, error) { return mergeWebDAVPushTestModels(deleted, edited) }},
+		{name: "push edit", merge: func() (vault.Model, error) { return mergeWebDAVPushTestModels(edited, deleted) }},
 		{name: "pull over local deletion", merge: func() (vault.Model, error) { return mergeWebDAVPull(base, deleted, edited) }},
-		{name: "deletion wins equal location stamps", merge: func() (vault.Model, error) { return mergeWebDAVPush(edited, tied) }},
+		{name: "deletion wins equal location stamps", merge: func() (vault.Model, error) { return mergeWebDAVPushTestModels(edited, tied) }},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			merged, err := test.merge()

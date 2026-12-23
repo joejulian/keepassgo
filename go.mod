@@ -11,7 +11,7 @@ require (
 	gioui.org/x v0.10.3
 	github.com/atotto/clipboard v0.1.4
 	github.com/google/go-cmp v0.7.0
-	github.com/tobischo/gokeepasslib/v3 v3.6.2
+	github.com/tobischo/gokeepasslib/v3 v3.7.2
 	golang.org/x/exp/shiny v0.0.0-20261221221335-b60be12c2001
 	google.golang.org/grpc v1.86.0
 	google.golang.org/protobuf v1.36.12
@@ -200,7 +200,7 @@ require (
 	github.com/tetafro/godot v1.5.6 // indirect
 	github.com/timakin/bodyclose v0.0.0-20261107224203-8bb60b19bea4 // indirect
 	github.com/timonwong/loggercheck v0.13.1 // indirect
-	github.com/tobischo/argon2 v0.1.0 // indirect
+	github.com/tobischo/argon2 v0.2.0 // indirect
 	github.com/tomarrell/wrapcheck/v2 v2.13.0 // indirect
 	github.com/tommy-muehle/go-mnd/v2 v2.5.1 // indirect
 	github.com/ultraware/funlen v0.2.0 // indirect

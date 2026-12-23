@@ -187,6 +187,8 @@ func cloneKDBXConfig(config *KDBXConfig) *KDBXConfig {
 		DuplicateEntryUUIDs:    config.DuplicateEntryUUIDs,
 		PasskeyUnlock:          config.PasskeyUnlock.Clone(),
 		PasskeyVaultKey:        slices.Clone(config.PasskeyVaultKey),
+		metadata:               config.metadata,
+		groupMetadata:          config.groupMetadata,
 	}
 	return out
 }
@@ -199,6 +201,8 @@ func copyKDBXCompatibilityMetadata(dst, src *KDBXConfig) {
 	dst.InvalidRecycleRootTree = src.InvalidRecycleRootTree
 	dst.EntryIDRepairs = src.EntryIDRepairs
 	dst.DuplicateEntryUUIDs = src.DuplicateEntryUUIDs
+	dst.metadata = src.metadata
+	dst.groupMetadata = src.groupMetadata
 }
 
 func preparePasskeyHeader(header *gokeepasslib.DBHeader, config *KDBXConfig, key MasterKey) error {
