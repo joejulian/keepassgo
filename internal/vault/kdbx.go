@@ -32,7 +32,7 @@ type KDBXConfig struct {
 	PasskeyUnlock          *passkey.Record
 	PasskeyVaultKey        []byte
 	metadata               *databaseKDBXMetadata
-	groupMetadata          map[gokeepasslib.UUID]groupKDBXMetadata
+	groupMetadata          map[string]groupKDBXMetadata
 }
 
 var ErrInvalidMasterKey = errors.New("invalid master key")
@@ -144,7 +144,7 @@ type loadTreeContext struct {
 	recycleBinPath  []string
 	legacyMultiRoot bool
 	groupUUIDs      map[string]gokeepasslib.UUID
-	groupMetadata   map[gokeepasslib.UUID]groupKDBXMetadata
+	groupMetadata   map[string]groupKDBXMetadata
 }
 
 func appendGroupEntries(model *Model, db *gokeepasslib.Database, group gokeepasslib.Group, physicalParent, modelParent, groupParent []string, collection groupCollection, tree *loadTreeContext) error {
@@ -188,9 +188,8 @@ func appendGroupEntries(model *Model, db *gokeepasslib.Database, group gokeepass
 		modelPath = physicalPath
 		groupPath = physicalPath
 	}
-	model.CreateGroup(groupPath[:len(groupPath)-1], groupPath[len(groupPath)-1])
-	tree.rememberGroupUUID(physicalPath, groupPath, nextCollection, group.UUID)
-	tree.groupMetadata[group.UUID] = groupMetadataFromKDBX(group)
+	model.createGroup(groupPath[:len(groupPath)-1], groupPath[len(groupPath)-1], false)
+	tree.rememberGroup(physicalPath, groupPath, nextCollection, group)
 
 	for _, entry := range group.Entries {
 		item, err := unmarshalEntry(db, entry, modelPath)
@@ -216,8 +215,10 @@ func appendGroupEntries(model *Model, db *gokeepasslib.Database, group gokeepass
 	return nil
 }
 
-func (tree *loadTreeContext) rememberGroupUUID(physicalPath, groupPath []string, collection groupCollection, uuid gokeepasslib.UUID) {
-	tree.groupUUIDs[groupPathKey(physicalPath)] = uuid
+func (tree *loadTreeContext) rememberGroup(physicalPath, groupPath []string, collection groupCollection, group gokeepasslib.Group) {
+	metadata := groupMetadataFromKDBX(group)
+	tree.groupUUIDs[groupPathKey(physicalPath)] = group.UUID
+	tree.groupMetadata[groupPathKey(physicalPath)] = metadata
 
 	var persistencePath []string
 	switch collection {
@@ -231,7 +232,8 @@ func (tree *loadTreeContext) rememberGroupUUID(physicalPath, groupPath []string,
 		}
 	}
 	if len(persistencePath) > 0 {
-		tree.groupUUIDs[groupPathKey(persistencePath)] = uuid
+		tree.groupUUIDs[groupPathKey(persistencePath)] = group.UUID
+		tree.groupMetadata[groupPathKey(persistencePath)] = metadata
 	}
 }
 
@@ -334,11 +336,11 @@ func unmarshalEntry(db *gokeepasslib.Database, entry gokeepasslib.Entry, path []
 }
 
 type groupNode struct {
-	name     string
-	uuid     gokeepasslib.UUID
-	path     []string
-	children map[string]*groupNode
-	entries  []Entry
+	name       string
+	uuid       gokeepasslib.UUID
+	sourcePath string
+	children   map[string]*groupNode
+	entries    []Entry
 }
 
 type persistenceTree struct {
@@ -357,48 +359,50 @@ type MasterKey struct {
 func buildGroupTree(db *gokeepasslib.Database, model Model, config *KDBXConfig) (persistenceTree, error) {
 	rootName := persistenceRootName(model)
 	rootPath := []string{rootName}
-	root := newGroupNode(rootName, rootPath, config, gokeepasslib.UUID{})
-
 	hasTemplates := len(model.Templates) > 0 || len(model.TemplatesPath) > 0 || hasSyntheticGroupPath(model.Groups, templatesRoot, rootName)
 	templatesPath := specialPersistencePath(model.TemplatesPath, rootName, templatesRoot)
 	hasRecycleBin := len(model.RecycleBin) > 0 || len(model.RecycleBinPath) > 0 || hasSyntheticGroupPath(model.Groups, recycleBinRoot, rootName)
 	recycleBinPath := specialPersistencePath(model.RecycleBinPath, rootName, recycleBinRoot)
 	var templatesNode, recycleBinNode *groupNode
-	var templatesUUID, recycleBinUUID gokeepasslib.UUID
-	if config != nil {
-		templatesUUID = config.TemplatesGroupUUID
-		recycleBinUUID = config.RecycleBinGroupUUID
+	identities := groupIdentityResolver{
+		config: config, edits: model.groupIdentityEdits,
+		preferred: make(map[string]gokeepasslib.UUID), used: model.entryUUIDSet(),
 	}
+	if config != nil {
+		identities.preferred[groupPathKey(templatesPath)] = config.TemplatesGroupUUID
+		identities.preferred[groupPathKey(recycleBinPath)] = config.RecycleBinGroupUUID
+	}
+	root := newGroupNode(rootName, rootPath, identities)
 	if hasTemplates {
-		templatesNode = ensureGroupPath(root, templatesPath, config, templatesUUID)
+		templatesNode = ensureGroupPath(root, templatesPath, identities)
 	}
 	if hasRecycleBin {
-		recycleBinNode = ensureGroupPath(root, recycleBinPath, config, recycleBinUUID)
+		recycleBinNode = ensureGroupPath(root, recycleBinPath, identities)
 	}
 
 	for _, entry := range model.Entries {
 		path := regularPersistencePath(entry.Path, rootName)
-		node := ensureGroupPath(root, path, config, gokeepasslib.UUID{})
+		node := ensureGroupPath(root, path, identities)
 		item := cloneEntry(entry)
 		item.Path = path
 		node.entries = append(node.entries, item)
 	}
 	for _, entry := range model.Templates {
 		path := append(clonePath(templatesPath), templateRelativePath(entry.Path)...)
-		node := ensureGroupPath(root, path, config, gokeepasslib.UUID{})
+		node := ensureGroupPath(root, path, identities)
 		item := cloneEntry(entry)
 		item.Path = path
 		node.entries = append(node.entries, item)
 	}
 	for _, entry := range model.RecycleBin {
 		path := append(clonePath(recycleBinPath), recycleRelativePath(entry.Path, rootName)...)
-		node := ensureGroupPath(root, path, config, gokeepasslib.UUID{})
+		node := ensureGroupPath(root, path, identities)
 		item := cloneEntry(entry)
 		item.Path = path
 		node.entries = append(node.entries, item)
 	}
 	for _, path := range model.Groups {
-		ensureGroupPath(root, groupPersistencePath(path, rootName, templatesPath, recycleBinPath), config, gokeepasslib.UUID{})
+		ensureGroupPath(root, groupPersistencePath(path, rootName, templatesPath, recycleBinPath), identities)
 	}
 
 	group, err := marshalGroup(db, root, config)
@@ -530,44 +534,25 @@ func hasSyntheticGroupPath(groups [][]string, name, rootName string) bool {
 	return false
 }
 
-func ensureGroupPath(root *groupNode, path []string, config *KDBXConfig, preferred gokeepasslib.UUID) *groupNode {
+func ensureGroupPath(root *groupNode, path []string, identities groupIdentityResolver) *groupNode {
 	if len(path) == 0 || path[0] != root.name {
-		return root
-	}
-	if len(path) == 1 {
-		if !isZeroUUID(preferred) {
-			root.uuid = preferred
-		}
 		return root
 	}
 	node := root
 	for i, segment := range path[1:] {
-		childPath := clonePath(path[:i+2])
 		child := node.children[segment]
 		if child == nil {
-			childPreferred := gokeepasslib.UUID{}
-			if i == len(path[1:])-1 {
-				childPreferred = preferred
-			}
-			child = newGroupNode(segment, childPath, config, childPreferred)
+			child = newGroupNode(segment, path[:i+2], identities)
 			node.children[segment] = child
-		} else if i == len(path[1:])-1 && !isZeroUUID(preferred) {
-			child.uuid = preferred
 		}
 		node = child
 	}
 	return node
 }
 
-func newGroupNode(name string, path []string, config *KDBXConfig, preferred gokeepasslib.UUID) *groupNode {
-	uuid := preferred
-	if isZeroUUID(uuid) && config != nil {
-		uuid = config.GroupUUIDs[groupPathKey(path)]
-	}
-	if isZeroUUID(uuid) {
-		uuid = gokeepasslib.NewUUID()
-	}
-	return &groupNode{name: name, uuid: uuid, path: clonePath(path), children: map[string]*groupNode{}}
+func newGroupNode(name string, path []string, identities groupIdentityResolver) *groupNode {
+	uuid, sourcePath := identities.resolve(path)
+	return &groupNode{name: name, uuid: uuid, sourcePath: sourcePath, children: map[string]*groupNode{}}
 }
 
 func groupPathKey(path []string) string {
@@ -709,7 +694,7 @@ func loadTreeContextForDatabase(db *gokeepasslib.Database) loadTreeContext {
 	tree := loadTreeContext{
 		rootName:        rootName,
 		groupUUIDs:      map[string]gokeepasslib.UUID{},
-		groupMetadata:   map[gokeepasslib.UUID]groupKDBXMetadata{},
+		groupMetadata:   map[string]groupKDBXMetadata{},
 		legacyMultiRoot: legacyMultiRoot,
 	}
 
@@ -936,7 +921,7 @@ func marshalGroup(db *gokeepasslib.Database, node *groupNode, config *KDBXConfig
 	group.UUID = node.uuid
 	group.Name = node.name
 	if config != nil {
-		if metadata, ok := config.groupMetadata[node.uuid]; ok {
+		if metadata, ok := config.groupMetadata[node.sourcePath]; ok {
 			metadata.applyTo(&group)
 		}
 	}
