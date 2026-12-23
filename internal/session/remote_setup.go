@@ -62,23 +62,7 @@ func (m *Manager) setupRemoteBinding(localPath string, client webdav.Client, pat
 	}
 
 	next := m.cloneForBackground()
-	image, version, err := client.OpenForSetup(path)
-	missing := errors.Is(err, webdav.ErrNotFound)
-	if err != nil && !missing {
-		return err
-	}
-	var other vault.Model
-	var config *vault.KDBXConfig
-	if !missing {
-		if !webdav.IsStrongETag(version.ETag) {
-			return webdav.ErrSetupRevision
-		}
-		other, config, err = vault.LoadKDBXWithConfig(bytes.NewReader(image), next.key)
-		if err != nil {
-			return fmt.Errorf("decode WebDAV vault for setup: %w", err)
-		}
-	}
-	push, err := next.mergeWebDAVPush(other, config, version)
+	push, missing, err := next.prepareRemoteSetupPush(client, path)
 	if err != nil {
 		return err
 	}
@@ -117,4 +101,25 @@ func (m *Manager) setupRemoteBinding(localPath string, client webdav.Client, pat
 	}
 	*m = next
 	return nil
+}
+
+func (m *Manager) prepareRemoteSetupPush(client webdav.Client, path string) (preparedWebDAVPush, bool, error) {
+	image, version, err := client.OpenForSetup(path)
+	missing := errors.Is(err, webdav.ErrNotFound)
+	if err != nil && !missing {
+		return preparedWebDAVPush{}, false, err
+	}
+	var other vault.Model
+	var config *vault.KDBXConfig
+	if !missing {
+		if !webdav.IsStrongETag(version.ETag) {
+			return preparedWebDAVPush{}, false, webdav.ErrSetupRevision
+		}
+		other, config, err = vault.LoadKDBXWithConfig(bytes.NewReader(image), m.key)
+		if err != nil {
+			return preparedWebDAVPush{}, false, fmt.Errorf("decode WebDAV vault for setup: %w", err)
+		}
+	}
+	push, err := m.mergeWebDAVPush(other, config, version)
+	return push, missing, err
 }

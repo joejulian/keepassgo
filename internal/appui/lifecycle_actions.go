@@ -871,26 +871,7 @@ func (u *ui) remoteSyncSetupAction() error {
 	})
 	cacheDurabilityUnverified := errors.Is(err, session.ErrRemoteSetupCacheDurability)
 	if err != nil && !cacheDurabilityUnverified {
-		switch {
-		case errors.Is(err, session.ErrRemoteSetupCacheSave):
-			u.maskSyncPassword()
-			return errors.New("the remote vault was updated, but the local cache could not be saved; the previous session is still active. " + recoveryMessage)
-		case errors.Is(err, webdav.ErrSetupOutcomeUnknown):
-			u.maskSyncPassword()
-			return errors.New("the remote vault may have been updated; the local vault was not changed. " + recoveryMessage)
-		case errors.Is(err, session.ErrRemoteSetupReopenRequired):
-			u.maskSyncPassword()
-			return session.ErrRemoteSetupReopenRequired
-		case errors.Is(err, webdav.ErrSetupRevision):
-			return errors.New("the existing WebDAV vault did not provide a strong ETag; setup did not write to it")
-		case errors.Is(err, session.ErrUnverifiedLocalVault):
-			return errors.New("remote setup requires a verified local vault; open the local vault directly before trying again")
-		case errors.Is(err, webdav.ErrConflict):
-			return errors.New("the remote vault changed during setup; check the WebDAV target before retrying")
-		default:
-			// Transport errors can contain the submitted URL, path, or server data.
-			return errors.New("could not synchronize the WebDAV vault; check the target and sign-in details")
-		}
+		return u.describeRemoteSetupError(err, recoveryMessage)
 	}
 	u.state.CurrentPath = nil
 	u.state.Dirty = false
@@ -904,6 +885,29 @@ func (u *ui) remoteSyncSetupAction() error {
 	u.closeSyncDialog()
 	u.filter()
 	return nil
+}
+
+func (u *ui) describeRemoteSetupError(err error, recoveryMessage string) error {
+	switch {
+	case errors.Is(err, session.ErrRemoteSetupCacheSave):
+		u.maskSyncPassword()
+		return errors.New("the remote vault was updated, but the local cache could not be saved; the previous session is still active. " + recoveryMessage)
+	case errors.Is(err, webdav.ErrSetupOutcomeUnknown):
+		u.maskSyncPassword()
+		return errors.New("the remote vault may have been updated; the local vault was not changed. " + recoveryMessage)
+	case errors.Is(err, session.ErrRemoteSetupReopenRequired):
+		u.maskSyncPassword()
+		return session.ErrRemoteSetupReopenRequired
+	case errors.Is(err, webdav.ErrSetupRevision):
+		return errors.New("the existing WebDAV vault did not provide a strong ETag; setup did not write to it")
+	case errors.Is(err, session.ErrUnverifiedLocalVault):
+		return errors.New("remote setup requires a verified local vault; open the local vault directly before trying again")
+	case errors.Is(err, webdav.ErrConflict):
+		return errors.New("the remote vault changed during setup; check the WebDAV target before retrying")
+	default:
+		// Transport errors can contain the submitted URL, path, or server data.
+		return errors.New("could not synchronize the WebDAV vault; check the target and sign-in details")
+	}
 }
 
 func (u *ui) syncDialogRemoteBindingInput() appstate.RemoteBindingInput {
