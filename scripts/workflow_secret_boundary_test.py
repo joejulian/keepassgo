@@ -31,8 +31,8 @@ LEGACY_RELEASE_TOKEN = "KEEPASSGO_RELEASE_TOKEN"
 COSIGN_INSTALL_COMMAND = "scripts/install_cosign.sh /usr/local/bin/cosign"
 BUILD_RUNNER_LABEL = "keepassgo-android"
 SIGNING_RUNNER_LABEL = "keepassgo-signing"
-CHECKOUT_NODE24_PIN = "fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09"
-SETUP_GO_NODE24_PIN = "924ae3a1cded613372ab5595356fb5720e22ba16"
+CHECKOUT_NODE24_PIN = "3d3c42e5aac5ba805825da76410c181273ba90b1"
+SETUP_GO_NODE24_PIN = "d8cbb8045d7f43706b9177cceb36c1f91a6644d5"
 BUNDLED_NODE_STEP_NAME = "Verify bundled Node 24"
 GIO_CHECKOUTS = {
     "Gio": ("gio", "gio-patched"),
@@ -323,6 +323,11 @@ def main() -> None:
             raise AssertionError(f"unexpected setup-go step count in {path}")
         if any("cache: false" not in step for step in setup_go_steps):
             raise AssertionError(f"setup-go cache is enabled in {path}")
+        toolchain_file = "go.mod" if path == WORKFLOW else "release-tools/go.mod"
+        for step in setup_go_steps:
+            version_files = re.findall(r"^\s+go-version-file: (\S+)\s*$", step, re.MULTILINE)
+            if version_files != [toolchain_file] or re.search(r"^\s+go-version:", step, re.MULTILINE):
+                raise AssertionError(f"setup-go must read its version from {toolchain_file} in {path}")
         if (
             contents.count(f"uses: actions/setup-go@{SETUP_GO_NODE24_PIN}")
             != expected_setup_go_steps
