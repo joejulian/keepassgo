@@ -835,15 +835,11 @@ func (u *ui) syncSetupNeedsRecovery() bool {
 		return false
 	}
 	manager, ok := u.state.Session.(*session.Manager)
-	if !ok {
-		return false
-	}
-	client := webdav.Client{BaseURL: strings.TrimSpace(u.syncRemoteBaseURL.Text())}
-	return manager.RemoteSetupBlocked(client, strings.TrimSpace(u.syncRemotePath.Text()))
+	return ok && manager.RemoteSetupBlocked()
 }
 
 func (u *ui) remoteSyncSetupAction() error {
-	const cacheSaveMessage = "the remote vault was updated, but the local cache could not be saved; the previous session is still active. Reopen the local vault before trying again"
+	const recoveryMessage = "Check the submitted WebDAV target and reopen the local vault before trying setup again"
 	if u.syncSetupNeedsRecovery() {
 		return session.ErrRemoteSetupReopenRequired
 	}
@@ -878,10 +874,10 @@ func (u *ui) remoteSyncSetupAction() error {
 		switch {
 		case errors.Is(err, session.ErrRemoteSetupCacheSave):
 			u.maskSyncPassword()
-			return errors.New(cacheSaveMessage)
+			return errors.New("the remote vault was updated, but the local cache could not be saved; the previous session is still active. " + recoveryMessage)
 		case errors.Is(err, webdav.ErrSetupOutcomeUnknown):
 			u.maskSyncPassword()
-			return errors.New("the remote vault may have been updated; the local vault was not changed. Check the WebDAV target and reopen the local vault before trying setup again")
+			return errors.New("the remote vault may have been updated; the local vault was not changed. " + recoveryMessage)
 		case errors.Is(err, session.ErrRemoteSetupReopenRequired):
 			u.maskSyncPassword()
 			return session.ErrRemoteSetupReopenRequired
@@ -902,7 +898,7 @@ func (u *ui) remoteSyncSetupAction() error {
 	if cacheDurabilityUnverified {
 		u.maskSyncPassword()
 		u.filter()
-		return errors.New("the remote vault and local cache were updated, but the local cache change could not be confirmed durable; the new binding is active. Reopen the local vault before trying setup again")
+		return errors.New("the remote vault and local cache were updated, but the local cache change could not be confirmed durable; the new binding is active. " + recoveryMessage)
 	}
 	u.showStatusMessage("Remote sync is set up for this vault.")
 	u.closeSyncDialog()

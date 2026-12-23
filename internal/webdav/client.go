@@ -118,21 +118,6 @@ func IsStrongETag(tag string) bool {
 	return true
 }
 
-// SetupTarget identifies the destination independently of submitted credentials.
-func (c Client) SetupTarget(path string) string {
-	raw := c.url(path)
-	target, err := url.Parse(raw)
-	if err != nil {
-		return raw
-	}
-	target.Host = strings.ToLower(target.Host)
-	if (target.Scheme == "https" && target.Port() == "443") ||
-		(target.Scheme == "http" && target.Port() == "80") {
-		target.Host = strings.TrimSuffix(target.Host, ":"+target.Port())
-	}
-	return target.String()
-}
-
 func (c Client) save(path string, content io.Reader, condition, value string, setup bool) (Version, error) {
 	req, err := http.NewRequest(http.MethodPut, c.url(path), content)
 	if err != nil {

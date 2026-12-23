@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"maps"
 	"path/filepath"
 
 	"git.julianfamily.org/keepassgo/internal/vault"
@@ -22,21 +21,13 @@ var (
 	// replacing the cache, but could not confirm the rename's durability.
 	ErrRemoteSetupCacheDurability = errors.New("remote setup replaced the local cache but could not verify its durability")
 	// ErrRemoteSetupReopenRequired prevents setup replay after a partial or uncertain outcome.
-	ErrRemoteSetupReopenRequired = errors.New("check the WebDAV target and reopen the local vault before trying remote setup again")
+	ErrRemoteSetupReopenRequired = errors.New("check the submitted WebDAV target and reopen the local vault before trying setup again")
 )
 
-// RemoteSetupBlocked reports whether setup on this target requires recovery.
-func (m *Manager) RemoteSetupBlocked(client webdav.Client, path string) bool {
-	_, blocked := m.remoteSetupBlocked[client.SetupTarget(path)]
-	return blocked
-}
-
-func (m *Manager) blockRemoteSetup(client webdav.Client, path string) {
-	// Manager snapshots share the map until a setup adds a blocked target.
-	blocked := make(map[string]struct{}, len(m.remoteSetupBlocked)+1)
-	maps.Copy(blocked, m.remoteSetupBlocked)
-	blocked[client.SetupTarget(path)] = struct{}{}
-	m.remoteSetupBlocked = blocked
+// RemoteSetupBlocked reports whether this vault session requires recovery
+// before any new remote setup, regardless of the destination.
+func (m *Manager) RemoteSetupBlocked() bool {
+	return m.remoteSetupBlocked
 }
 
 // SetupRemoteBinding pushes to the submitted target and stores configure's
@@ -51,7 +42,7 @@ func (m *Manager) setupRemoteBinding(localPath string, client webdav.Client, pat
 	if m.locked {
 		return ErrLocked
 	}
-	if m.RemoteSetupBlocked(client, path) {
+	if m.RemoteSetupBlocked() {
 		return ErrRemoteSetupReopenRequired
 	}
 	if localPath == "" || localPath != m.LocalVaultPath() {
@@ -102,12 +93,12 @@ func (m *Manager) setupRemoteBinding(localPath string, client webdav.Client, pat
 	})
 	if err != nil {
 		if errors.Is(err, webdav.ErrSetupOutcomeUnknown) {
-			m.blockRemoteSetup(client, path)
+			m.remoteSetupBlocked = true
 		}
 		return err
 	}
 	if err := cache.replace(localPath, encoded); err != nil {
-		m.blockRemoteSetup(client, path)
+		m.remoteSetupBlocked = true
 		return fmt.Errorf("%w: %w", ErrRemoteSetupCacheSave, err)
 	}
 	cache.image = encoded
@@ -115,7 +106,7 @@ func (m *Manager) setupRemoteBinding(localPath string, client webdav.Client, pat
 	next.encoded = encoded
 	next.adoptRemotePush(client, path, pushed)
 	if err := syncDirectory(filepath.Dir(cache.target)); err != nil {
-		next.blockRemoteSetup(client, path)
+		next.remoteSetupBlocked = true
 		*m = next
 		return fmt.Errorf("%w: %w", ErrRemoteSetupCacheDurability, err)
 	}

@@ -49,7 +49,7 @@ type Manager struct {
 	lastRemotePush     *remotePushRevision
 	localCachePath     string
 	localCacheRevision localVaultRevision
-	remoteSetupBlocked map[string]struct{}
+	remoteSetupBlocked bool
 	warning            string
 	syncDraftID        string
 	syncTemplate       bool
@@ -261,7 +261,6 @@ func (m *Manager) Create(model vault.Model, key vault.MasterKey) error {
 	m.lastRemotePush = nil
 	m.localCachePath = ""
 	m.localCacheRevision = localVaultRevision{}
-	m.remoteSetupBlocked = nil
 	m.locked = false
 	m.warning = ""
 	return nil
@@ -1022,7 +1021,7 @@ func (m *Manager) ApplyPreparedLocalOpen(prepared PreparedLocalOpen) {
 	m.lastRemotePush = nil
 	m.localCachePath = ""
 	m.localCacheRevision = localVaultRevision{target: prepared.target, image: prepared.Encoded}
-	m.remoteSetupBlocked = nil
+	m.remoteSetupBlocked = false
 	m.warning = prepared.Warning
 }
 

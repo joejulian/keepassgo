@@ -611,6 +611,10 @@ func TestRemoteSetupAcknowledgesRemoteWriteIfCacheChangesAndDoesNotReplay(t *tes
 	if err := u.remoteSyncSetupAction(); !errors.Is(err, session.ErrRemoteSetupReopenRequired) {
 		t.Errorf("setup(Mirage after reopening only the dialog) = %v, want vault reopen required", err)
 	}
+	u.syncRemotePath.SetText(setupTestPath)
+	if err := u.remoteSyncSetupAction(); !errors.Is(err, session.ErrRemoteSetupReopenRequired) {
+		t.Errorf("setup(Bellagio after partial Mirage setup) = %v, want vault reopen required", err)
+	}
 	if len(bellagio.methods) != 2 || len(mirage.methods) != 2 {
 		t.Errorf("setup(Mirage after reopening only the dialog) replayed WebDAV requests: A=%v B=%v", bellagio.methods, mirage.methods)
 	}
@@ -728,10 +732,36 @@ func TestRemoteSetupCommittedPUTWithoutConfirmationRequiresVaultReopen(t *testin
 				t.Fatalf("setup(Bellagio after Back) sent %v, want only the original GET and PUT", peer.methods)
 			}
 			u.syncRemotePath.SetText("/vaults/Mirage.kdbx")
-			if u.syncSetupNeedsRecovery() {
-				t.Error("setup(Mirage) was blocked by Bellagio's uncertain PUT")
+			if !u.syncSetupNeedsRecovery() {
+				t.Error("setup(Mirage) did not require recovery after Bellagio's uncertain PUT")
+			}
+			if err := u.remoteSyncSetupAction(); !errors.Is(err, session.ErrRemoteSetupReopenRequired) {
+				t.Errorf("setup(Mirage after uncertain Bellagio PUT) = %v, want vault reopen required", err)
 			}
 			u.syncRemotePath.SetText(setupTestPath)
+			u.syncRemoteBaseURL.SetText("https://dav.example.invalid:/Bellagio")
+			if err := u.remoteSyncSetupAction(); !errors.Is(err, session.ErrRemoteSetupReopenRequired) {
+				t.Errorf("setup(Bellagio with explicit empty port) = %v, want vault reopen required", err)
+			}
+			u.syncRemoteBaseURL.SetText(setupTestBaseURL)
+			if err := manager.Lock(); err != nil {
+				t.Fatal(err)
+			}
+			if err := manager.Unlock(key); err != nil {
+				t.Fatal(err)
+			}
+			if err := u.remoteSyncSetupAction(); !errors.Is(err, session.ErrRemoteSetupReopenRequired) {
+				t.Errorf("setup(Bellagio after lock and unlock) = %v, want vault reopen required", err)
+			}
+			if err := manager.Open(filepath.Join(filepath.Dir(path), "Tropicana.kdbx"), key); err == nil {
+				t.Fatal("Open(missing Tropicana) succeeded, want an error")
+			}
+			if err := u.remoteSyncSetupAction(); !errors.Is(err, session.ErrRemoteSetupReopenRequired) {
+				t.Errorf("setup(Bellagio after failed open) = %v, want vault reopen required", err)
+			}
+			if !slices.Equal(peer.methods, []string{http.MethodGet, http.MethodPut}) {
+				t.Fatalf("blocked setup retries sent %v, want only the original GET and PUT", peer.methods)
+			}
 			if err := manager.Open(path, key); err != nil {
 				t.Fatal(err)
 			}

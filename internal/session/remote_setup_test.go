@@ -212,6 +212,9 @@ func TestSetupRemoteBindingAdoptsRenamedCacheWhenDirectorySyncFails(t *testing.T
 	if err := manager.SetupRemoteBinding(path, clientB, b, configure); !errors.Is(err, ErrRemoteSetupReopenRequired) {
 		t.Errorf("SetupRemoteBinding(Mirage retry) = %v, want reopen required", err)
 	}
+	if err := manager.SetupRemoteBinding(path, clientA, a, configure); !errors.Is(err, ErrRemoteSetupReopenRequired) {
+		t.Errorf("SetupRemoteBinding(Bellagio after uncertain cache durability) = %v, want reopen required", err)
+	}
 	if len(traceA.calls) != 0 || !slices.Equal(traceB.calls, []string{"GET " + b, "PUT " + b}) {
 		t.Errorf("setup and retry sent A=%v B=%v, want no A requests and one B GET/PUT", traceA.calls, traceB.calls)
 	}
