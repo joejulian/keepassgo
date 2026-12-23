@@ -789,8 +789,9 @@ func (u *ui) startImportSharedVaultAction() {
 		if err != nil {
 			return nil, err
 		}
+		name := pickedDocumentName(file, "shared-vault.kdbx")
 		return func() error {
-			return u.importSharedVaultBytesAction("shared-vault.kdbx", content)
+			return u.importSharedVaultBytesAction(name, content)
 		}, nil
 	})
 }
@@ -970,11 +971,8 @@ func (u *ui) applyPendingSharedLookup() {
 }
 
 func (u *ui) importSharedVaultBytesAction(name string, content []byte) error {
-	target := u.importedVaultDestination(name)
-	if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
-		return err
-	}
-	if err := os.WriteFile(target, append([]byte(nil), content...), 0o600); err != nil {
+	target, err := session.StoreImportedVault(u.importedVaultDestination(name), content)
+	if err != nil {
 		return err
 	}
 	u.lifecycleMode = "local"
