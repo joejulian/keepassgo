@@ -117,9 +117,6 @@ func (u *ui) updateEntryPasswordPresentation() {
 
 func (u *ui) updateEntrySelectionOptions() {
 	u.updateEntryPasswordPresentation()
-	if !u.nativeEntrySelection {
-		return
-	}
 	for _, editor := range u.draftSelectionEditors() {
 		u.configureEntrySelection(editor)
 	}
@@ -132,9 +129,9 @@ func (u *ui) updateEntrySelectionOptions() {
 }
 
 func (u *ui) configureEntrySelection(editor *widget.Editor) {
+	editor.SelectAllOnTripleClick = true
 	if u.nativeEntrySelection {
 		editor.ContextSelection = true
-		editor.SelectAllOnTripleClick = true
 		editor.Sensitive = true
 		editor.OrderedIME = !editor.ReadOnly
 	}

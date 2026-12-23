@@ -63,8 +63,11 @@ jobs:
     runs-on: keepassgo-android
     container:
       image: ghcr.io/joejulian/container-images/android-actions-runner:1.29.0-node26.12.1.buildtools.37.0.0.sdk.36.ndk.30.0.16248370@sha256:4c9f0e8e447775dbcdf89028798820b238bb916f7c8e32984b07f0c56938ead5
+    outputs:
+      validated: ${{ steps.validation.outputs.validated }}
     steps:
       - name: Checkout
+        id: source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
@@ -188,6 +191,7 @@ jobs:
             libxfixes-dev
 
       - name: Test KeePass source interoperability
+        id: keepass_interop
         shell: bash
         run: hack/kdbx-interop-test.sh
 
@@ -198,6 +202,7 @@ jobs:
           npm install -g web-ext@10.10.0
 
       - name: Lint
+        id: go_lint
         shell: bash
         run: |
           set -euo pipefail
@@ -206,6 +211,7 @@ jobs:
           KEEPASSGO_STATE_DIR="$state_dir" go tool golangci-lint run --timeout=10m --build-tags nox11,nowayland,novulkan ./...
 
       - name: Test
+        id: go_test
         shell: bash
         run: |
           set -euo pipefail
@@ -214,10 +220,32 @@ jobs:
           KEEPASSGO_STATE_DIR="$state_dir" go test -tags nox11,nowayland,novulkan ./...
 
       - name: Firefox extension lint
+        id: firefox_lint
         shell: bash
         run: |
           set -euo pipefail
           make browser-extension-firefox-lint
+
+      - name: Confirm required validation completed
+        id: validation
+        if: always()
+        shell: bash
+        env:
+          SOURCE: ${{ steps.source.outcome }}
+          KEEPASS_INTEROP: ${{ steps.keepass_interop.outcome }}
+          GO_LINT: ${{ steps.go_lint.outcome }}
+          GO_TEST: ${{ steps.go_test.outcome }}
+          FIREFOX_LINT: ${{ steps.firefox_lint.outcome }}
+          PRIOR_JOB_STATUS: ${{ job.status }}
+        run: |
+          set -euo pipefail
+          for check in SOURCE KEEPASS_INTEROP GO_LINT GO_TEST FIREFOX_LINT PRIOR_JOB_STATUS; do
+            if [[ "${!check}" != success ]]; then
+              printf 'Required validation %s did not succeed (status: %s).\n' "$check" "${!check:-missing}" >&2
+              exit 1
+            fi
+          done
+          printf 'validated=true\n' >> "$GITHUB_OUTPUT"
 
   build:
     needs: lint-test
@@ -227,6 +255,16 @@ jobs:
     outputs:
       inputs_manifest_sha256: ${{ steps.package.outputs.inputs_manifest_sha256 }}
     steps:
+      - name: Require completed validation
+        shell: bash
+        env:
+          VALIDATED: ${{ needs.lint-test.outputs.validated }}
+        run: |
+          if [[ "$VALIDATED" != true ]]; then
+            printf '%s\n' 'The lint-test job did not confirm successful validation.' >&2
+            exit 1
+          fi
+
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -234,7 +272,7 @@ jobs:
           persist-credentials: false
 
       - name: Generate SBOM
-        uses: anchore/sbom-action@e22c389904149dbc22b58101806040fa8d37a610 # v0
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
         with:
           format: spdx-json
           output-file: keepassgo-source.spdx.json
