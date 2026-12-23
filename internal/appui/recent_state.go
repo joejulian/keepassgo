@@ -1530,6 +1530,10 @@ func (u *ui) armDeleteCurrentGroupAction() {
 }
 
 func (u *ui) runAction(label string, action func() error) {
+	u.runActionWithErrorMessage(label, action, &u.state.ErrorMessage)
+}
+
+func (u *ui) runActionWithErrorMessage(label string, action func() error, errorMessage *string) {
 	if strings.TrimSpace(u.loadingMessage) != "" {
 		return
 	}
@@ -1545,7 +1549,7 @@ func (u *ui) runAction(label string, action func() error) {
 		if errors.Is(err, explorer.ErrUserDecline) {
 			return
 		}
-		u.state.ErrorMessage = u.describeActionError(label, err)
+		*errorMessage = u.describeActionError(label, err)
 		u.state.StatusMessage = ""
 		u.statusExpiresAt = time.Time{}
 		return
@@ -1684,7 +1688,7 @@ func (u *ui) syncAutofillCache() {
 
 func suppressStatusMessage(label string) bool {
 	switch strings.TrimSpace(label) {
-	case "open vault", "open remote vault", "save entry", "save template":
+	case "open vault", "open remote vault", "save entry", "save template", "set up remote sync":
 		return true
 	default:
 		return false

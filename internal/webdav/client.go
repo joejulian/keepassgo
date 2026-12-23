@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 )
 
@@ -19,6 +20,28 @@ type Client struct {
 	BaseURL    string
 	Username   string
 	Password   string
+}
+
+// ValidateTarget checks the base URL and file path without making a request.
+// Errors intentionally omit the supplied URLs and parser diagnostics.
+func (c Client) ValidateTarget(path string) error {
+	base, err := url.Parse(c.BaseURL)
+	if err != nil || (base.Scheme != "http" && base.Scheme != "https") || base.Hostname() == "" ||
+		base.User != nil || strings.ContainsAny(c.BaseURL, "?#") {
+		return errors.New("enter an HTTP or HTTPS WebDAV base URL without credentials, a query, or a fragment")
+	}
+	pathOnly := strings.TrimLeft(path, "/")
+	if pathOnly == "" || strings.ContainsAny(path, "?#") {
+		return errors.New("enter a WebDAV file path without a query or fragment")
+	}
+	if parsed, err := url.Parse(pathOnly); err == nil && parsed.IsAbs() {
+		return errors.New("enter a file path relative to the WebDAV base URL")
+	}
+	// Validate the exact URL the client would use, including any path escapes.
+	if _, err := url.Parse(c.url(path)); err != nil {
+		return errors.New("enter a valid WebDAV file path")
+	}
+	return nil
 }
 
 func (c Client) Open(path string) ([]byte, Version, error) {

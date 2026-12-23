@@ -37,6 +37,22 @@ func (u *ui) syncDialog(gtx layout.Context) layout.Dimensions {
 }
 
 func (u *ui) syncDialogContent(gtx layout.Context) layout.Dimensions {
+	if u.syncDialogPurpose != syncDialogPurposeRemoteSetup {
+		return u.syncDialogForm(gtx)
+	}
+	// Keep feedback and the submit controls together even when the form scrolls.
+	return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+		layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
+			gtx.Constraints.Min.Y = 0
+			return u.syncDialogForm(gtx)
+		}),
+		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+			return layout.Inset{Top: unit.Dp(8)}.Layout(gtx, u.syncDialogActions)
+		}),
+	)
+}
+
+func (u *ui) syncDialogForm(gtx layout.Context) layout.Dimensions {
 	matchingCredentials := u.matchingAdvancedSyncRemoteCredentialEntries()
 	if len(u.syncRemoteCredentialClicks) < len(matchingCredentials) {
 		u.syncRemoteCredentialClicks = make([]widget.Clickable, len(matchingCredentials))
@@ -172,20 +188,38 @@ func (u *ui) syncDialogContent(gtx layout.Context) layout.Dimensions {
 				}
 				return labeledEditorHelp(u.theme, "Local Vault Path", "Enter the shared-storage path to the other local .kdbx file to synchronize with.", &u.syncLocalPath, false)(gtx)
 			}),
-			layout.Rigid(layout.Spacer{Height: unit.Dp(14)}.Layout),
 			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-				return layout.Flex{Spacing: layout.SpaceStart}.Layout(gtx,
-					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-						return tonedButton(gtx, u.theme, &u.runAdvancedSync, u.syncDialogConfirmButtonLabel())
-					}),
-					layout.Rigid(layout.Spacer{Width: unit.Dp(6)}.Layout),
-					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-						return tonedButton(gtx, u.theme, &u.closeAdvancedSync, "Cancel")
-					}),
-				)
+				if u.syncDialogPurpose == syncDialogPurposeRemoteSetup {
+					return layout.Dimensions{}
+				}
+				return layout.Inset{Top: unit.Dp(14)}.Layout(gtx, u.syncDialogActions)
 			}),
 		)
 	})
+}
+
+func (u *ui) syncDialogActions(gtx layout.Context) layout.Dimensions {
+	return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+			if u.syncDialogError == "" {
+				return layout.Dimensions{}
+			}
+			lbl := material.Label(u.theme, unit.Sp(14), u.syncDialogError)
+			lbl.Color = color.NRGBA{R: 130, G: 36, B: 25, A: 255}
+			return layout.Inset{Bottom: unit.Dp(6)}.Layout(gtx, lbl.Layout)
+		}),
+		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+			return layout.Flex{Spacing: layout.SpaceStart}.Layout(gtx,
+				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+					return tonedButton(gtx, u.theme, &u.runAdvancedSync, u.syncDialogConfirmButtonLabel())
+				}),
+				layout.Rigid(layout.Spacer{Width: unit.Dp(6)}.Layout),
+				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+					return tonedButton(gtx, u.theme, &u.closeAdvancedSync, "Cancel")
+				}),
+			)
+		}),
+	)
 }
 
 func (u *ui) syncPasswordField(gtx layout.Context) layout.Dimensions {

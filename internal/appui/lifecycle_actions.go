@@ -301,6 +301,7 @@ func (u *ui) startOpenRemoteAction() {
 			if err != nil {
 				return nil, err
 			}
+			preparedRemote.LocalCachePath = preparedLocal.Path
 			return func() error {
 				manager.ApplyPreparedLocalOpen(preparedLocal)
 				u.consumeSessionWarning()
@@ -584,6 +585,7 @@ func (u *ui) stageSynchronizationDraft(manager *session.Manager, draft vault.Ent
 
 func (u *ui) openAdvancedSyncDialog() {
 	u.syncDialogOpen = true
+	u.syncDialogError = ""
 	u.syncMenuOpen = false
 	u.showSyncPassword = false
 	u.syncDialogList.Position = layout.Position{}
@@ -599,6 +601,7 @@ func (u *ui) openAdvancedSyncDialog() {
 
 func (u *ui) openRemoteSyncSetupDialog() {
 	u.syncDialogOpen = true
+	u.syncDialogError = ""
 	u.syncMenuOpen = false
 	u.showSyncPassword = false
 	u.syncDialogList.Position = layout.Position{}
@@ -614,6 +617,12 @@ func (u *ui) openRemoteSyncSetupDialog() {
 	if _, ok := u.selectedVaultRemoteBinding(); ok && u.selectedVaultRemoteSyncMode == appstate.SyncModeManual {
 		u.syncSetupAutomatic.Value = false
 	}
+}
+
+func (u *ui) closeSyncDialog() {
+	u.syncDialogOpen = false
+	u.syncDialogError = ""
+	u.showSyncPassword = false
 }
 
 func (u *ui) clearSyncLocalImport() {
@@ -648,12 +657,15 @@ func sanitizeSyncDirection(direction syncDirection) syncDirection {
 }
 
 func (u *ui) advancedSyncAction() error {
+	u.syncDialogError = ""
 	if u.hasUnsavedEntryChanges() {
 		return errors.New("save or cancel the entry edit before using advanced synchronization")
 	}
 	var err error
-	switch u.syncDirection {
-	case syncDirectionPush:
+	switch {
+	case u.syncDialogPurpose == syncDialogPurposeRemoteSetup:
+		err = u.remoteSyncSetupAction()
+	case u.syncDirection == syncDirectionPush:
 		err = u.advancedSyncToAction()
 	default:
 		err = u.advancedSyncFromAction()
@@ -692,8 +704,7 @@ func (u *ui) advancedSyncFromAction() error {
 			return err
 		}
 	}
-	u.syncDialogOpen = false
-	u.showSyncPassword = false
+	u.closeSyncDialog()
 	u.filter()
 	return nil
 }
@@ -797,24 +808,13 @@ func (u *ui) startImportSharedVaultAction() {
 func (u *ui) advancedSyncToAction() error {
 	switch u.syncSourceMode {
 	case syncSourceRemote:
-		baseURL := strings.TrimSpace(u.syncRemoteBaseURL.Text())
-		remotePath := strings.TrimSpace(u.syncRemotePath.Text())
 		client := webdav.Client{
-			BaseURL:  baseURL,
+			BaseURL:  strings.TrimSpace(u.syncRemoteBaseURL.Text()),
 			Username: strings.TrimSpace(u.syncRemoteUsername.Text()),
 			Password: u.syncRemotePassword.Text(),
 		}
-		if err := u.state.SynchronizeToRemote(client, remotePath); err != nil {
+		if err := u.state.SynchronizeToRemote(client, strings.TrimSpace(u.syncRemotePath.Text())); err != nil {
 			return err
-		}
-		if u.syncDialogPurpose == syncDialogPurposeRemoteSetup {
-			if err := u.persistSyncDialogRemoteBinding(baseURL, remotePath); err != nil {
-				return err
-			}
-			if err := u.state.AdoptRemoteTarget(client, remotePath); err != nil {
-				return err
-			}
-			u.showStatusMessage("Remote sync is set up for this vault.")
 		}
 	default:
 		path := strings.TrimSpace(u.syncLocalPath.Text())
@@ -825,36 +825,76 @@ func (u *ui) advancedSyncToAction() error {
 			return err
 		}
 	}
-	u.syncDialogOpen = false
-	u.showSyncPassword = false
+	u.closeSyncDialog()
 	u.filter()
 	return nil
 }
 
-func (u *ui) persistSyncDialogRemoteBinding(baseURL, remotePath string) error {
-	baseURL = strings.TrimSpace(baseURL)
-	remotePath = strings.TrimSpace(remotePath)
-	if baseURL == "" || remotePath == "" {
-		return fmt.Errorf("remote setup requires base URL and path")
+func (u *ui) remoteSyncSetupAction() error {
+	input := u.syncDialogRemoteBindingInput()
+	manager, ok := u.state.Session.(*session.Manager)
+	if !ok || !manager.HasVault() || manager.IsLocked() {
+		return errors.New("open and unlock the local vault before setting up remote sync")
 	}
-	input := appstate.RemoteBindingInput{
+	if input.LocalVaultPath == "" || input.LocalVaultPath != manager.LocalVaultPath() {
+		return errors.New("open the local vault selected for remote sync before trying again")
+	}
+	model, err := manager.Current()
+	if err != nil {
+		return errors.New("unlock the local vault before setting up remote sync")
+	}
+	if err := appstate.ValidateRemoteBinding(model, input); err != nil {
+		return err
+	}
+	client := webdav.Client{BaseURL: input.BaseURL, Username: input.Username, Password: input.Password}
+	if err := client.ValidateTarget(input.RemotePath); err != nil {
+		return err
+	}
+
+	if err := u.state.SynchronizeToRemote(client, input.RemotePath); err != nil {
+		if errors.Is(err, webdav.ErrConflict) {
+			return errors.New("the remote vault changed during setup; check the WebDAV target before retrying")
+		}
+		// Transport errors can contain the submitted URL, path, or server data.
+		return errors.New("could not synchronize the WebDAV vault; check the target and sign-in details")
+	}
+	if err := u.persistSyncDialogRemoteBinding(input); err != nil {
+		return errors.New("the remote vault was updated, but the binding could not be saved")
+	}
+	if err := u.state.AdoptRemoteTarget(client, input.RemotePath); err != nil {
+		return errors.New("the remote vault was updated, but it could not be activated for this session")
+	}
+	u.showStatusMessage("Remote sync is set up for this vault.")
+	u.closeSyncDialog()
+	u.filter()
+	return nil
+}
+
+func (u *ui) syncDialogRemoteBindingInput() appstate.RemoteBindingInput {
+	baseURL := strings.TrimSpace(u.syncRemoteBaseURL.Text())
+	remotePath := strings.TrimSpace(u.syncRemotePath.Text())
+	username := strings.TrimSpace(u.syncRemoteUsername.Text())
+	suffix := remoteBindingSuffix(baseURL, remotePath, username)
+	title := "WebDAV Sign-In"
+	if username != "" {
+		title += " · " + username
+	}
+	return appstate.RemoteBindingInput{
 		LocalVaultPath:    strings.TrimSpace(u.vaultPath.Text()),
-		RemoteProfileID:   "remote-profile-" + remoteBindingSuffix(baseURL, remotePath, strings.TrimSpace(u.syncRemoteUsername.Text())),
+		RemoteProfileID:   "remote-profile-" + suffix,
 		RemoteProfileName: friendlyRecentRemoteLabel(recentRemoteRecord{BaseURL: baseURL, Path: remotePath}),
 		BaseURL:           baseURL,
 		RemotePath:        remotePath,
-		CredentialEntryID: "remote-credential-" + remoteBindingSuffix(baseURL, remotePath, strings.TrimSpace(u.syncRemoteUsername.Text())),
-		CredentialTitle: "WebDAV Sign-In" + func() string {
-			if user := strings.TrimSpace(u.syncRemoteUsername.Text()); user != "" {
-				return " · " + user
-			}
-			return ""
-		}(),
-		Username:       strings.TrimSpace(u.syncRemoteUsername.Text()),
-		Password:       u.syncRemotePassword.Text(),
-		CredentialPath: append([]string(nil), u.currentPath...),
-		SyncMode:       u.syncSetupMode(),
+		CredentialEntryID: "remote-credential-" + suffix,
+		CredentialTitle:   title,
+		Username:          username,
+		Password:          u.syncRemotePassword.Text(),
+		CredentialPath:    append([]string(nil), u.currentPath...),
+		SyncMode:          u.syncSetupMode(),
 	}
+}
+
+func (u *ui) persistSyncDialogRemoteBinding(input appstate.RemoteBindingInput) error {
 	binding, err := u.state.ConfigureRemoteBinding(input)
 	if err != nil {
 		return err
@@ -865,11 +905,11 @@ func (u *ui) persistSyncDialogRemoteBinding(baseURL, remotePath string) error {
 	u.selectedVaultRemoteProfileID = binding.RemoteProfileID
 	u.selectedVaultRemoteCredentialEntryID = binding.CredentialEntryID
 	u.selectedVaultRemoteSyncMode = binding.SyncMode
-	u.remoteBaseURL.SetText(baseURL)
-	u.remotePath.SetText(remotePath)
-	u.remoteUsername.SetText(strings.TrimSpace(u.syncRemoteUsername.Text()))
-	u.remotePassword.SetText(u.syncRemotePassword.Text())
-	u.noteRecentRemote(baseURL, remotePath)
+	u.remoteBaseURL.SetText(input.BaseURL)
+	u.remotePath.SetText(input.RemotePath)
+	u.remoteUsername.SetText(input.Username)
+	u.remotePassword.SetText(input.Password)
+	u.noteRecentRemote(input.BaseURL, input.RemotePath)
 	return nil
 }
 

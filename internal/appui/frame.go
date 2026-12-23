@@ -852,8 +852,7 @@ func (u *ui) handleHeaderActionClicks(gtx layout.Context) {
 
 func (u *ui) handleDialogControlClicks(gtx layout.Context) {
 	for u.closeAdvancedSync.Clicked(gtx) {
-		u.syncDialogOpen = false
-		u.showSyncPassword = false
+		u.closeSyncDialog()
 	}
 	for u.closeSecuritySettings.Clicked(gtx) {
 		u.securityDialogOpen = false
@@ -862,7 +861,14 @@ func (u *ui) handleDialogControlClicks(gtx layout.Context) {
 		u.remotePrefsDialogOpen = false
 	}
 	for u.runAdvancedSync.Clicked(gtx) {
-		u.runAction("advanced synchronize vault", u.advancedSyncAction)
+		if !u.syncDialogOpen {
+			continue
+		}
+		if u.syncDialogPurpose == syncDialogPurposeRemoteSetup {
+			u.runActionWithErrorMessage("set up remote sync", u.advancedSyncAction, &u.syncDialogError)
+		} else {
+			u.runAction("advanced synchronize vault", u.advancedSyncAction)
+		}
 	}
 	for u.saveSecuritySettings.Clicked(gtx) {
 		u.runAction("save settings", u.saveSecuritySettingsAction)

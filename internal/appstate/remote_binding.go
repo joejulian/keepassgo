@@ -59,39 +59,8 @@ func ConfigureRemoteBinding(model *vault.Model, input RemoteBindingInput) (Remot
 	if model == nil {
 		return RemoteBinding{}, fmt.Errorf("model is required")
 	}
-
-	input.LocalVaultPath = strings.TrimSpace(input.LocalVaultPath)
-	input.RemoteProfileID = strings.TrimSpace(input.RemoteProfileID)
-	input.RemoteProfileName = strings.TrimSpace(input.RemoteProfileName)
-	input.BaseURL = strings.TrimSpace(input.BaseURL)
-	input.RemotePath = strings.TrimSpace(input.RemotePath)
-	input.CredentialEntryID = strings.TrimSpace(input.CredentialEntryID)
-	input.CredentialTitle = strings.TrimSpace(input.CredentialTitle)
-	input.Username = strings.TrimSpace(input.Username)
-
-	switch {
-	case input.LocalVaultPath == "":
-		return RemoteBinding{}, fmt.Errorf("local vault path is required")
-	case input.RemoteProfileID == "":
-		return RemoteBinding{}, fmt.Errorf("remote profile id is required")
-	case input.BaseURL == "":
-		return RemoteBinding{}, fmt.Errorf("remote base URL is required")
-	case input.RemotePath == "":
-		return RemoteBinding{}, fmt.Errorf("remote path is required")
-	case input.CredentialEntryID == "":
-		return RemoteBinding{}, fmt.Errorf("credential entry id is required")
-	case input.Password == "":
-		return RemoteBinding{}, fmt.Errorf("credential password is required")
-	}
-
-	if input.RemoteProfileName == "" {
-		input.RemoteProfileName = input.RemoteProfileID
-	}
-	if input.CredentialTitle == "" {
-		input.CredentialTitle = "Remote Sign-In"
-	}
-	path := model.NormalizeEntryPath(input.CredentialPath)
-	if err := model.ValidateEntryPath(path); err != nil {
+	input, err := prepareRemoteBinding(*model, input)
+	if err != nil {
 		return RemoteBinding{}, err
 	}
 
@@ -108,7 +77,7 @@ func ConfigureRemoteBinding(model *vault.Model, input RemoteBindingInput) (Remot
 		Username: input.Username,
 		Password: input.Password,
 		URL:      input.BaseURL,
-		Path:     path,
+		Path:     input.CredentialPath,
 	})
 
 	return RemoteBinding{
@@ -117,6 +86,51 @@ func ConfigureRemoteBinding(model *vault.Model, input RemoteBindingInput) (Remot
 		CredentialEntryID: input.CredentialEntryID,
 		SyncMode:          normalizeSyncMode(input.SyncMode),
 	}, nil
+}
+
+// ValidateRemoteBinding checks the same input and credential destination as
+// ConfigureRemoteBinding without updating the model.
+func ValidateRemoteBinding(model vault.Model, input RemoteBindingInput) error {
+	_, err := prepareRemoteBinding(model, input)
+	return err
+}
+
+func prepareRemoteBinding(model vault.Model, input RemoteBindingInput) (RemoteBindingInput, error) {
+	input.LocalVaultPath = strings.TrimSpace(input.LocalVaultPath)
+	input.RemoteProfileID = strings.TrimSpace(input.RemoteProfileID)
+	input.RemoteProfileName = strings.TrimSpace(input.RemoteProfileName)
+	input.BaseURL = strings.TrimSpace(input.BaseURL)
+	input.RemotePath = strings.TrimSpace(input.RemotePath)
+	input.CredentialEntryID = strings.TrimSpace(input.CredentialEntryID)
+	input.CredentialTitle = strings.TrimSpace(input.CredentialTitle)
+	input.Username = strings.TrimSpace(input.Username)
+
+	switch {
+	case input.LocalVaultPath == "":
+		return RemoteBindingInput{}, fmt.Errorf("local vault path is required")
+	case input.RemoteProfileID == "":
+		return RemoteBindingInput{}, fmt.Errorf("remote profile id is required")
+	case input.BaseURL == "":
+		return RemoteBindingInput{}, fmt.Errorf("remote base URL is required")
+	case input.RemotePath == "":
+		return RemoteBindingInput{}, fmt.Errorf("remote path is required")
+	case input.CredentialEntryID == "":
+		return RemoteBindingInput{}, fmt.Errorf("credential entry id is required")
+	case input.Password == "":
+		return RemoteBindingInput{}, fmt.Errorf("credential password is required")
+	}
+
+	if input.RemoteProfileName == "" {
+		input.RemoteProfileName = input.RemoteProfileID
+	}
+	if input.CredentialTitle == "" {
+		input.CredentialTitle = "Remote Sign-In"
+	}
+	input.CredentialPath = model.NormalizeEntryPath(input.CredentialPath)
+	if err := model.ValidateEntryPath(input.CredentialPath); err != nil {
+		return RemoteBindingInput{}, err
+	}
+	return input, nil
 }
 
 func RemoveRemoteBinding(model *vault.Model, binding RemoteBinding) error {

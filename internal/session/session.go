@@ -47,6 +47,7 @@ type Manager struct {
 	// supplies an ETag on GET.
 	requireRemoteETag bool
 	lastRemotePush    *remotePushRevision
+	localCachePath    string
 	warning           string
 	syncDraftID       string
 	syncTemplate      bool
@@ -79,7 +80,9 @@ type PreparedRemoteOpen struct {
 	Encoded       []byte
 	VaultRoot     string
 	RemoteVersion webdav.Version
-	Warning       string
+	// LocalCachePath is set by callers that resolved the target from an opened local cache.
+	LocalCachePath string
+	Warning        string
 }
 
 type PreparedUnlock struct {
@@ -252,6 +255,7 @@ func (m *Manager) Create(model vault.Model, key vault.MasterKey) error {
 	m.encoded = encoded.Bytes()
 	m.baseline = nil
 	m.lastRemotePush = nil
+	m.localCachePath = ""
 	m.locked = false
 	m.warning = ""
 	return nil
@@ -263,6 +267,15 @@ func (m *Manager) HasVault() bool {
 
 func (m *Manager) HasSaveTarget() bool {
 	return m.path != "" || (m.remoteClient != nil && m.remotePath != "")
+}
+
+// LocalVaultPath identifies the local file associated with the current vault,
+// even after setup switches the session's save target to WebDAV.
+func (m *Manager) LocalVaultPath() string {
+	if m.path != "" {
+		return m.path
+	}
+	return m.localCachePath
 }
 
 func (m *Manager) EncodedBytes() []byte {
@@ -664,6 +677,7 @@ func (m *Manager) AdoptRemoteTarget(client webdav.Client, path string) error {
 	m.remotePath = path
 	m.remoteVersion = pushed.version
 	m.requireRemoteETag = true
+	m.localCachePath = m.LocalVaultPath()
 	m.path = ""
 	m.baseline = pushed.image
 	m.lastRemotePush = nil
@@ -971,6 +985,7 @@ func (m *Manager) ApplyPreparedLocalOpen(prepared PreparedLocalOpen) {
 	m.remoteVersion = webdav.Version{}
 	m.requireRemoteETag = false
 	m.lastRemotePush = nil
+	m.localCachePath = ""
 	m.warning = prepared.Warning
 }
 
@@ -988,6 +1003,7 @@ func (m *Manager) ApplyPreparedRemoteOpen(prepared PreparedRemoteOpen) {
 	m.requireRemoteETag = false
 	m.lastRemotePush = nil
 	m.path = ""
+	m.localCachePath = prepared.LocalCachePath
 	m.warning = prepared.Warning
 }
 

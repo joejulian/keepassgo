@@ -463,6 +463,7 @@ type ui struct {
 	selectedSyncRemoteCredentialEntryID  string
 	syncDialogPurpose                    syncDialogPurpose
 	syncDialogOpen                       bool
+	syncDialogError                      string
 	syncMenuOpen                         bool
 	mainMenuOpen                         bool
 	selectedRemoteConnection             bool
@@ -963,7 +964,7 @@ func (u *ui) handlePhoneBack() bool {
 	case u.remotePrefsDialogOpen:
 		u.remotePrefsDialogOpen = false
 	case u.syncDialogOpen:
-		u.syncDialogOpen = false
+		u.closeSyncDialog()
 	case u.mainMenuOpen:
 		u.mainMenuOpen = false
 	case u.state.Section != appstate.SectionEntries:
