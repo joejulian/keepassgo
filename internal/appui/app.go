@@ -2468,11 +2468,11 @@ func (u *ui) detailMetadataCard(item entry, metrics detailViewMetrics) layout.Wi
 			return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 				layout.Rigid(u.detailSelectableLine("Path", u.detailEntryPath(item), &u.detailPath, true)),
 				layout.Rigid(layout.Spacer{Height: metrics.sectionGap}.Layout),
-				layout.Rigid(u.detailSelectableLine("Username", item.Username, &u.detailUsername, true)),
+				layout.Rigid(u.detailSelectableLine("Username", item.Username, &u.detailUsername, false)),
 				layout.Rigid(layout.Spacer{Height: metrics.sectionGap}.Layout),
-				layout.Rigid(u.detailSelectableLine("URL", item.URL, &u.detailURL, true)),
+				layout.Rigid(u.detailSelectableLine("URL", item.URL, &u.detailURL, false)),
 				layout.Rigid(layout.Spacer{Height: metrics.sectionGap}.Layout),
-				layout.Rigid(u.detailSelectableLine("Tags", strings.Join(item.Tags, ", "), &u.detailTags, true)),
+				layout.Rigid(u.detailSelectableLine("Tags", strings.Join(item.Tags, ", "), &u.detailTags, false)),
 			)
 		})
 	}

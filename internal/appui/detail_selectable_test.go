@@ -2,6 +2,7 @@ package appui
 
 import (
 	"image"
+	"strings"
 	"testing"
 
 	"gioui.org/layout"
@@ -10,6 +11,32 @@ import (
 
 	"git.julianfamily.org/keepassgo/internal/vault"
 )
+
+func TestLongDetailMetadataWrapsWithoutChangingSelectionText(t *testing.T) {
+	u := newUIWithModel("phone", vault.Model{})
+	gtx := layout.Context{
+		Ops: new(op.Ops), Constraints: layout.Constraints{Max: image.Pt(210, 640)},
+		Metric: unit.Metric{PxPerDp: 1, PxPerSp: 1},
+	}
+	short := entry{Username: "Rusty", URL: "https://bellagio.example.invalid", Tags: []string{"crew"}}
+	long := entry{
+		Username: "Rusty " + strings.Repeat("rehearsal ", 12),
+		URL:      short.URL + "/" + strings.Repeat("synthetictarget", 12),
+		Tags:     []string{"crew", strings.Repeat("stage ", 15)},
+	}
+	shortHeight := u.detailMetadataCard(short, u.detailViewMetrics())(gtx).Size.Y
+	longHeight := u.detailMetadataCard(long, u.detailViewMetrics())(gtx).Size.Y
+	if longHeight <= shortHeight {
+		t.Errorf("long metadata height = %d, want greater than the short layout %d", longHeight, shortHeight)
+	}
+	if u.detailURL.SingleLine || u.detailUsername.SingleLine || u.detailTags.SingleLine {
+		t.Error("metadata editor still clips to a single line")
+	}
+	u.detailURL.SetCaret(0, len([]rune(long.URL)))
+	if got := u.detailURL.SelectedText(); got != long.URL {
+		t.Errorf("wrapped URL selection = %q, want exact original %q", got, long.URL)
+	}
+}
 
 func TestDetailMetadataUsesReadOnlySelectableEditors(t *testing.T) {
 	u := newUIWithModel("phone", vault.Model{})
