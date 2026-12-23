@@ -19,6 +19,15 @@ func (m *Manager) CreateLocal(path string, key vault.MasterKey, settings vault.S
 	return m.createLocal(path, key, settings, useAvailableName, publishStagedVault)
 }
 
+// StoreImportedVault stores an independent copy of an incoming KDBX at the
+// requested path or a numbered alternative. It never replaces another vault.
+func StoreImportedVault(path string, content []byte) (string, error) {
+	if path == "" {
+		return "", ErrNoPath
+	}
+	return publishNewVault(path, content, true, publishStagedVault)
+}
+
 func (m *Manager) createLocal(
 	path string,
 	key vault.MasterKey,
