@@ -255,12 +255,6 @@ func (b *documentExportBroker) inPhase(id int64, phase documentExportPhase) *doc
 	return r
 }
 
-func (b *documentExportBroker) launchActive(id int64) bool {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.inPhase(id, exportLaunching) != nil
-}
-
 func (b *documentExportBroker) pickerStarting(id int64) bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -337,12 +331,17 @@ func (b *documentExportBroker) report(id int64, report documentExportReport) {
 			r.finish(ErrDocumentExportLaunch, false)
 		}
 	case exportReportClosed:
-		if r.phase == exportWriting {
-			if r.offset != len(r.payload) {
-				r.finish(ErrDocumentExportPartial, true)
-				return
-			}
-			r.finish(nil, false)
-		}
+		r.completeProviderClose()
 	}
+}
+
+func (r *documentExportRequest) completeProviderClose() {
+	if r.phase != exportWriting {
+		return
+	}
+	if r.offset != len(r.payload) {
+		r.finish(ErrDocumentExportPartial, true)
+		return
+	}
+	r.finish(nil, false)
 }

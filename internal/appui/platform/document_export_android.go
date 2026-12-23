@@ -103,7 +103,10 @@ func callDocumentExport(command string, id int64, name string) error {
 
 //export Java_org_julianfamily_keepassgo_DocumentExportPickerActivity_nativeLaunchActive
 func Java_org_julianfamily_keepassgo_DocumentExportPickerActivity_nativeLaunchActive(env *C.JNIEnv, class C.jclass, id C.jlong) C.jboolean {
-	return exportJBool(androidDocumentExports.launchActive(int64(id)))
+	b := &androidDocumentExports
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return exportJBool(b.inPhase(int64(id), exportLaunching) != nil)
 }
 
 //export Java_org_julianfamily_keepassgo_DocumentExportPickerActivity_nativePickerStarting
