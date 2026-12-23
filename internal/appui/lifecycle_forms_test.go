@@ -1,6 +1,7 @@
 package appui
 
 import (
+	"fmt"
 	"image"
 	"strings"
 	"testing"
@@ -11,8 +12,29 @@ import (
 	"gioui.org/op"
 	"gioui.org/unit"
 	"gioui.org/widget"
+	"gioui.org/x/explorer"
 	"git.julianfamily.org/keepassgo/internal/session"
 )
+
+func TestCanceledAndroidPickerDoesNotReportCompletion(t *testing.T) {
+	for _, label := range []string{"choose vault file", "choose sync file", "import shared vault"} {
+		t.Run(label, func(t *testing.T) {
+			u := newUIWithState("phone", &session.Manager{}, statePaths{})
+			u.setSelectedVaultPath("/Bellagio/crew.kdbx")
+			u.syncLocalPath.SetText("/Bellagio/other-crew.kdbx")
+			u.runBackgroundAction(label, func() (func() error, error) {
+				return nil, fmt.Errorf("choose document: %w", explorer.ErrUserDecline)
+			})
+			u.applyBackgroundResult(waitForBackgroundResult(t, u))
+			if u.loadingMessage != "" || u.state.StatusMessage != "" || u.state.ErrorMessage != "" {
+				t.Errorf("cancel left loading=%q, status=%q, error=%q", u.loadingMessage, u.state.StatusMessage, u.state.ErrorMessage)
+			}
+			if u.vaultPath.Text() != "/Bellagio/crew.kdbx" || u.syncLocalPath.Text() != "/Bellagio/other-crew.kdbx" {
+				t.Error("cancel changed an existing vault or sync selection")
+			}
+		})
+	}
+}
 
 func TestVaultPathEditorStaysAvailableBetweenKeystrokes(t *testing.T) {
 	var router input.Router
