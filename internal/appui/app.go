@@ -466,6 +466,7 @@ type ui struct {
 	syncMenuOpen                         bool
 	mainMenuOpen                         bool
 	selectedRemoteConnection             bool
+	selectedLocalVaultPath               string
 	selectedVaultRemoteProfileID         string
 	selectedVaultRemoteCredentialEntryID string
 	selectedVaultRemoteSyncMode          appstate.SyncMode

@@ -6478,7 +6478,12 @@ func TestShowLocalVaultChooser(t *testing.T) {
 		t.Fatal("showLocalVaultChooser() = false, want true when no local vault is selected")
 	}
 
-	u.vaultPath.SetText("/tmp/example.kdbx")
+	u.vaultPath.SetText("/tmp/bellagio.kdbx")
+	if got := u.showLocalVaultChooser(); !got {
+		t.Fatal("showLocalVaultChooser() = false while a path is still being edited")
+	}
+
+	u.setSelectedVaultPath("/tmp/bellagio.kdbx")
 	if got := u.showLocalVaultChooser(); got {
 		t.Fatal("showLocalVaultChooser() = true, want false when a local vault is selected")
 	}

@@ -5,12 +5,46 @@ import (
 	"strings"
 	"testing"
 
+	"gioui.org/io/input"
+	"gioui.org/io/key"
 	"gioui.org/layout"
 	"gioui.org/op"
 	"gioui.org/unit"
 	"gioui.org/widget"
 	"git.julianfamily.org/keepassgo/internal/session"
 )
+
+func TestVaultPathEditorStaysAvailableBetweenKeystrokes(t *testing.T) {
+	var router input.Router
+	u := newUIWithState("desktop", &session.Manager{}, statePaths{})
+	u.invalidate = func() {}
+	gtx := layout.Context{
+		Ops:         new(op.Ops),
+		Constraints: layout.Constraints{Max: image.Pt(1180, 760)},
+		Metric:      unit.Metric{PxPerDp: 1, PxPerSp: 1},
+		Source:      router.Source(),
+	}
+	frame := func() {
+		gtx.Reset()
+		u.layout(gtx)
+		router.Frame(gtx.Ops)
+	}
+
+	frame()
+	gtx.Execute(key.FocusCmd{Tag: &u.vaultPath})
+	const path = "/tmp/bellagio.kdbx"
+	for i, r := range path {
+		router.Queue(key.EditEvent{Range: key.Range{Start: i, End: i}, Text: string(r)})
+		frame()
+		frame() // Allow conditional layout to react before typing the next rune.
+	}
+	if got := u.vaultPath.Text(); got != path {
+		t.Errorf("incrementally typed vault path = %q; want %q", got, path)
+	}
+	if !u.showLocalVaultChooser() {
+		t.Error("typing text in the path editor hid the chooser")
+	}
+}
 
 func TestLabeledMultilineEditorUsesBoundedViewport(t *testing.T) {
 	u := newUIWithSession("phone", &session.Manager{})
