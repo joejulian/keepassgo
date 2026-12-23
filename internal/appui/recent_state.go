@@ -437,7 +437,9 @@ func (u *ui) noteRecentRemote(baseURL, path string) {
 	if len(u.recentRemoteClicks) < len(u.recentRemotes) {
 		u.recentRemoteClicks = make([]widget.Clickable, len(u.recentRemotes))
 	}
-	u.saveRecentRemotes()
+	if err := u.saveRecentRemotes(); err != nil {
+		u.showStatusMessage("Could not store the recent remote configuration.")
+	}
 }
 
 func (u *ui) recentRemoteGroup(baseURL, path string) []string {
@@ -1197,7 +1199,7 @@ func (u *ui) removeSelectedRemoteBindingWithPublisher(publishSettings func(strin
 	})
 	if !published {
 		if settingsDurable {
-			return fmt.Errorf("Automatic sync is disabled on restart. %s The selected profile was not removed: %w", activeTarget, err)
+			return fmt.Errorf("automatic sync is disabled on restart. %s The selected profile was not removed: %w", activeTarget, err)
 		}
 		return err
 	}
@@ -1207,7 +1209,7 @@ func (u *ui) removeSelectedRemoteBindingWithPublisher(publishSettings func(strin
 	u.remoteUsername.SetText("")
 	u.remotePassword.SetText("")
 	if err != nil {
-		return fmt.Errorf("Automatic sync is disabled on restart and the current session is local. The vault replacement is visible, but its durability could not be confirmed; use Save to retry: %w", err)
+		return fmt.Errorf("automatic sync is disabled on restart and the current session is local. The vault replacement is visible, but its durability could not be confirmed; use Save to retry: %w", err)
 	}
 	if _, ok := u.boundRecentRemoteForLocalVault(binding.LocalVaultPath); ok {
 		u.showStatusMessage("Automatic remote sync is stopped for this vault. Other saved targets are still available manually.")
@@ -1320,7 +1322,9 @@ func (u *ui) noteCurrentRemotePath() {
 			continue
 		}
 		u.recentRemotes[i].LastGroup = append([]string(nil), u.currentPath...)
-		u.saveRecentRemotes()
+		if err := u.saveRecentRemotes(); err != nil {
+			u.showStatusMessage("Could not remember the recent remote group.")
+		}
 		return
 	}
 }

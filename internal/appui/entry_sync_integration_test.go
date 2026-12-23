@@ -356,7 +356,9 @@ func (f *entrySyncFixture) openInstance(t *testing.T, name string, mode appstate
 		BaseURL: f.server.URL + "/dav", Path: "vaults/bellagio.kdbx", LocalVaultPath: filepath.Join(dir, "bellagio.kdbx"),
 		RemoteProfileID: "bellagio-webdav", CredentialEntryID: "linus-sign-in", SyncMode: string(mode),
 	}}
-	u.saveRecentRemotes()
+	if err := u.saveRecentRemotes(); err != nil {
+		t.Fatalf("save recent remote for %s: %v", name, err)
+	}
 	return f.reopenInstance(t, name)
 }
 

@@ -204,7 +204,7 @@ func TestUIStopRemoteSyncRestartAfterGuardBlocksVaultPublication(t *testing.T) {
 		})
 	})
 	if !manager.IsRemote() || peer.requests != requests || u.state.StatusMessage != "" ||
-		!strings.Contains(u.state.ErrorMessage, "Automatic sync is disabled on restart") ||
+		!strings.Contains(u.state.ErrorMessage, "automatic sync is disabled on restart") ||
 		!strings.Contains(u.state.ErrorMessage, "The selected profile was not removed") {
 		t.Fatalf("Stop(Bellagio, cache changed after preferences): remote=%t, status=%q, error=%q; want partial failure with original session active",
 			manager.IsRemote(), u.state.StatusMessage, u.state.ErrorMessage)
@@ -241,7 +241,7 @@ func TestUIStopRemoteSyncReportsVisibleVaultWithFailedParentSync(t *testing.T) {
 	requests := peer.requests
 	u.runAction("remove remote sync binding", u.removeSelectedRemoteBindingAction)
 	if u.state.StatusMessage != "" ||
-		!strings.Contains(u.state.ErrorMessage, "Automatic sync is disabled on restart and the current session is local") ||
+		!strings.Contains(u.state.ErrorMessage, "automatic sync is disabled on restart and the current session is local") ||
 		!strings.Contains(u.state.ErrorMessage, "durability could not be confirmed; use Save to retry") {
 		t.Errorf("Stop(Bellagio, vault parent sync failure): status=%q, error=%q; want visible-but-not-durable warning and no success",
 			u.state.StatusMessage, u.state.ErrorMessage)
