@@ -595,6 +595,9 @@ func (u *ui) clearGeneratedPasswordDraft() {
 func (u *ui) attachmentActionSummary() string {
 	items := u.selectedAttachmentItems()
 	if len(items) == 0 {
+		if u.chooseAttachmentExport != nil && !u.editingEntry {
+			return "No attachments on this entry."
+		}
 		return "No attachments yet. Add one below to store a file with this entry."
 	}
 	if u.chooseAttachmentExport != nil {
@@ -605,7 +608,7 @@ func (u *ui) attachmentActionSummary() string {
 				}
 			}
 		}
-		return "Select an attachment row above to export it."
+		return "Select an attachment to export it."
 	}
 
 	name := strings.TrimSpace(u.attachmentName.Text())

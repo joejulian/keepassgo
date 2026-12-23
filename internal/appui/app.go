@@ -3079,6 +3079,28 @@ func (u *ui) attachmentSummaryPanel(gtx layout.Context) layout.Dimensions {
 					}()...)
 				})
 			}),
+			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+				return u.attachmentSummaryExport(gtx, items)
+			}),
+		)
+	})
+}
+
+func (u *ui) attachmentSummaryExport(gtx layout.Context, items []attachmentItem) layout.Dimensions {
+	if u.chooseAttachmentExport == nil {
+		return layout.Dimensions{}
+	}
+	name, selected := u.selectedAttachmentExportKey()
+	if !selected || !slices.ContainsFunc(items, func(item attachmentItem) bool {
+		return item.Name == name
+	}) {
+		return layout.Dimensions{}
+	}
+	return layout.Inset{Top: unit.Dp(8)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+		return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+			layout.Rigid(u.attachmentExportDestination),
+			layout.Rigid(layout.Spacer{Height: unit.Dp(6)}.Layout),
+			layout.Rigid(u.attachmentExportButton),
 		)
 	})
 }

@@ -10,8 +10,13 @@ import (
 	"testing"
 	"time"
 
+	"gioui.org/f32"
+	"gioui.org/io/input"
+	"gioui.org/io/pointer"
+	"gioui.org/io/semantic"
 	"gioui.org/layout"
 	"gioui.org/op"
+	"gioui.org/op/clip"
 	"git.julianfamily.org/keepassgo/internal/appui/platform"
 	"git.julianfamily.org/keepassgo/internal/vault"
 )
@@ -80,6 +85,78 @@ func attachmentExportWakes(u *ui) <-chan struct{} {
 
 func layoutAttachmentExportFrame(u *ui) {
 	u.layout(layout.Context{Ops: new(op.Ops), Constraints: layout.Exact(image.Pt(460, 800))})
+}
+
+func TestAndroidAttachmentExportFromReadOnlyPanel(t *testing.T) {
+	const name = "Mirage-blueprint.txt"
+	payload := []byte("Fixture map")
+	u, _ := newAttachmentExportTestUI(t, map[string][]byte{name: payload})
+	u.editingEntry = false
+	doc := &fakeAttachmentExportDocument{}
+	pickerName := make(chan string, 1)
+	u.chooseAttachmentExport = func(_ context.Context, proposed string) (attachmentExportDocument, error) {
+		pickerName <- proposed
+		return doc, nil
+	}
+	wakes := attachmentExportWakes(u)
+	var router input.Router
+	var ops op.Ops
+	frame := func() []input.SemanticNode {
+		ops.Reset()
+		viewport := clip.Rect{Max: image.Pt(360, 600)}.Push(&ops)
+		semantic.DescriptionOp("Attachment export fixture").Add(&ops)
+		gtx := layout.Context{Ops: &ops, Source: router.Source(), Constraints: layout.Exact(image.Pt(360, 600))}
+		u.handleAttachmentAndCopyClicks(gtx)
+		u.attachmentSummaryPanel(gtx)
+		viewport.Pop()
+		router.Frame(&ops)
+		return router.AppendSemantics(nil)
+	}
+	for _, node := range frame() {
+		if node.Desc.Label == saveAttachmentDocumentLabel {
+			t.Fatal("read-only attachment panel without selection shows a save action, want no action")
+		}
+	}
+	u.selectAttachmentRow(name)
+	var button image.Rectangle
+	var warning image.Rectangle
+	for _, node := range frame() {
+		if node.Desc.Label == saveAttachmentDocumentNotice {
+			warning = node.Desc.Bounds
+		}
+		if node.Desc.Class != semantic.Button {
+			continue
+		}
+		for _, child := range node.Children {
+			if child.Desc.Label == saveAttachmentDocumentLabel {
+				button = node.Desc.Bounds
+			}
+		}
+	}
+	if button.Empty() {
+		t.Fatal("read-only attachment panel with selection has no save action, want a tappable save button")
+	}
+	if warning.Empty() || warning.Max.Y > button.Min.Y {
+		t.Errorf("read-only attachment save button bounds %v and plaintext warning bounds %v, want a warning above the button", button, warning)
+	}
+	center := button.Min.Add(button.Size().Div(2))
+	pos := f32.Pt(float32(center.X), float32(center.Y))
+	router.Queue(
+		pointer.Event{Kind: pointer.Press, Source: pointer.Touch, Position: pos},
+		pointer.Event{Kind: pointer.Release, Source: pointer.Touch, Position: pos},
+	)
+	frame()
+	if got := waitForAttachmentExport(t, pickerName); got != name {
+		t.Errorf("read-only attachment picker suggested %q, want %q", got, name)
+	}
+	waitForAttachmentExport(t, wakes)
+	u.processAttachmentExport()
+	waitForAttachmentExport(t, wakes)
+	u.processAttachmentExport()
+	if doc.writes != 1 || !bytes.Equal(doc.exported, payload) || u.editingEntry || u.state.Dirty {
+		t.Errorf("read-only export produced %d writes, bytes %q, editing=%t, dirty=%t; want one write of %q without editing or dirty state",
+			doc.writes, doc.exported, u.editingEntry, u.state.Dirty, payload)
+	}
 }
 
 func TestAndroidAttachmentExportExactRoundTrip(t *testing.T) {
