@@ -13,9 +13,11 @@ func TestVaultPasswordSubmitsScopedAndroidReturn(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		key  key.Name
+		edit bool
 	}{
 		{name: "IME action", key: key.NameReturn},
 		{name: "keypad enter", key: key.NameEnter},
+		{name: "IME committed newline", edit: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			u, manager, _ := newMobileSessionTestUI(t)
@@ -36,7 +38,11 @@ func TestVaultPasswordSubmitsScopedAndroidReturn(t *testing.T) {
 			if !gtx.Focused(&u.masterPassword) {
 				t.Fatal("test master password editor did not receive focus")
 			}
-			router.Queue(input.EditorKeyEvent{Event: key.Event{Name: tc.key, State: key.Press}})
+			if tc.edit {
+				router.Queue(key.EditEvent{Text: "\n"})
+			} else {
+				router.Queue(input.EditorKeyEvent{Event: key.Event{Name: tc.key, State: key.Press}})
+			}
 			frame()
 			if u.loadingActionLabel != "unlock vault" || u.masterPassword.Text() != "" {
 				t.Fatal("focused credential Enter did not dispatch exactly the full unlock")
