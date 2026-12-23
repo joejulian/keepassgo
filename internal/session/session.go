@@ -1031,6 +1031,7 @@ func (m *Manager) ApplyPreparedRemoteOpen(prepared PreparedRemoteOpen) {
 	// that local vault and used its stored binding to read the remote source.
 	if !m.IsRemote() && !m.locked && m.path == prepared.LocalCachePath {
 		cache = m.localCacheRevision
+		cache.excludedFromModel = true
 	}
 	m.model = prepared.Model
 	m.config = prepared.Config

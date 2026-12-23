@@ -52,6 +52,11 @@ func (m *Manager) setupRemoteBinding(localPath string, client webdav.Client, pat
 	if cache.target == "" {
 		return ErrUnverifiedLocalVault
 	}
+	if cache.excludedFromModel {
+		// Knowing which file to replace is not evidence that the remote
+		// model includes its committed edits or uses its master key.
+		return fmt.Errorf("%w: open the local vault directly before reconfiguring remote sync", ErrUnverifiedLocalVault)
+	}
 	if err := cache.check(localPath); err != nil {
 		return fmt.Errorf("%w: %w", ErrUnverifiedLocalVault, err)
 	}

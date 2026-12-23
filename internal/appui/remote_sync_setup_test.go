@@ -446,14 +446,30 @@ func TestRemoteSetupPreflightDoesNotChangeAdvancedPushOrPull(t *testing.T) {
 	}
 }
 
-func TestRemoteSetupChangesDirectTargetWithoutWritingToOldTarget(t *testing.T) {
+func TestRemoteSetupRequiresLocalReopenToPreserveCommittedCacheEdits(t *testing.T) {
 	router := newSetupMemoryPeer(t)
 	u, _, key, path := newRemoteSetupTestUI(t, "desktop")
+	u.syncSetupAutomatic.Value = false
 	const miragePath = "/vaults/Mirage.kdbx"
 	bellagio, mirage := new(setupMemoryPeer), &setupMemoryPeer{getETagOnly: true}
 	router.routes = map[string]*setupMemoryPeer{"/Bellagio" + setupTestPath: bellagio, "/Bellagio" + miragePath: mirage}
 	if err := u.remoteSyncSetupAction(); err != nil {
 		t.Fatalf("setup(Bellagio) = %v, want success", err)
+	}
+	var local session.Manager
+	if err := local.Open(path, key); err != nil {
+		t.Fatalf("Open(Bellagio cache) = %v, want success", err)
+	}
+	model, err := local.Current()
+	if err != nil {
+		t.Fatalf("Current(Bellagio cache) = %v, want success", err)
+	}
+	const localID = "livingston"
+	const localTitle = "Livingston's local-only rehearsal"
+	model.Entries = append(model.Entries, vault.Entry{ID: localID, Title: localTitle, Path: []string{"Root", "Crew"}})
+	local.Replace(model)
+	if err := local.Save(); err != nil {
+		t.Fatalf("Save(Bellagio cache with local-only entry) = %v, want success", err)
 	}
 	// Open the direct session through the saved cache, as on a later launch.
 	u.switchToLifecycleSelection("remote")
@@ -465,6 +481,14 @@ func TestRemoteSetupChangesDirectTargetWithoutWritingToOldTarget(t *testing.T) {
 	if !manager.IsRemote() || manager.LocalVaultPath() != path {
 		t.Fatal("open(Bellagio saved remote) did not activate a direct session with its cache")
 	}
+	direct, err := manager.Current()
+	if err != nil {
+		t.Fatalf("Current(Bellagio direct) = %v, want success", err)
+	}
+	if _, err := direct.EntryByID(localID); err == nil {
+		t.Fatal("EntryByID(Livingston in Bellagio direct) succeeded, want cache-only entry absent")
+	}
+	direct = direct.Clone()
 	oldImage := bytes.Clone(bellagio.image)
 	oldRequests := len(bellagio.requests)
 	mirage.image = bytes.Clone(oldImage)
@@ -472,6 +496,34 @@ func TestRemoteSetupChangesDirectTargetWithoutWritingToOldTarget(t *testing.T) {
 	u.openRemoteSyncSetupDialog()
 	u.syncRemotePath.SetText(miragePath)
 	const mirageToken = "Mirage recon pass"
+	u.syncRemotePassword.SetText(mirageToken)
+	cacheBefore := readRemoteSetupTestFile(t, path)
+	recentsBefore := readRemoteSetupTestFile(t, u.recentRemotesPath)
+	bindingBefore, _ := u.selectedVaultRemoteBinding()
+	if err := u.remoteSyncSetupAction(); err == nil || !strings.Contains(err.Error(), "open the local vault directly") {
+		t.Fatalf("setup(Bellagio direct to Mirage) = %v, want explicit local reopen guidance", err)
+	}
+	current, err := manager.Current()
+	binding, _ := u.selectedVaultRemoteBinding()
+	if len(bellagio.requests) != oldRequests || len(mirage.requests) != 0 ||
+		!bytes.Equal(bellagio.image, oldImage) || !bytes.Equal(mirage.image, oldImage) ||
+		!bytes.Equal(readRemoteSetupTestFile(t, path), cacheBefore) ||
+		!bytes.Equal(readRemoteSetupTestFile(t, u.recentRemotesPath), recentsBefore) ||
+		err != nil || !reflect.DeepEqual(current, direct) || binding != bindingBefore || !manager.IsRemote() {
+		t.Error("setup(Bellagio direct to Mirage) changed requests, vault data, recents, binding, or live session; want no side effects")
+	}
+
+	u.switchToLifecycleSelection("local")
+	u.setSelectedVaultPath(path)
+	u.masterPassword.SetText(key.Password)
+	u.startOpenVaultAction()
+	u.applyBackgroundResult(waitForBackgroundResult(t, u))
+	manager = u.state.Session.(*session.Manager)
+	if manager.IsRemote() || manager.LocalVaultPath() != path {
+		t.Fatal("open local(Bellagio cache) did not activate a local session")
+	}
+	u.openRemoteSyncSetupDialog()
+	u.syncRemotePath.SetText(miragePath)
 	u.syncRemotePassword.SetText(mirageToken)
 	if err := u.remoteSyncSetupAction(); err != nil {
 		t.Fatalf("setup(Bellagio to Mirage) = %v, want success", err)
@@ -500,6 +552,20 @@ func TestRemoteSetupChangesDirectTargetWithoutWritingToOldTarget(t *testing.T) {
 	}
 	if len(bellagio.requests) != oldRequests || !bytes.Equal(bellagio.image, oldImage) {
 		t.Error("setup(Bellagio to Mirage) or following Save touched the previous Bellagio target")
+	}
+	for name, image := range map[string][]byte{
+		"Bellagio cache": readRemoteSetupTestFile(t, path),
+		"Mirage peer":    mirage.image,
+	} {
+		reopened, err := vault.LoadKDBXWithKey(bytes.NewReader(image), key)
+		if err != nil {
+			t.Errorf("decode(%s) = %v, want success", name, err)
+			continue
+		}
+		entry, err := reopened.EntryByID(localID)
+		if err != nil || entry.Title != localTitle {
+			t.Errorf("EntryByID(Livingston in %s) did not retain the committed cache-only entry", name)
+		}
 	}
 }
 

@@ -14,6 +14,9 @@ import (
 type localVaultRevision struct {
 	target string
 	image  []byte
+	// Excluded by a direct remote open: the file identity is known, but
+	// the current model and merge baseline came from the remote alone.
+	excludedFromModel bool
 }
 
 func localVaultParent(path string) string {
