@@ -1,13 +1,77 @@
 package session
 
 import (
+	"bytes"
 	"errors"
+	"os"
 	"path/filepath"
 	"slices"
 	"testing"
 
 	"git.julianfamily.org/keepassgo/internal/vault"
 )
+
+func TestLocalSyncDoesNotTrustReplacementVaultForProfileDeletion(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "vault.kdbx")
+	key := vault.MasterKey{Password: "synthetic rehearsal"}
+	profile := vault.RemoteProfile{ID: "local", Name: "Local rehearsal"}
+	writeKDBXTestFile(t, path, vault.Model{RemoteProfiles: []vault.RemoteProfile{profile}}, key)
+	var current Manager
+	if err := current.Open(path, key); err != nil {
+		t.Fatal(err)
+	}
+	writeKDBXTestFile(t, path, vault.Model{}, key)
+	if err := current.Synchronize(); err != nil {
+		t.Fatal(err)
+	}
+	var reopened Manager
+	if err := reopened.Open(path, key); err != nil {
+		t.Fatal(err)
+	}
+	model, err := reopened.Current()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := model.RemoteProfileByID(profile.ID); got != profile || err != nil {
+		t.Errorf("profile after replacement sync = %v, %v; want preserved profile", got, err)
+	}
+}
+
+func TestProfileConflictLeavesLocalAndPeerImagesUntouched(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	path, other := filepath.Join(dir, "vault.kdbx"), filepath.Join(dir, "other.kdbx")
+	key := vault.MasterKey{Password: "synthetic rehearsal"}
+	profile := vault.RemoteProfile{ID: "conflicting", Name: "Local definition"}
+	different := vault.RemoteProfile{ID: profile.ID, Name: "Peer definition"}
+	writeKDBXTestFile(t, path, vault.Model{RemoteProfiles: []vault.RemoteProfile{profile}}, key)
+	writeKDBXTestFile(t, other, vault.Model{RemoteProfiles: []vault.RemoteProfile{profile, different}}, key)
+	read := func(path string) []byte {
+		t.Helper()
+		image, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return image
+	}
+	localImage, peerImage := read(path), read(other)
+	var current Manager
+	if err := current.Open(path, key); err != nil {
+		t.Fatal(err)
+	}
+	for _, sync := range []func(string) error{current.SynchronizeFromLocal, current.SynchronizeToLocal} {
+		if err := sync(other); !errors.Is(err, ErrRemoteProfileConflict) {
+			t.Fatalf("sync with inconsistent duplicate profiles = %v; want conflict", err)
+		}
+		if !bytes.Equal(read(path), localImage) || !bytes.Equal(read(other), peerImage) {
+			t.Fatal("sync changed an image despite the profile conflict")
+		}
+		if !bytes.Equal(current.EncodedBytes(), localImage) {
+			t.Fatal("sync changed the current encoded image despite the profile conflict")
+		}
+	}
+}
 
 func TestExplicitFileSyncRetainsProfilesFromBothVaults(t *testing.T) {
 	t.Parallel()
