@@ -184,16 +184,18 @@ func TestMalformedProfileMetadataRejectsSyncBeforeWriting(t *testing.T) {
 	if err := current.Open(path, key); err != nil {
 		t.Fatal(err)
 	}
-	db.Content.Meta.CustomData[0].Value = "[{"
-	broken := encodeRehearsal(t, db)
-	if err := os.WriteFile(path, broken, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := current.Synchronize(); !errors.Is(err, vault.ErrRemoteProfileMetadata) {
-		t.Fatalf("synchronize malformed profile metadata = %v; want metadata error", err)
-	}
-	if got, err := os.ReadFile(path); err != nil || !bytes.Equal(got, broken) {
-		t.Fatalf("synchronize rewrote malformed image: read error %v", err)
+	for _, malformed := range []string{"[{", "[null]", "[{}]"} {
+		db.Content.Meta.CustomData[0].Value = malformed
+		broken := encodeRehearsal(t, db)
+		if err := os.WriteFile(path, broken, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := current.Synchronize(); !errors.Is(err, vault.ErrRemoteProfileMetadata) {
+			t.Fatalf("synchronize malformed profile metadata %q = %v; want metadata error", malformed, err)
+		}
+		if got, err := os.ReadFile(path); err != nil || !bytes.Equal(got, broken) {
+			t.Fatalf("synchronize rewrote malformed image %q: read error %v", malformed, err)
+		}
 	}
 }
 

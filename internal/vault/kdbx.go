@@ -832,13 +832,18 @@ func remoteProfilesFromMeta(meta *gokeepasslib.MetaData) ([]RemoteProfile, error
 		if item.Key != remoteProfilesKey {
 			continue
 		}
-		var profiles []RemoteProfile
+		var profiles []*RemoteProfile
 		if err := json.Unmarshal([]byte(item.Value), &profiles); err != nil || profiles == nil {
 			return nil, ErrRemoteProfileMetadata
 		}
 		// Retain repeated items so synchronization can reject an ambiguous
 		// ID instead of silently accepting the first definition.
-		all = append(all, profiles...)
+		for _, profile := range profiles {
+			if profile == nil || strings.TrimSpace(profile.ID) == "" {
+				return nil, ErrRemoteProfileMetadata
+			}
+			all = append(all, *profile)
+		}
 	}
 	return all, nil
 }
