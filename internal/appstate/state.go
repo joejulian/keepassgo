@@ -113,6 +113,10 @@ type RemoteBindableSession interface {
 	AdoptRemoteTarget(webdav.Client, string) error
 }
 
+type remoteBindingRemover interface {
+	RemoveRemoteBinding(localPath, profileID, credentialID string) error
+}
+
 type WarningSession interface {
 	ConsumeWarning() string
 }
@@ -1541,22 +1545,15 @@ func (s *State) RestoreRemoteProfile(profile vault.RemoteProfile) error {
 }
 
 func (s *State) RemoveRemoteBinding(binding RemoteBinding) error {
-	session, ok := s.Session.(MutableSession)
+	session, ok := s.Session.(remoteBindingRemover)
 	if !ok {
-		return fmt.Errorf("session is not mutable")
+		return fmt.Errorf("session cannot stop remote sync")
 	}
-
-	model, err := session.Current()
-	if err != nil {
+	if err := session.RemoveRemoteBinding(binding.LocalVaultPath, binding.RemoteProfileID, binding.CredentialEntryID); err != nil {
 		return err
 	}
-
-	if err := RemoveRemoteBinding(&model, binding); err != nil {
-		return err
-	}
-
-	session.Replace(model)
-	return s.markDirtyAndAutoSave()
+	s.Dirty = false
+	return nil
 }
 
 func (s *State) CreateGroup(name string) error {

@@ -256,39 +256,3 @@ func TestConfigureRemoteBindingValidatesNormalizedCredentialPath(t *testing.T) {
 		})
 	}
 }
-
-func TestRemoveRemoteBindingRemovesProfileAndCredentialsFromVault(t *testing.T) {
-	t.Parallel()
-
-	model := vault.Model{
-		Entries: []vault.Entry{{
-			ID:       "remote-creds-1",
-			Title:    "Bellagio WebDAV Sign-In",
-			Username: "linuscaldwell",
-			Password: "bellagio-pass-1",
-		}},
-		RemoteProfiles: []vault.RemoteProfile{{
-			ID:      "bellagio-webdav",
-			Name:    "Bellagio Vault",
-			Backend: vault.RemoteBackendWebDAV,
-			BaseURL: "https://dav.example.invalid/remote.php/dav",
-			Path:    "files/bellagio/keepass.kdbx",
-		}},
-	}
-
-	err := RemoveRemoteBinding(&model, RemoteBinding{
-		LocalVaultPath:    "/tmp/bellagio.kdbx",
-		RemoteProfileID:   "bellagio-webdav",
-		CredentialEntryID: "remote-creds-1",
-	})
-	if err != nil {
-		t.Fatalf("RemoveRemoteBinding() error = %v", err)
-	}
-
-	if got := len(model.RemoteProfiles); got != 0 {
-		t.Fatalf("len(RemoteProfiles) = %d, want 0", got)
-	}
-	if _, err := model.EntryByID("remote-creds-1"); !errors.Is(err, vault.ErrEntryNotFound) {
-		t.Fatalf("EntryByID(remote-creds-1) error = %v, want ErrEntryNotFound", err)
-	}
-}

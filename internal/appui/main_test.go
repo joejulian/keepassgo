@@ -7863,6 +7863,11 @@ func TestUIRemoveSelectedRemoteBindingActionClearsVaultBindingAndRecentRefs(t *t
 	})
 	u.masterPassword.SetText(key.Password)
 	u.vaultPath.SetText(currentPath)
+	if err := u.openVaultAction(); err != nil {
+		t.Fatalf("openVaultAction() error = %v", err)
+	}
+	// Add the automatic association after open so this test only exercises
+	// the offline stop action, not its separate sync-on-open behavior.
 	u.recentRemotes = []recentRemoteRecord{{
 		BaseURL:           "https://dav.example.invalid/remote.php/dav",
 		Path:              "files/bellagio/keepass.kdbx",
@@ -7871,9 +7876,7 @@ func TestUIRemoveSelectedRemoteBindingActionClearsVaultBindingAndRecentRefs(t *t
 		CredentialEntryID: "remote-creds-1",
 		SyncMode:          string(appstate.SyncModeAutomaticOnOpenSave),
 	}}
-	if err := u.openVaultAction(); err != nil {
-		t.Fatalf("openVaultAction() error = %v", err)
-	}
+	u.syncSavedRemoteBindingSelection()
 
 	if err := u.removeSelectedRemoteBindingAction(); err != nil {
 		t.Fatalf("removeSelectedRemoteBindingAction() error = %v", err)
@@ -7916,8 +7919,10 @@ func TestUIRemoveSelectedRemoteBindingActionClearsVaultBindingAndRecentRefs(t *t
 	if got := len(reopened.availableRemoteProfiles()); got != 0 {
 		t.Fatalf("len(reopened.availableRemoteProfiles()) = %d, want 0", got)
 	}
-	if got := len(reopened.availableRemoteCredentialEntries()); got != 0 {
-		t.Fatalf("len(reopened.availableRemoteCredentialEntries()) = %d, want 0", got)
+	if model, err := reopened.state.Session.Current(); err != nil {
+		t.Fatal(err)
+	} else if _, err := model.EntryByID("remote-creds-1"); err != nil {
+		t.Errorf("EntryByID(remote-creds-1) = %v, want original sign-in entry", err)
 	}
 }
 

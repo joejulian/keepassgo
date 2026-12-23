@@ -45,11 +45,13 @@ type Manager struct {
 	remoteVersion webdav.Version
 	// An adopted push uses conditional writes even if the server only
 	// supplies an ETag on GET.
-	requireRemoteETag bool
-	lastRemotePush    *remotePushRevision
-	warning           string
-	syncDraftID       string
-	syncTemplate      bool
+	requireRemoteETag  bool
+	lastRemotePush     *remotePushRevision
+	localCachePath     string
+	localCacheRevision localVaultRevision
+	warning            string
+	syncDraftID        string
+	syncTemplate       bool
 }
 
 // A successful push is a common revision for its target, even if setup
@@ -79,7 +81,9 @@ type PreparedRemoteOpen struct {
 	Encoded       []byte
 	VaultRoot     string
 	RemoteVersion webdav.Version
-	Warning       string
+	// LocalCachePath is set by callers that resolved the target from an opened local cache.
+	LocalCachePath string
+	Warning        string
 }
 
 type PreparedUnlock struct {
@@ -252,6 +256,8 @@ func (m *Manager) Create(model vault.Model, key vault.MasterKey) error {
 	m.encoded = encoded.Bytes()
 	m.baseline = nil
 	m.lastRemotePush = nil
+	m.localCachePath = ""
+	m.localCacheRevision = localVaultRevision{}
 	m.locked = false
 	m.warning = ""
 	return nil
@@ -263,6 +269,15 @@ func (m *Manager) HasVault() bool {
 
 func (m *Manager) HasSaveTarget() bool {
 	return m.path != "" || (m.remoteClient != nil && m.remotePath != "")
+}
+
+// LocalVaultPath identifies the local file associated with the current vault.
+// An adopted session keeps its original cache even if SaveAs writes another copy.
+func (m *Manager) LocalVaultPath() string {
+	if m.localCachePath != "" {
+		return m.localCachePath
+	}
+	return m.path
 }
 
 func (m *Manager) EncodedBytes() []byte {
@@ -660,6 +675,10 @@ func (m *Manager) AdoptRemoteTarget(client webdav.Client, path string) error {
 	if pushed == nil || pushed.baseURL != client.BaseURL || pushed.path != path || pushed.username != client.Username {
 		return fmt.Errorf("cannot adopt remote %s without a matching successful push", path)
 	}
+	if !m.IsRemote() {
+		m.localCacheRevision = captureLocalVaultRevision(m.path, m.baseline)
+	}
+	m.localCachePath = m.LocalVaultPath()
 	m.remoteClient = &client
 	m.remotePath = path
 	m.remoteVersion = pushed.version
@@ -966,11 +985,7 @@ func (m *Manager) ApplyPreparedLocalOpen(prepared PreparedLocalOpen) {
 	m.setPersistedBytes(prepared.Encoded)
 	m.locked = false
 	m.quickLocked = false
-	m.remoteClient = nil
-	m.remotePath = ""
-	m.remoteVersion = webdav.Version{}
-	m.requireRemoteETag = false
-	m.lastRemotePush = nil
+	m.clearRemoteTarget()
 	m.warning = prepared.Warning
 }
 
@@ -982,12 +997,12 @@ func (m *Manager) ApplyPreparedRemoteOpen(prepared PreparedRemoteOpen) {
 	m.setPersistedBytes(prepared.Encoded)
 	m.locked = false
 	m.quickLocked = false
+	m.clearRemoteTarget()
 	m.remoteClient = &prepared.Client
 	m.remotePath = prepared.Path
 	m.remoteVersion = prepared.RemoteVersion
-	m.requireRemoteETag = false
-	m.lastRemotePush = nil
 	m.path = ""
+	m.localCachePath = prepared.LocalCachePath
 	m.warning = prepared.Warning
 }
 

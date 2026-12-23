@@ -1112,16 +1112,12 @@ func (u *ui) saveCurrentRemoteBindingAction() error {
 func (u *ui) stripRecentRemoteBinding(binding appstate.RemoteBinding) {
 	localPath := strings.TrimSpace(binding.LocalVaultPath)
 	profileID := strings.TrimSpace(binding.RemoteProfileID)
-	credentialID := strings.TrimSpace(binding.CredentialEntryID)
 	for i := range u.recentRemotes {
 		record := &u.recentRemotes[i]
 		if strings.TrimSpace(record.LocalVaultPath) != localPath {
 			continue
 		}
 		if strings.TrimSpace(record.RemoteProfileID) != profileID {
-			continue
-		}
-		if strings.TrimSpace(record.CredentialEntryID) != credentialID {
 			continue
 		}
 		record.LocalVaultPath = ""
@@ -1139,10 +1135,8 @@ func (u *ui) removeSelectedRemoteBindingAction() error {
 	if err := u.state.RemoveRemoteBinding(binding); err != nil {
 		return err
 	}
-	if err := u.state.Save(); err != nil {
-		return err
-	}
 	u.stripRecentRemoteBinding(binding)
+	u.saveRecentRemotes()
 	u.selectedVaultRemoteProfileID = ""
 	u.selectedVaultRemoteCredentialEntryID = ""
 	u.selectedVaultRemoteSyncMode = appstate.SyncModeManual
@@ -1684,7 +1678,7 @@ func (u *ui) syncAutofillCache() {
 
 func suppressStatusMessage(label string) bool {
 	switch strings.TrimSpace(label) {
-	case "open vault", "open remote vault", "save entry", "save template":
+	case "open vault", "open remote vault", "save entry", "save template", "remove remote sync binding":
 		return true
 	default:
 		return false

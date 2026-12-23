@@ -1631,7 +1631,7 @@ func TestConfigureRemoteBindingRequiresMutableSession(t *testing.T) {
 	}
 }
 
-func TestRemoveRemoteBindingRemovesVaultDataAndMarksDirty(t *testing.T) {
+func TestRemoveRemoteBindingDoesNotMutateSessionWithoutDetachSupport(t *testing.T) {
 	t.Parallel()
 
 	sess := &mutableStubSession{model: vault.Model{
@@ -1656,18 +1656,18 @@ func TestRemoveRemoteBindingRemovesVaultDataAndMarksDirty(t *testing.T) {
 		RemoteProfileID:   "bellagio-webdav",
 		CredentialEntryID: "remote-creds-1",
 	})
-	if err != nil {
-		t.Fatalf("RemoveRemoteBinding() error = %v", err)
+	if err == nil {
+		t.Fatal("RemoveRemoteBinding() succeeded without session detach support")
 	}
 
-	if !state.Dirty {
-		t.Fatal("Dirty = false, want true after RemoveRemoteBinding")
+	if state.Dirty {
+		t.Error("Dirty = true, want false after unsupported RemoveRemoteBinding")
 	}
-	if got := len(sess.model.RemoteProfiles); got != 0 {
-		t.Fatalf("len(RemoteProfiles) = %d, want 0", got)
+	if got := len(sess.model.RemoteProfiles); got != 1 {
+		t.Errorf("len(RemoteProfiles) = %d, want original profile after unsupported RemoveRemoteBinding", got)
 	}
-	if _, err := sess.model.EntryByID("remote-creds-1"); !errors.Is(err, vault.ErrEntryNotFound) {
-		t.Fatalf("EntryByID(remote-creds-1) error = %v, want ErrEntryNotFound", err)
+	if _, err := sess.model.EntryByID("remote-creds-1"); err != nil {
+		t.Errorf("EntryByID(remote-creds-1) = %v, want original sign-in entry", err)
 	}
 }
 
