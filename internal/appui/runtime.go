@@ -217,9 +217,10 @@ func runFilePicker(name string, args ...string) (string, error) {
 func isPickerCancelDiagnostic(output []byte) bool {
 	for line := range strings.SplitSeq(string(output), "\n") {
 		line = strings.TrimSpace(line)
-		if line != "" && !strings.Contains(line, "warning:") &&
-			!strings.Contains(line, "-WARNING") && !strings.Contains(line, "-DEBUG:") &&
-			!(strings.HasPrefix(line, "Gtk-Message:") && strings.Contains(line, "GtkDialog mapped without a transient parent")) {
+		switch {
+		case line == "", strings.Contains(line, "warning:"), strings.Contains(line, "-WARNING"), strings.Contains(line, "-DEBUG:"):
+		case strings.HasPrefix(line, "Gtk-Message:") && strings.Contains(line, "GtkDialog mapped without a transient parent"):
+		default:
 			return false
 		}
 	}
