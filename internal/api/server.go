@@ -1585,20 +1585,17 @@ func hasPolicyRule(rules []apitokens.PolicyRule, target apitokens.PolicyRule) bo
 }
 
 func evaluateAuthorization(model vault.Model, token apitokens.Token, op apitokens.Operation, resource apitokens.Resource) apitokens.Decision {
-	return apitokens.Evaluate(canonicalizeTokenForAuthorization(model, token), op, canonicalizeAuthorizationResource(model, resource))
+	return evaluateAuthorizationWithRoot(vaultview.VaultRoot(model).ToPhysicalPath(nil), token, op, resource)
 }
 
-func canonicalizeTokenForAuthorization(model vault.Model, token apitokens.Token) apitokens.Token {
+func evaluateAuthorizationWithRoot(root []string, token apitokens.Token, op apitokens.Operation, resource apitokens.Resource) apitokens.Decision {
 	token.Policies = append([]apitokens.PolicyRule(nil), token.Policies...)
 	for i := range token.Policies {
-		token.Policies[i].Resource = canonicalizeAuthorizationResource(model, token.Policies[i].Resource)
+		rule := &token.Policies[i]
+		rule.Resource.Path = canonicalAuthorizationPathWithRoot(rule.Resource.Path, root)
 	}
-	return token
-}
-
-func canonicalizeAuthorizationResource(model vault.Model, resource apitokens.Resource) apitokens.Resource {
-	resource.Path = canonicalAuthorizationPath(model, resource.Path)
-	return resource
+	resource.Path = canonicalAuthorizationPathWithRoot(resource.Path, root)
+	return apitokens.Evaluate(token, op, resource)
 }
 
 func displayAuthorizationResource(model vault.Model, resource apitokens.Resource) apitokens.Resource {
@@ -1615,7 +1612,7 @@ func displayAuthorizationResource(model vault.Model, resource apitokens.Resource
 	return resource
 }
 
-func canonicalAuthorizationPath(model vault.Model, path []string) []string {
+func canonicalAuthorizationPathWithRoot(path, root []string) []string {
 	if len(path) == 0 {
 		return nil
 	}
@@ -1626,12 +1623,12 @@ func canonicalAuthorizationPath(model vault.Model, path []string) []string {
 		if len(path) > 1 && (path[1] == "Templates" || path[1] == "API Tokens") {
 			return append([]string(nil), path...)
 		}
-		return vaultview.VaultRoot(model).ToPhysicalPath(path[1:])
+		return append(slices.Clone(root), path[1:]...)
 	}
 	if path[0] == "Templates" || path[0] == "API Tokens" {
 		return append([]string(nil), path...)
 	}
-	return vaultview.VaultRoot(model).ToPhysicalPath(path)
+	return append(slices.Clone(root), path...)
 }
 
 func displayAuthorizationPath(path []string) []string {

@@ -82,6 +82,14 @@ type Snapshot struct {
 	Locked  bool
 	Dirty   bool
 	Model   FrozenModel
+
+	retiredFrom Version
+}
+
+// RetiredFrom reports whether Retire produced this snapshot directly from
+// version. It does not distinguish locking an attachment from detaching it.
+func (s Snapshot) RetiredFrom(version Version) bool {
+	return s.Locked && version != (Version{}) && s.retiredFrom == version
 }
 
 // Update is prepared outside the owner lock. Reuse the snapshot's FrozenModel
@@ -153,6 +161,7 @@ func (o *Owner) Retire(ctx context.Context, expected Version) error {
 		return err
 	}
 	o.transition(true, Update{Dirty: o.current.Dirty})
+	o.current.retiredFrom = expected
 	return nil
 }
 

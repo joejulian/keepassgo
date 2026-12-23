@@ -47,6 +47,27 @@ Keep owner reservation and post-publication handling in the prepared-save
 caller. Do not route create/import (which must not overwrite) or live save
 callers through this seam as part of the rebase.
 
+## Hosted API boundary
+
+The dormant [API boundary](../internal/api/hosted.go) pairs model and authorization
+data from one owner publication. The request continuation carries the full
+version across an approval wait. The dispatcher must check that version again
+at admission. The continuation's preflight check cannot fence a queued call.
+
+A lock of the same attachment retains the token verifiers, token policies,
+root mapping, and status count in process memory. It retains no decoded vault,
+plaintext bearer, or master key. Detach and shutdown discard the authorization
+view. Attach and unlock publish a fresh view from the new model.
+
+Use the existing bearer checks for locked status and the existing manage-vault
+policy for locked unlock. Apply expiry, revocation, deny rules, and prompts
+without a locked-state exception. Keep the verifier view out of persistence and
+logs. Never persist an approval rule by replacing the locked manager's model:
+that replacement clears its locked flag. Before cutover, define the locked
+prompt UI for remembered outcomes. Offer an explicit one-time decision instead
+of silently treating a remembered decision as one-time. Preserve persistent
+denial semantics wherever you offer a remembered denial.
+
 ## Next integration
 
 1. In [the Gio event loop](../internal/appui/runtime.go), make the dispatcher
@@ -59,16 +80,17 @@ callers through this seam as part of the rebase.
    UI mutation through this boundary. Do not publish from a blind frame poll.
 2. In [`api.StartHost`](../internal/api/host.go), replace the captured startup
    lifecycle, `DirtyProvider`, and `lastModel` mirror with a hosted adapter
-   to that dispatcher and its snapshots. Remove
+   to that dispatcher and its snapshots. The current constructor still uses
+   the legacy path. Move all handlers together, including implicit approval-rule
+   writes, status, and clipboard effects. Remove
    [`syncHostedAPI`](../internal/appui/app.go) and the RPC-to-UI dirty
    callback when this adapter takes over. Hosted reads and authorization must
    start from the same publication. Across prompts or approvals retain the
    version and target, then revalidate before applying a mutation or returning
-   sensitive results. The current
-   [`authenticateRequest`](../internal/api/server.go) reads tokens even when
-   locked; decide how to preserve authorized locked status/unlock without
-   keeping the old decoded vault or weakening authorization. Do not point only
-   some RPCs at the new owner while others can still touch the live manager.
+   sensitive results. Recheck token expiry after a wait. Preserve target
+   identity for remembered decisions when an approval-rule write advances the
+   publication. Do not add a hosted constructor until every handler uses the
+   boundary.
 3. Wire the prepared local save above and split the remaining lifecycle and
    persistence operations at the [session prepare/apply seam](../internal/session/session.go). From the
    dispatcher, capture the checked version, reserve before starting an unlocked
