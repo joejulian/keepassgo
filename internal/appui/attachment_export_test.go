@@ -117,7 +117,7 @@ func TestAndroidAttachmentExportFromReadOnlyPanel(t *testing.T) {
 			t.Fatal("read-only attachment panel without selection shows a save action, want no action")
 		}
 	}
-	u.selectAttachmentRow(name)
+	u.selectAttachmentRow(layout.Context{}, name)
 	var button image.Rectangle
 	var warning image.Rectangle
 	for _, node := range frame() {
@@ -171,7 +171,7 @@ func TestAndroidAttachmentExportExactRoundTrip(t *testing.T) {
 		pickerName <- name
 		return doc, nil
 	}
-	u.selectAttachmentRow(exact)
+	u.selectAttachmentRow(layout.Context{}, exact)
 	if got := u.attachmentName.Text(); got != alias || !u.attachmentRowSelected(exact) || u.attachmentRowSelected(alias) {
 		t.Fatalf("Android row selection for %q with editor text %q did not distinguish %q", exact, got, alias)
 	}
@@ -206,6 +206,17 @@ func TestAndroidAttachmentExportExactRoundTrip(t *testing.T) {
 	if u.state.StatusMessage != "Attachment saved as a new document." || u.state.ErrorMessage != "" {
 		t.Errorf("completed export status = %q, error = %q", u.state.StatusMessage, u.state.ErrorMessage)
 	}
+	u.attachmentName.SetText("Tess's decoy.bin")
+	u.exportAttachment.Click()
+	u.handleAttachmentAndCopyClicks(layout.Context{})
+	if u.attachmentExport != nil || u.state.ErrorMessage != "Select an attachment row first." {
+		t.Errorf("export after editing the selected name: pending=%t, error=%q; want no picker and a row-selection error",
+			u.attachmentExport != nil, u.state.ErrorMessage)
+	}
+	if u.state.StatusMessage != "" || !u.statusExpiresAt.IsZero() {
+		t.Errorf("export after editing the selected name: status=%q, expiry=%v; want no previous success status or expiry",
+			u.state.StatusMessage, u.statusExpiresAt)
+	}
 }
 
 func TestAndroidAttachmentExportLockInputWinsOverReadyPicker(t *testing.T) {
@@ -215,7 +226,7 @@ func TestAndroidAttachmentExportLockInputWinsOverReadyPicker(t *testing.T) {
 	u.chooseAttachmentExport = func(context.Context, string) (attachmentExportDocument, error) {
 		return doc, nil
 	}
-	u.selectAttachmentRow(name)
+	u.selectAttachmentRow(layout.Context{}, name)
 	wakes := attachmentExportWakes(u)
 	u.startAttachmentExport()
 	waitForAttachmentExport(t, wakes)
@@ -241,18 +252,18 @@ func TestAndroidAttachmentExportRejectsStaleApproval(t *testing.T) {
 		name   string
 		change func(*ui, *uiSession)
 	}{
-		{name: "Reuben changes the attachment row", change: func(u *ui, _ *uiSession) { u.selectAttachmentRow(other) }},
+		{name: "Reuben changes the attachment row", change: func(u *ui, _ *uiSession) { u.selectAttachmentRow(layout.Context{}, other) }},
 		{name: "Reuben types a different name", change: func(u *ui, _ *uiSession) { u.attachmentName.SetText(other) }},
 		{name: "Reuben changes the entry", change: func(u *ui, _ *uiSession) { u.state.SelectedEntryID = "reuben-mansion" }},
 		{name: "Reuben switches vaults", change: func(u *ui, sess *uiSession) { u.state.Session = &uiSession{model: sess.model} }},
 		{name: "Reuben reopens the same editor", change: func(u *ui, _ *uiSession) {
 			u.rotateEntryEditors()
-			u.selectAttachmentRow(name)
+			u.selectAttachmentRow(layout.Context{}, name)
 		}},
 		{name: "Reuben has the same selection in a new editor generation", change: func(u *ui, _ *uiSession) {
 			editors := newEntryEditors()
 			editors.attachmentName.SetText(u.attachmentName.Text())
-			editors.attachmentExportRow = u.attachmentExportRow
+			editors.attachmentSelection = u.attachmentSelection
 			u.entryEditors = editors
 		}},
 		{name: "Reuben replaces the live bytes", change: func(_ *ui, sess *uiSession) {
@@ -270,7 +281,7 @@ func TestAndroidAttachmentExportRejectsStaleApproval(t *testing.T) {
 			u.chooseAttachmentExport = func(context.Context, string) (attachmentExportDocument, error) {
 				return doc, nil
 			}
-			u.selectAttachmentRow(name)
+			u.selectAttachmentRow(layout.Context{}, name)
 			wakes := attachmentExportWakes(u)
 			u.startAttachmentExport()
 			waitForAttachmentExport(t, wakes)
@@ -299,7 +310,7 @@ func TestAndroidAttachmentExportChecksSizeBeforePickerAndAllowsEmpty(t *testing.
 		picked <- name
 		return doc, nil
 	}
-	u.selectAttachmentRow(name)
+	u.selectAttachmentRow(layout.Context{}, name)
 	u.startAttachmentExport()
 	if u.attachmentExport != nil || u.state.ErrorMessage == "" {
 		t.Fatal("oversize attachment started a picker attempt or did not report the size limit")
@@ -326,7 +337,7 @@ func TestAndroidAttachmentExportBackIsQuiet(t *testing.T) {
 	u.chooseAttachmentExport = func(context.Context, string) (attachmentExportDocument, error) {
 		return nil, platform.ErrDocumentExportCancelled
 	}
-	u.selectAttachmentRow(name)
+	u.selectAttachmentRow(layout.Context{}, name)
 	wakes := attachmentExportWakes(u)
 	u.startAttachmentExport()
 	waitForAttachmentExport(t, wakes)
@@ -347,7 +358,7 @@ func TestAndroidAttachmentExportDiscardsPickerThatReturnsAfterVaultSwitch(t *tes
 		<-ctx.Done()
 		return doc, nil
 	}
-	u.selectAttachmentRow(name)
+	u.selectAttachmentRow(layout.Context{}, name)
 	wakes := attachmentExportWakes(u)
 	u.startAttachmentExport()
 	waitForAttachmentExport(t, launched)
@@ -372,7 +383,7 @@ func TestAndroidAttachmentExportDoesNotRetryProviderFailure(t *testing.T) {
 		picked++
 		return doc, nil
 	}
-	u.selectAttachmentRow(name)
+	u.selectAttachmentRow(layout.Context{}, name)
 	wakes := attachmentExportWakes(u)
 	u.startAttachmentExport()
 	waitForAttachmentExport(t, wakes)
@@ -392,7 +403,7 @@ func TestAndroidAttachmentExportCancelsInFlightWrite(t *testing.T) {
 	u.chooseAttachmentExport = func(context.Context, string) (attachmentExportDocument, error) {
 		return doc, nil
 	}
-	u.selectAttachmentRow(name)
+	u.selectAttachmentRow(layout.Context{}, name)
 	wakes := attachmentExportWakes(u)
 	u.startAttachmentExport()
 	waitForAttachmentExport(t, wakes)

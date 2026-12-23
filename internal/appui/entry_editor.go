@@ -9,35 +9,50 @@ import (
 	"strings"
 
 	"gioui.org/widget"
+	"git.julianfamily.org/keepassgo/internal/appstate"
 	"git.julianfamily.org/keepassgo/internal/clipboard"
 	"git.julianfamily.org/keepassgo/internal/passwords"
 	"git.julianfamily.org/keepassgo/internal/vault"
 )
 
-func (u *ui) attachmentInput() (string, []byte, error) {
+func (u *ui) attachmentMutationKey() (string, error) {
+	if u.chooseAttachmentExport != nil {
+		name, ok := u.selectedAttachmentRowKey()
+		if !ok {
+			return "", fmt.Errorf("select an attachment row first")
+		}
+		// Mutations operate only on the live entries, not the other views.
+		if u.state.Section != appstate.SectionEntries {
+			return "", fmt.Errorf("attachments can only be changed on an active entry")
+		}
+		return name, nil
+	}
 	name := strings.TrimSpace(u.attachmentName.Text())
 	if name == "" {
-		return "", nil, fmt.Errorf("attachment name is required")
+		return "", fmt.Errorf("attachment name is required")
 	}
+	return name, nil
+}
 
+func (u *ui) readAttachmentInput() ([]byte, error) {
 	path := strings.TrimSpace(u.attachmentPath.Text())
 	if path == "" {
-		return "", nil, fmt.Errorf("attachment path is required")
+		return nil, fmt.Errorf("attachment path is required")
 	}
 
 	info, err := os.Stat(path)
 	if err != nil {
-		return "", nil, fmt.Errorf("stat attachment: %w", err)
+		return nil, fmt.Errorf("stat attachment: %w", err)
 	}
 	if info.Size() > maxAttachmentBytes {
-		return "", nil, fmt.Errorf("attachment too large: %d bytes exceeds %d byte limit", info.Size(), maxAttachmentBytes)
+		return nil, fmt.Errorf("attachment too large: %d bytes exceeds %d byte limit", info.Size(), maxAttachmentBytes)
 	}
 
 	content, err := os.ReadFile(path)
 	if err != nil {
-		return "", nil, fmt.Errorf("read attachment: %w", err)
+		return nil, fmt.Errorf("read attachment: %w", err)
 	}
-	return name, content, nil
+	return content, nil
 }
 
 func (u *ui) loadSelectedEntryIntoEditor() {
@@ -382,7 +397,11 @@ func (u *ui) addAttachmentAction() error {
 	if u.hasUnsavedEntryChanges() {
 		return fmt.Errorf("save or cancel the entry draft before adding an attachment")
 	}
-	name, content, err := u.attachmentInput()
+	name := strings.TrimSpace(u.attachmentName.Text())
+	if name == "" {
+		return fmt.Errorf("attachment name is required")
+	}
+	content, err := u.readAttachmentInput()
 	if err != nil {
 		return err
 	}
@@ -399,7 +418,11 @@ func (u *ui) replaceAttachmentAction() error {
 	if u.hasUnsavedEntryChanges() {
 		return fmt.Errorf("save or cancel the entry draft before replacing an attachment")
 	}
-	name, content, err := u.attachmentInput()
+	name, err := u.attachmentMutationKey()
+	if err != nil {
+		return err
+	}
+	content, err := u.readAttachmentInput()
 	if err != nil {
 		return err
 	}
@@ -438,9 +461,9 @@ func (u *ui) removeAttachmentAction() error {
 	if u.hasUnsavedEntryChanges() {
 		return fmt.Errorf("save or cancel the entry draft before removing an attachment")
 	}
-	name := strings.TrimSpace(u.attachmentName.Text())
-	if name == "" {
-		return fmt.Errorf("attachment name is required")
+	name, err := u.attachmentMutationKey()
+	if err != nil {
+		return err
 	}
 
 	if err := u.state.DeleteAttachmentFromSelectedEntry(name); err != nil {
@@ -601,12 +624,18 @@ func (u *ui) attachmentActionSummary() string {
 		return "No attachments yet. Add one below to store a file with this entry."
 	}
 	if u.chooseAttachmentExport != nil {
-		if name, ok := u.selectedAttachmentExportKey(); ok {
+		if name, ok := u.selectedAttachmentRowKey(); ok {
 			for _, item := range items {
 				if name == item.Name {
+					if u.editingEntry {
+						return fmt.Sprintf("Selected attachment %q. Replace, export, or remove it below.", name)
+					}
 					return fmt.Sprintf("Selected attachment %q. Choose Save a new document to export it.", name)
 				}
 			}
+		}
+		if u.editingEntry {
+			return "Select an attachment row to replace, export, or remove it."
 		}
 		return "Select an attachment to export it."
 	}

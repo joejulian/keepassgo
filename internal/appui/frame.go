@@ -1509,7 +1509,13 @@ func (u *ui) handleEntryInputUpdates(gtx layout.Context) entrySelectionCopy {
 			switch event.(type) {
 			case widget.CopySelectionEvent:
 				selectionCopy = u.captureEntrySelectionCopy(editor)
-			case widget.ChangeEvent, widget.SelectEvent:
+			case widget.ChangeEvent:
+				if editor == &u.attachmentName {
+					u.attachmentSelection = attachmentRowSelection{}
+					u.cancelAttachmentExport()
+				}
+				fallthrough
+			case widget.SelectEvent:
 				// The range can return to the same endpoints after new input.
 				if selectionCopy.editor == editor {
 					selectionCopy = entrySelectionCopy{}

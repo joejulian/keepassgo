@@ -630,7 +630,7 @@ func (u *ui) attachmentList(gtx layout.Context) layout.Dimensions {
 			click := u.attachmentRowClick(i, itemName)
 			children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 				for click.Clicked(gtx) {
-					u.selectAttachmentRow(itemName)
+					u.selectAttachmentRow(gtx, itemName)
 				}
 				return click.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 					return layout.Stack{}.Layout(gtx,

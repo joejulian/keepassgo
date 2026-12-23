@@ -24,8 +24,8 @@ type entryEditors struct {
 	detailTags, detailNotes, detailPasswordSelection            widget.Editor
 	historyIndex, attachmentName, attachmentPath                widget.Editor
 	exportAttachmentPath                                        widget.Editor
-	attachmentExportRow                                         attachmentExportRow
-	attachmentExportRowClicks                                   map[string]*widget.Clickable
+	attachmentSelection                                         attachmentRowSelection
+	attachmentRowClicks                                         map[string]*widget.Clickable
 	detailCustomFields                                          map[string]*widget.Editor
 	customFieldKeys, customFieldValues                          []*widget.Editor
 	toggleEntryEditPassword                                     widget.Clickable

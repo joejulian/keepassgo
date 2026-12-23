@@ -3025,7 +3025,7 @@ func (u *ui) attachmentSummaryPanel(gtx layout.Context) layout.Dimensions {
 							click := u.attachmentRowClick(i, name)
 							children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 								for click.Clicked(gtx) {
-									u.selectAttachmentRow(name)
+									u.selectAttachmentRow(gtx, name)
 								}
 								return click.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 									return layout.Stack{}.Layout(gtx,
@@ -3090,7 +3090,7 @@ func (u *ui) attachmentSummaryExport(gtx layout.Context, items []attachmentItem)
 	if u.chooseAttachmentExport == nil {
 		return layout.Dimensions{}
 	}
-	name, selected := u.selectedAttachmentExportKey()
+	name, selected := u.selectedAttachmentRowKey()
 	if !selected || !slices.ContainsFunc(items, func(item attachmentItem) bool {
 		return item.Name == name
 	}) {

@@ -11,6 +11,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"gioui.org/layout"
 	"gioui.org/widget"
 	"git.julianfamily.org/keepassgo/internal/appstate"
 	"git.julianfamily.org/keepassgo/internal/appui/platform"
@@ -38,23 +39,32 @@ func chooseAttachmentDocument(ctx context.Context, name string) (attachmentExpor
 	return document, nil
 }
 
-// The single-line editor is presentation, not the Android export key.
+// The single-line editor is presentation, not the Android attachment key.
 // In particular it can make two distinct names look the same.
-type attachmentExportRow struct {
+type attachmentRowSelection struct {
 	name, displayed, entryID string
 	section                  appstate.Section
 }
 
-func (u *ui) selectAttachmentRow(name string) {
+func (u *ui) selectAttachmentRow(gtx layout.Context, name string) {
 	if u.chooseAttachmentExport == nil {
 		u.attachmentName.SetText(name)
 		return
 	}
-	if key, ok := u.selectedAttachmentExportKey(); !ok || key != name {
+	if key, ok := u.selectedAttachmentRowKey(); !ok || key != name {
 		u.cancelAttachmentExport()
 	}
 	u.attachmentName.SetText(name)
-	u.attachmentExportRow = attachmentExportRow{
+	// A row click runs after queued editor input has been handled. Consume
+	// the change from SetText before recording the row, so any later edit
+	// invalidates it even if Gio reports the same final text.
+	for {
+		event, ok := u.attachmentName.Update(gtx)
+		if _, changed := event.(widget.ChangeEvent); !ok || changed {
+			break
+		}
+	}
+	u.attachmentSelection = attachmentRowSelection{
 		name: name, displayed: u.attachmentName.Text(),
 		entryID: u.state.SelectedEntryID, section: u.state.Section,
 	}
@@ -63,11 +73,11 @@ func (u *ui) selectAttachmentRow(name string) {
 	}
 }
 
-func (u *ui) selectedAttachmentExportKey() (string, bool) {
-	row := u.attachmentExportRow
+func (u *ui) selectedAttachmentRowKey() (string, bool) {
+	row := u.attachmentSelection
 	if row.entryID == "" || row.entryID != u.state.SelectedEntryID ||
 		row.section != u.state.Section || row.displayed != u.attachmentName.Text() {
-		u.attachmentExportRow = attachmentExportRow{}
+		u.attachmentSelection = attachmentRowSelection{}
 		return "", false
 	}
 	return row.name, true
@@ -75,7 +85,7 @@ func (u *ui) selectedAttachmentExportKey() (string, bool) {
 
 func (u *ui) attachmentRowSelected(name string) bool {
 	if u.chooseAttachmentExport != nil {
-		key, ok := u.selectedAttachmentExportKey()
+		key, ok := u.selectedAttachmentRowKey()
 		return ok && key == name
 	}
 	return strings.TrimSpace(u.attachmentName.Text()) == name
@@ -93,13 +103,13 @@ func (u *ui) attachmentRowClick(index int, name string) *widget.Clickable {
 		return &u.attachmentClicks[index]
 	}
 	// Key the input tag by the exact row, not its position in a newly sorted list.
-	if u.attachmentExportRowClicks == nil {
-		u.attachmentExportRowClicks = make(map[string]*widget.Clickable)
+	if u.attachmentRowClicks == nil {
+		u.attachmentRowClicks = make(map[string]*widget.Clickable)
 	}
-	if u.attachmentExportRowClicks[name] == nil {
-		u.attachmentExportRowClicks[name] = new(widget.Clickable)
+	if u.attachmentRowClicks[name] == nil {
+		u.attachmentRowClicks[name] = new(widget.Clickable)
 	}
-	return u.attachmentExportRowClicks[name]
+	return u.attachmentRowClicks[name]
 }
 
 type attachmentExportTarget struct {
@@ -125,7 +135,10 @@ func (u *ui) startAttachmentExport() {
 	if u.chooseAttachmentExport == nil || u.attachmentExport != nil || u.loadingMessage != "" {
 		return
 	}
-	name, ok := u.selectedAttachmentExportKey()
+	u.state.ErrorMessage = ""
+	u.state.StatusMessage = ""
+	u.statusExpiresAt = time.Time{}
+	name, ok := u.selectedAttachmentRowKey()
 	if !ok {
 		u.state.ErrorMessage = "Select an attachment row first."
 		return
@@ -150,9 +163,6 @@ func (u *ui) startAttachmentExport() {
 		payload: make(chan []byte, 1), result: make(chan error, 1),
 	}
 	u.attachmentExport = attempt
-	u.state.ErrorMessage = ""
-	u.state.StatusMessage = ""
-	u.statusExpiresAt = time.Time{}
 	pick, invalidate := u.chooseAttachmentExport, u.invalidate
 	go func() {
 		defer cancel()
@@ -195,7 +205,7 @@ func runAttachmentExport(ctx context.Context, pick attachmentExportPicker, name 
 }
 
 func (u *ui) matchesAttachmentExport(target attachmentExportTarget) bool {
-	name, ok := u.selectedAttachmentExportKey()
+	name, ok := u.selectedAttachmentRowKey()
 	return ok && name == target.name && target.session != nil && u.state.Session == target.session &&
 		u.entryEditors == target.editors && u.state.Section == target.section &&
 		u.state.SelectedEntryID == target.entryID && u.loadingMessage == ""
