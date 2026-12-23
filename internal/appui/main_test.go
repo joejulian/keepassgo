@@ -4042,8 +4042,8 @@ func TestUIRemoveCustomFieldRowToleratesMissingClickables(t *testing.T) {
 	t.Parallel()
 
 	u := newUIWithModel("desktop", vault.Model{})
-	u.customFieldKeys = []widget.Editor{{SingleLine: true}}
-	u.customFieldValues = []widget.Editor{{SingleLine: true}}
+	u.customFieldKeys = []*widget.Editor{{SingleLine: true}}
+	u.customFieldValues = []*widget.Editor{{SingleLine: true}}
 	u.removeCustomFields = nil
 
 	u.removeCustomFieldRow(0)

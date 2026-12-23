@@ -486,6 +486,7 @@ func (u *ui) switchToLifecycleSelection(mode string) {
 	u.lastLifecycleAction = ""
 	u.lifecycleMode = mode
 	u.editingEntry = false
+	u.clearPendingEntryTransition()
 	u.currentPath = nil
 	u.syncedPath = nil
 	u.clearMasterPassword()
@@ -509,6 +510,7 @@ func (u *ui) switchToLifecycleSelection(mode string) {
 	}
 	u.requestMasterPassFocus = u.hasSelectedLifecycleTarget()
 	u.filter()
+	u.loadSelectedEntryIntoEditor()
 }
 
 func (u *ui) latestRecentRemote() (recentRemoteRecord, bool, time.Time) {
@@ -1359,9 +1361,7 @@ func (u *ui) restoreEntriesSectionState() {
 	u.restoreEntriesPath(u.entriesState.Path)
 	u.state.SelectedEntryID = u.entriesState.SelectedEntryID
 	u.editingEntry = u.entriesState.Editing && strings.TrimSpace(u.entriesState.SelectedEntryID) != ""
-	if u.editingEntry || strings.TrimSpace(u.state.SelectedEntryID) != "" {
-		u.loadSelectedEntryIntoEditor()
-	}
+	u.loadSelectedEntryIntoEditor()
 }
 
 func (u *ui) displayPath() []string {

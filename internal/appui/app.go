@@ -216,55 +216,37 @@ const (
 )
 
 type ui struct {
-	mode                                 string
-	theme                                *material.Theme
-	fileExplorer                         *explorer.Explorer
-	logoHorizontal                       paint.ImageOp
-	splashSquare                         paint.ImageOp
-	search                               widget.Editor
-	vaultPath                            widget.Editor
-	saveAsPath                           widget.Editor
-	remoteBaseURL                        widget.Editor
-	remotePath                           widget.Editor
-	remoteUsername                       widget.Editor
-	remotePassword                       widget.Editor
-	masterPassword                       widget.Editor
-	quickUnlockSuffix                    widget.Editor
-	passkeyLabel                         widget.Editor
-	keyFilePath                          widget.Editor
-	apiTokenName                         widget.Editor
-	apiTokenClientName                   widget.Editor
-	apiTokenExpiresAt                    widget.Editor
-	apiPolicyOperation                   widget.Editor
-	apiPolicyPath                        widget.Editor
-	apiPolicyEntryID                     widget.Editor
-	securityCipher                       widget.Editor
-	securityKDF                          widget.Editor
-	entryID                              widget.Editor
-	entryTitle                           widget.Editor
-	entryUsername                        widget.Editor
-	entryPassword                        widget.Editor
-	entryURL                             widget.Editor
-	entryNotes                           widget.Editor
-	entryTags                            widget.Editor
-	entryPath                            widget.Editor
-	detailTitle                          widget.Editor
-	detailPath                           widget.Editor
-	detailUsername                       widget.Editor
-	detailURL                            widget.Editor
-	detailTags                           widget.Editor
-	detailNotes                          widget.Editor
-	detailCustomFields                   []widget.Editor
-	customFieldKeys                      []widget.Editor
-	customFieldValues                    []widget.Editor
+	mode               string
+	theme              *material.Theme
+	fileExplorer       *explorer.Explorer
+	logoHorizontal     paint.ImageOp
+	splashSquare       paint.ImageOp
+	search             widget.Editor
+	vaultPath          widget.Editor
+	saveAsPath         widget.Editor
+	remoteBaseURL      widget.Editor
+	remotePath         widget.Editor
+	remoteUsername     widget.Editor
+	remotePassword     widget.Editor
+	masterPassword     widget.Editor
+	quickUnlockSuffix  widget.Editor
+	passkeyLabel       widget.Editor
+	keyFilePath        widget.Editor
+	apiTokenName       widget.Editor
+	apiTokenClientName widget.Editor
+	apiTokenExpiresAt  widget.Editor
+	apiPolicyOperation widget.Editor
+	apiPolicyPath      widget.Editor
+	apiPolicyEntryID   widget.Editor
+	securityCipher     widget.Editor
+	securityKDF        widget.Editor
+	*entryEditors
+	nativeEntrySelection                 bool
+	entrySelectionRevision               uint64
+	entryCopyAwaitingLayout              *widget.Editor
 	copyCustomFields                     []widget.Clickable
-	historyIndex                         widget.Editor
 	groupName                            widget.Editor
 	groupParentPath                      widget.Editor
-	passwordProfile                      widget.Editor
-	attachmentName                       widget.Editor
-	attachmentPath                       widget.Editor
-	exportAttachmentPath                 widget.Editor
 	autofillBrowserAllowlist             widget.Editor
 	autofillAppAllowlist                 widget.Editor
 	autofillPackageRules                 widget.Editor
@@ -430,6 +412,7 @@ type ui struct {
 	syncedPath                           []string
 	selectedHistoryIndex                 int
 	showPassword                         bool
+	showEntryEditPassword                bool
 	generatedPasswordDraft               bool
 	togglePassword                       widget.Clickable
 	copyAPITokenSecret                   widget.Clickable
@@ -638,27 +621,10 @@ func newUIWithState(mode string, sess appstate.CurrentSession, paths statePaths)
 		apiPolicyEntryID:         widget.Editor{SingleLine: true, Submit: false},
 		securityCipher:           widget.Editor{SingleLine: true, Submit: false},
 		securityKDF:              widget.Editor{SingleLine: true, Submit: false},
-		entryID:                  widget.Editor{SingleLine: true, Submit: false},
-		entryTitle:               widget.Editor{SingleLine: true, Submit: false},
-		entryUsername:            widget.Editor{SingleLine: true, Submit: false},
-		entryPassword:            widget.Editor{SingleLine: true, Submit: false},
-		entryURL:                 widget.Editor{SingleLine: true, Submit: false},
-		entryNotes:               widget.Editor{SingleLine: false, Submit: false},
-		entryTags:                widget.Editor{SingleLine: true, Submit: false},
-		entryPath:                widget.Editor{SingleLine: true, Submit: false},
-		detailTitle:              widget.Editor{SingleLine: true, Submit: false, ReadOnly: true},
-		detailPath:               widget.Editor{SingleLine: true, Submit: false, ReadOnly: true},
-		detailUsername:           widget.Editor{SingleLine: true, Submit: false, ReadOnly: true},
-		detailURL:                widget.Editor{SingleLine: true, Submit: false, ReadOnly: true},
-		detailTags:               widget.Editor{SingleLine: true, Submit: false, ReadOnly: true},
-		detailNotes:              widget.Editor{SingleLine: false, Submit: false, ReadOnly: true},
-		historyIndex:             widget.Editor{SingleLine: true, Submit: false},
+		entryEditors:             newEntryEditors(),
+		nativeEntrySelection:     runtime.GOOS == "android",
 		groupName:                widget.Editor{SingleLine: true, Submit: false},
 		groupParentPath:          widget.Editor{SingleLine: true, Submit: false},
-		passwordProfile:          widget.Editor{SingleLine: true, Submit: false},
-		attachmentName:           widget.Editor{SingleLine: true, Submit: false},
-		attachmentPath:           widget.Editor{SingleLine: true, Submit: false},
-		exportAttachmentPath:     widget.Editor{SingleLine: true, Submit: false},
 		autofillBrowserAllowlist: widget.Editor{SingleLine: false, Submit: false},
 		autofillAppAllowlist:     widget.Editor{SingleLine: false, Submit: false},
 		autofillPackageRules:     widget.Editor{SingleLine: false, Submit: false},
@@ -765,6 +731,7 @@ func newUIWithState(mode string, sess appstate.CurrentSession, paths statePaths)
 	u.securityKDF.SetText(vault.KDFArgon2)
 	u.keyboardFocus = focusSearch
 	u.setCustomFieldRows(nil)
+	u.updateEntrySelectionOptions()
 	u.loadRecentVaults()
 	u.loadRecentRemotes()
 	if u.hasLegacyRecentRemoteCredentialMigration() {
@@ -959,7 +926,6 @@ func (u *ui) showAboutSection() {
 }
 
 func (u *ui) applySectionTransition(section appstate.Section) {
-	u.resetPasswordPeek()
 	if section == appstate.SectionEntries {
 		u.state.ShowSection(section)
 		u.mainMenuOpen = false
@@ -970,6 +936,7 @@ func (u *ui) applySectionTransition(section appstate.Section) {
 	u.rememberEntriesSectionState()
 	u.editingEntry = false
 	u.state.ShowSection(section)
+	u.loadSelectedEntryIntoEditor()
 	u.mainMenuOpen = false
 	if section == appstate.SectionAPITokens {
 		u.loadSelectedAPITokenIntoEditor()
@@ -1007,8 +974,28 @@ func (u *ui) handlePhoneBack() bool {
 }
 
 func (u *ui) resetPasswordPeek() {
+	u.entrySelectionRevision++
 	u.showPassword = false
+	u.showEntryEditPassword = false
+	u.updateEntryPasswordPresentation()
 	u.revealedCustomFields = map[string]bool{}
+	for _, editor := range u.detailCustomFields {
+		u.retireEntryEditor(editor)
+	}
+	u.detailCustomFields = nil
+	u.detailPasswordSelection = widget.Editor{ReadOnly: true}
+	u.configureEntrySelection(&u.detailPasswordSelection)
+	u.detailPasswordSelection.ContextSelection = false
+}
+
+func (u *ui) toggleDetailPasswordReveal() {
+	u.entrySelectionRevision++
+	u.showPassword = !u.showPassword
+	if !u.showPassword {
+		u.detailPasswordSelection = widget.Editor{ReadOnly: true}
+		u.configureEntrySelection(&u.detailPasswordSelection)
+		u.detailPasswordSelection.ContextSelection = false
+	}
 }
 
 func (u *ui) childGroups() []string {
@@ -2408,22 +2395,28 @@ func (u *ui) detailViewMetrics() detailViewMetrics {
 
 func (u *ui) detailTitleRow(item entry, metrics detailViewMetrics) layout.Widget {
 	return func(gtx layout.Context) layout.Dimensions {
-		title := item.Title
 		if u.state.Section == appstate.SectionRecycleBin {
-			title = "Recycle Bin Entry"
+			lbl := material.Label(u.theme, metrics.titleSize, "Recycle Bin Entry")
+			lbl.Color = accentColor
+			return lbl.Layout(gtx)
 		}
-		u.syncDetailEditor(&u.detailTitle, title, true)
+		u.syncDetailEditor(&u.detailTitle, item.Title, true)
 		ed := material.Editor(u.theme, &u.detailTitle, "")
 		ed.TextSize = metrics.titleSize
 		ed.Color = accentColor
-		return ed.Layout(gtx)
+		return u.recordEntryEditorLayout(&u.detailTitle, ed.Layout(gtx))
 	}
 }
 
 func (u *ui) detailCompactCopyRow(item entry) layout.Widget {
 	return func(gtx layout.Context) layout.Dimensions {
 		if u.state.Section == appstate.SectionRecycleBin {
-			return recycleDetailTitle(gtx, u.theme, item.Title)
+			u.syncDetailEditor(&u.detailTitle, item.Title, true)
+			ed := material.Editor(u.theme, &u.detailTitle, "")
+			ed.TextSize = unit.Sp(16)
+			return recycleDetailTitle(gtx, u.theme, func(gtx layout.Context) layout.Dimensions {
+				return u.recordEntryEditorLayout(&u.detailTitle, ed.Layout(gtx))
+			})
 		}
 		if !u.usesCompactViewport() {
 			return layout.Dimensions{}
@@ -2469,7 +2462,7 @@ func (u *ui) detailMetadataCard(item entry, metrics detailViewMetrics) layout.Wi
 	return func(gtx layout.Context) layout.Dimensions {
 		return compactCard(gtx, func(gtx layout.Context) layout.Dimensions {
 			return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
-				layout.Rigid(u.detailSelectableLine("Path", strings.Join(u.displayEntryPath(item.Path), " / "), &u.detailPath, true)),
+				layout.Rigid(u.detailSelectableLine("Path", u.detailEntryPath(item), &u.detailPath, true)),
 				layout.Rigid(layout.Spacer{Height: metrics.sectionGap}.Layout),
 				layout.Rigid(u.detailSelectableLine("Username", item.Username, &u.detailUsername, true)),
 				layout.Rigid(layout.Spacer{Height: metrics.sectionGap}.Layout),
@@ -2481,10 +2474,15 @@ func (u *ui) detailMetadataCard(item entry, metrics detailViewMetrics) layout.Wi
 	}
 }
 
+func (u *ui) detailEntryPath(item entry) string {
+	return strings.Join(u.displayEntryPath(item.Path), " / ")
+}
+
 func (u *ui) syncDetailEditor(editor *widget.Editor, text string, singleLine bool) {
 	editor.ReadOnly = true
 	editor.SingleLine = singleLine
 	editor.Submit = false
+	u.configureEntrySelection(editor)
 	if editor.Text() != text {
 		editor.SetText(text)
 	}
@@ -2508,7 +2506,7 @@ func (u *ui) detailSelectableLine(label, value string, editor *widget.Editor, si
 				if gtx.Constraints.Max.X <= gtx.Dp(unit.Dp(460)) {
 					ed.TextSize = unit.Sp(15)
 				}
-				return ed.Layout(gtx)
+				return u.recordEntryEditorLayout(editor, ed.Layout(gtx))
 			}),
 		)
 	}
@@ -2551,7 +2549,7 @@ func (u *ui) detailNotesCard(item entry) layout.Widget {
 			return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 				layout.Rigid(u.detailSelectableLine("Notes", item.Notes, &u.detailNotes, false)),
 				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-					if u.detailNotes.SelectionLen() == 0 {
+					if runtime.GOOS == "android" || u.detailNotes.SelectionLen() == 0 {
 						return layout.Dimensions{}
 					}
 					return layout.Inset{Top: unit.Dp(8)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
@@ -2566,9 +2564,18 @@ func (u *ui) detailNotesCard(item entry) layout.Widget {
 func (u *ui) detailExtraStringsCard(gtx layout.Context) layout.Dimensions {
 	fields := u.detailExtraStrings()
 	u.ensureExtraStringClickables(len(fields))
-	u.ensureDetailCustomFieldEditors(len(fields))
 	if len(fields) == 0 {
 		return layout.Dimensions{}
+	}
+	toggled := false
+	for i, field := range fields {
+		for u.toggleCustomFields[i].Clicked(gtx) {
+			u.toggleExtraStringReveal(field.Key)
+			toggled = true
+		}
+	}
+	if toggled {
+		fields = u.detailExtraStrings()
 	}
 
 	return compactCard(gtx, func(gtx layout.Context) layout.Dimensions {
@@ -2595,9 +2602,6 @@ func (u *ui) detailExtraStringsCard(gtx layout.Context) layout.Dimensions {
 }
 
 func (u *ui) detailExtraStringRow(gtx layout.Context, index int, field extraStringView) layout.Dimensions {
-	for u.toggleCustomFields[index].Clicked(gtx) {
-		u.toggleExtraStringReveal(field.Key)
-	}
 	for u.copyCustomFields[index].Clicked(gtx) {
 		key := field.Key
 		u.runAction("copy extra string", func() error { return u.copySelectedCustomFieldAction(key) })
@@ -2610,7 +2614,12 @@ func (u *ui) detailExtraStringRow(gtx layout.Context, index int, field extraStri
 					lbl.Color = mutedColor
 					return lbl.Layout(gtx)
 				}),
-				layout.Rigid(u.detailSelectableLine("", field.Value, &u.detailCustomFields[index], true)),
+				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+					if runtime.GOOS == "android" && !field.Revealed {
+						return material.Label(u.theme, unit.Sp(15), field.Value).Layout(gtx)
+					}
+					return u.detailSelectableLine("", field.Value, u.detailCustomFieldEditor(field.Key), false)(gtx)
+				}),
 			)
 		}),
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
@@ -2628,16 +2637,17 @@ func (u *ui) detailExtraStringRow(gtx layout.Context, index int, field extraStri
 	)
 }
 
-func (u *ui) ensureDetailCustomFieldEditors(count int) {
-	if len(u.detailCustomFields) >= count {
-		return
+func (u *ui) detailCustomFieldEditor(key string) *widget.Editor {
+	if u.detailCustomFields == nil {
+		u.detailCustomFields = make(map[string]*widget.Editor)
 	}
-	editors := make([]widget.Editor, count)
-	copy(editors, u.detailCustomFields)
-	for i := len(u.detailCustomFields); i < len(editors); i++ {
-		editors[i] = widget.Editor{SingleLine: true, Submit: false, ReadOnly: true}
+	editor := u.detailCustomFields[key]
+	if editor == nil {
+		editor = &widget.Editor{ReadOnly: true}
+		u.configureEntrySelection(editor)
+		u.detailCustomFields[key] = editor
 	}
-	u.detailCustomFields = editors
+	return editor
 }
 
 func (u *ui) detailExtraStrings() []extraStringView {
@@ -2663,6 +2673,11 @@ func (u *ui) detailExtraStrings() []extraStringView {
 }
 
 func (u *ui) toggleExtraStringReveal(key string) {
+	u.entrySelectionRevision++
+	if editor := u.detailCustomFields[key]; editor != nil {
+		u.retireEntryEditor(editor)
+		delete(u.detailCustomFields, key)
+	}
 	if u.revealedCustomFields == nil {
 		u.revealedCustomFields = map[string]bool{}
 	}
@@ -3303,6 +3318,9 @@ func (u *ui) passwordLine(label, value string) layout.Widget {
 			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 				return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
 					layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
+						if runtime.GOOS == "android" && u.showPassword {
+							return u.detailSelectableLine("", value, &u.detailPasswordSelection, true)(gtx)
+						}
 						lbl := material.Label(u.theme, valueSize, value)
 						return lbl.Layout(gtx)
 					}),
@@ -3538,7 +3556,7 @@ func recyclePathCard(gtx layout.Context, th *material.Theme, title, body string)
 	})
 }
 
-func recycleDetailTitle(gtx layout.Context, th *material.Theme, title string) layout.Dimensions {
+func recycleDetailTitle(gtx layout.Context, th *material.Theme, title layout.Widget) layout.Dimensions {
 	return layout.Background{}.Layout(gtx, fill(color.NRGBA{R: 247, G: 239, B: 231, A: 255}), func(gtx layout.Context) layout.Dimensions {
 		return layout.UniformInset(unit.Dp(10)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 			return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
@@ -3548,10 +3566,7 @@ func recycleDetailTitle(gtx layout.Context, th *material.Theme, title string) la
 					return lbl.Layout(gtx)
 				}),
 				layout.Rigid(layout.Spacer{Height: unit.Dp(3)}.Layout),
-				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-					lbl := material.Label(th, unit.Sp(16), title)
-					return lbl.Layout(gtx)
-				}),
+				layout.Rigid(title),
 			)
 		})
 	})
