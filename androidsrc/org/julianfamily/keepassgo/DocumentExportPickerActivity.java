@@ -38,6 +38,7 @@ public final class DocumentExportPickerActivity extends Activity {
     private static final int INTERRUPTED = 3;
     private static final int CLOSED = 4;
     private static final long RESULT_RECOVERY_MS = 2_000;
+    private static final long PRE_WRITE_CHECK_MS = 1_000;
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
     private static final ThreadPoolExecutor WRITER = worker("document-export");
     private static final ThreadPoolExecutor CANCEL = worker("document-export-cancel");
@@ -58,6 +59,7 @@ public final class DocumentExportPickerActivity extends Activity {
     private static final class Request {
         final long id;
         final CancellationSignal signal = new CancellationSignal();
+        final DocumentExportPreWriteWatch preWriteWatch;
         String title;
         Uri target;
         DocumentExportPickerActivity activity;
@@ -67,6 +69,9 @@ public final class DocumentExportPickerActivity extends Activity {
         Request(long id, String title) {
             this.id = id;
             this.title = title;
+            preWriteWatch = new DocumentExportPreWriteWatch(
+                    check -> MAIN.postDelayed(check, PRE_WRITE_CHECK_MS), MAIN::removeCallbacks,
+                    () -> requestActive(id), () -> finishRequest(this, INTERRUPTED, true));
         }
 
         boolean providerActive() {
@@ -75,6 +80,7 @@ public final class DocumentExportPickerActivity extends Activity {
     }
 
     private static native boolean nativeLaunchActive(long id);
+    private static native boolean nativeRequestActive(long id);
     private static native boolean nativePickerStarting(long id);
     private static native boolean nativePickerReady(long id);
     private static native boolean nativeProviderActive(long id);
@@ -96,6 +102,11 @@ public final class DocumentExportPickerActivity extends Activity {
             }
             Request next = new Request(id, title);
             active = next;
+            // Track this request from startup, including while the picker is
+            // foregrounded and while its result waits for Go's acknowledgement.
+            if (!next.preWriteWatch.start()) {
+                return;
+            }
             try {
                 Intent intent = new Intent(context, DocumentExportPickerActivity.class)
                         .putExtra(REQUEST_ID, id)
@@ -126,6 +137,9 @@ public final class DocumentExportPickerActivity extends Activity {
             try {
                 WRITER.execute(() -> writeDocument(writing, context, target));
                 writing.submitted = true;
+                // A submitted worker owns admission until it returns, even
+                // if Go retires the request or cancellation reaches Java.
+                writing.preWriteWatch.stop();
             } catch (RejectedExecutionException busy) {
                 finishRequest(writing, INTERRUPTED, true);
             }
@@ -303,6 +317,7 @@ public final class DocumentExportPickerActivity extends Activity {
         }
         active = null;
         finished.retired = true;
+        finished.preWriteWatch.stop();
         finished.title = null;
         finished.target = null;
         if (finished.submitted && cancelProvider) {
@@ -326,6 +341,15 @@ public final class DocumentExportPickerActivity extends Activity {
         }
         if (!finished.submitted) {
             ADMITTED.compareAndSet(finished.id, 0L);
+        }
+    }
+
+    private static boolean requestActive(long id) {
+        try {
+            return nativeRequestActive(id);
+        } catch (LinkageError ignored) {
+            // This probe can retire a request, but cannot authorize a write.
+            return false;
         }
     }
 

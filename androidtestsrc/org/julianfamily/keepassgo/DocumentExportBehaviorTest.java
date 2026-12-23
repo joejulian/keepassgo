@@ -11,6 +11,9 @@ public final class DocumentExportBehaviorTest {
     public static void main(String[] args) throws Exception {
         pickerPausesButDoesNotRelaunch();
         returnedResultCanPrecedePause();
+        preWriteWatchRecoversWithoutCancellation();
+        stoppedWatchCannotInterfereWithProviderOrReplacement();
+        rejectedWatchSchedulingAbandonsPreWrite();
         neverOpensBeforeAck();
         writesChunksAndClosesOnce();
         checksRetirementAfterCopy();
@@ -36,6 +39,78 @@ public final class DocumentExportBehaviorTest {
         DocumentExportPickerState picker = new DocumentExportPickerState();
         picker.launched();
         check(picker.receiveResult(), "Mirage lost a fast picker result");
+    }
+
+    private static void preWriteWatchRecoversWithoutCancellation() {
+        WatchQueue queue = new WatchQueue();
+        boolean[] goActive = {true};
+        int[] abandoned = {0};
+        DocumentExportPreWriteWatch watch = new DocumentExportPreWriteWatch(
+                queue::post, queue::remove, () -> goActive[0], () -> abandoned[0]++);
+        check(watch.start(), "Tess could not watch the pending export");
+        queue.tick(); // Go has not timed out yet.
+        check(abandoned[0] == 0 && queue.pending != null, "Tess abandoned a live request or stopped watching it");
+        goActive[0] = false; // Go retired it, but no Java cancellation was delivered.
+        queue.tick();
+        check(abandoned[0] == 1 && queue.pending == null, "Tess did not recover the abandoned pre-write slot");
+        watch.run();
+        check(abandoned[0] == 1, "Tess ran recovery again after retirement");
+    }
+
+    private static void stoppedWatchCannotInterfereWithProviderOrReplacement() {
+        WatchQueue queue = new WatchQueue();
+        DocumentExportPreWriteWatch writing = new DocumentExportPreWriteWatch(
+                queue::post, queue::remove, () -> false,
+                () -> { throw new AssertionError("Linus tried to retire a submitted provider via pre-write recovery"); });
+        check(writing.start(), "Linus could not watch the pending export");
+        Runnable staleCheck = queue.pending;
+        writing.stop(); // The provider is submitted; only its completion may release admission.
+        check(queue.pending == null, "Linus kept a pre-write check after provider submission");
+        staleCheck.run();
+
+        DocumentExportPreWriteWatch next = new DocumentExportPreWriteWatch(
+                queue::post, queue::remove, () -> true,
+                () -> { throw new AssertionError("Rusty's live replacement was retired"); });
+        check(next.start(), "Rusty could not watch the replacement export");
+        staleCheck.run();
+        check(queue.pending == next, "Linus's stale callback changed the replacement's watch");
+        next.stop();
+    }
+
+    private static void rejectedWatchSchedulingAbandonsPreWrite() {
+        WatchQueue queue = new WatchQueue();
+        int[] abandoned = {0};
+        DocumentExportPreWriteWatch watch = new DocumentExportPreWriteWatch(
+                queue::post, queue::remove, () -> true, () -> abandoned[0]++);
+        queue.accepting = false;
+        check(!watch.start() && abandoned[0] == 1, "Saul started an activity without scheduling recovery");
+    }
+
+    private static final class WatchQueue {
+        Runnable pending;
+        boolean accepting = true;
+
+        boolean post(Runnable check) {
+            if (!accepting) {
+                return false;
+            }
+            check(pending == null, "The Ocean crew queued more than one recovery check");
+            pending = check;
+            return true;
+        }
+
+        void remove(Runnable check) {
+            if (pending == check) {
+                pending = null;
+            }
+        }
+
+        void tick() {
+            check(pending != null, "The Ocean crew expected a recovery check");
+            Runnable check = pending;
+            pending = null;
+            check.run();
+        }
     }
 
     private static void neverOpensBeforeAck() throws IOException {

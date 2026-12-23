@@ -42,7 +42,8 @@ var androidDocumentExports = documentExportBroker{
 	launch: func(id int64, name string) error { return callDocumentExport("launch", id, name) },
 	ack:    func(id int64) error { return callDocumentExport("ack", id, "") },
 	cancel: func(id int64) {
-		// Go has already retired the request; Java also has bounded admission.
+		// Best effort: Java checks Go liveness independently until it submits
+		// the writer. Submitted provider I/O holds admission until it returns.
 		_ = callDocumentExport("cancel", id, "")
 	},
 }
@@ -107,6 +108,11 @@ func Java_org_julianfamily_keepassgo_DocumentExportPickerActivity_nativeLaunchAc
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return exportJBool(b.inPhase(int64(id), exportLaunching) != nil)
+}
+
+//export Java_org_julianfamily_keepassgo_DocumentExportPickerActivity_nativeRequestActive
+func Java_org_julianfamily_keepassgo_DocumentExportPickerActivity_nativeRequestActive(env *C.JNIEnv, class C.jclass, id C.jlong) C.jboolean {
+	return exportJBool(androidDocumentExports.requestActive(int64(id)))
 }
 
 //export Java_org_julianfamily_keepassgo_DocumentExportPickerActivity_nativePickerStarting
