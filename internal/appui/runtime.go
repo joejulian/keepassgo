@@ -64,7 +64,6 @@ func defaultGRPCAddr(goos string) string {
 
 func run(w *app.Window, mode string, paths statePaths, grpcAddr string) error {
 	ensureBrowserNativeHosts()
-	var ops op.Ops
 	manager := &session.Manager{}
 	ui := newUIWithSession(mode, manager, paths)
 	ui.fileExplorer = explorer.NewExplorer(w)
@@ -88,15 +87,31 @@ func run(w *app.Window, mode string, paths statePaths, grpcAddr string) error {
 		host.Server().ApprovalBroker().SetChangeNotifier(ui.invalidate)
 		defer func() { _ = host.Stop() }()
 	}
+	// Install the dispatcher only with the complete hosted adapter, in place
+	// of the legacy host above. Never expose both paths to the live manager.
+	return runWindow(w, ui, nil)
+}
+
+func runWindow(w *app.Window, ui *ui, hosted *hostedDispatcher) error {
+	var ops op.Ops
 	for {
 		e := w.Event()
 		ui.fileExplorer.ListenEvents(e)
 		switch e := e.(type) {
 		case app.DestroyEvent:
+			if hosted != nil {
+				// Dispatch has ended. Wait for the off-loop drain before
+				// returning to Main, which can exit the desktop process.
+				drained := hosted.shutdown()
+				defer func() { <-drained }()
+			}
 			ui.stopMobileSession()
 			return e.Err
 		case app.FrameEvent:
 			gtx := app.NewContext(&ops, e)
+			if hosted != nil && hosted.frame() {
+				gtx.Execute(op.InvalidateCmd{})
+			}
 			ui.processBackgroundActions()
 			ui.layout(gtx)
 			platform.ProcessClipboardWrites(gtx, ui.clipboardWriter)
