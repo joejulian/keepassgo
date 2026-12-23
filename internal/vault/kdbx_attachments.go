@@ -19,11 +19,21 @@ type attachmentProtection struct {
 	memory byte           // KDBX 4
 }
 
+const attachmentProtectedFlag byte = 1
+
 func (p attachmentProtection) memoryFlags() byte {
 	if p.stream != nil && p.stream.Bool {
-		return p.memory | 1
+		return p.memory | attachmentProtectedFlag
 	}
 	return p.memory
+}
+
+func (p attachmentProtection) streamProtection() *w.BoolWrapper {
+	// Only the protection bit maps to the KDBX 3.1 Protected attribute.
+	if p.memory&attachmentProtectedFlag != 0 {
+		return new(w.NewBoolWrapper(true))
+	}
+	return cloneOptional(p.stream)
 }
 
 func extractAttachments(db *gokeepasslib.Database, entry gokeepasslib.Entry) (map[string][]byte, map[string]attachmentProtection, error) {
@@ -110,7 +120,7 @@ func marshalAttachment(db *gokeepasslib.Database, name string, data []byte, meta
 	} else {
 		gokeepasslib.WithKDBXv31Binary(&binary)
 		binaries = &db.Content.Meta.Binaries
-		binary.Protected = cloneOptional(protection.stream)
+		binary.Protected = protection.streamProtection()
 		if binary.Protected != nil && binary.Protected.Bool {
 			binary.Compressed = w.NewBoolWrapper(false)
 		}

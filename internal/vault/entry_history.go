@@ -20,17 +20,19 @@ func (e Entry) SameHistoricalSnapshot(other Entry) bool {
 		slices.Equal(e.Tags, other.Tags) &&
 		maps.Equal(e.Fields, other.Fields) &&
 		maps.EqualFunc(e.Attachments, other.Attachments, slices.Equal[[]byte]) &&
-		sameHistoricalMetadata(e.kdbxMetadata, other.kdbxMetadata) &&
+		sameHistoricalMetadata(e, other) &&
 		e.LocationChangedAt.Equal(other.LocationChangedAt)
 }
 
-func sameHistoricalMetadata(left, right *entryKDBXMetadata) bool {
+// The caller has already established that both snapshots contain the same
+// fields and attachments. Ignore sidecar flags that would not be serialized.
+func sameHistoricalMetadata(left, right Entry) bool {
 	var a, b entryKDBXMetadata
-	if left != nil {
-		a = *left
+	if left.kdbxMetadata != nil {
+		a = *left.kdbxMetadata
 	}
-	if right != nil {
-		b = *right
+	if right.kdbxMetadata != nil {
+		b = *right.kdbxMetadata
 	}
 	return a.expires == b.expires &&
 		sameKDBXTime(a.expiryTime, b.expiryTime) &&
@@ -39,8 +41,8 @@ func sameHistoricalMetadata(left, right *entryKDBXMetadata) bool {
 		sameOptionalValue(a.qualityCheck, b.qualityCheck) &&
 		sameOptionalValue(a.previousParentGroup, b.previousParentGroup) &&
 		slices.EqualFunc(a.customData, b.customData, sameCustomData) &&
-		sameAttachmentProtection(a.attachments, b.attachments) &&
-		maps.Equal(a.protectedFields, b.protectedFields)
+		sameAttachmentProtection(left.Attachments, a.attachments, b.attachments) &&
+		sameFieldProtection(left.Fields, a.protectedFields, b.protectedFields)
 }
 
 func sameKDBXTime(a, b *w.TimeWrapper) bool {
@@ -69,14 +71,29 @@ func sameCustomData(a, b gokeepasslib.CustomData) bool {
 	return a.Key == b.Key && a.Value == b.Value && sameKDBXTime(a.LastModificationTime, b.LastModificationTime)
 }
 
-func sameAttachmentProtection(a, b map[string]attachmentProtection) bool {
-	for name, protection := range a {
-		if protection.memoryFlags() != b[name].memoryFlags() {
+func sameAttachmentProtection(attachments map[string][]byte, a, b map[string]attachmentProtection) bool {
+	for name := range attachments {
+		if a[name].memoryFlags() != b[name].memoryFlags() {
 			return false
 		}
 	}
-	for name, protection := range b {
-		if protection.memoryFlags() != a[name].memoryFlags() {
+	return true
+}
+
+func sameFieldProtection(fields map[string]string, a, b map[string]struct{}) bool {
+	matches := func(name string) bool {
+		_, protectedA := a[name]
+		_, protectedB := b[name]
+		return protectedA == protectedB
+	}
+	// Standard strings are emitted even when their value is empty.
+	for _, name := range [...]string{"Title", "UserName", "Password", "URL", "Notes", keepassGOIDField} {
+		if !matches(name) {
+			return false
+		}
+	}
+	for name := range fields {
+		if !matches(name) {
 			return false
 		}
 	}
