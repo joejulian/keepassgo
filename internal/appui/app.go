@@ -164,6 +164,7 @@ type recentRemoteRecord struct {
 }
 
 type uiPreferences struct {
+	legacySyncPreferences
 	GroupControlsHidden     bool                    `json:"groupControlsHidden"`
 	LifecycleAdvancedHidden bool                    `json:"lifecycleAdvancedHidden"`
 	HistoryHidden           bool                    `json:"historyHidden"`
@@ -240,6 +241,8 @@ type ui struct {
 	apiPolicyEntryID   widget.Editor
 	securityCipher     widget.Editor
 	securityKDF        widget.Editor
+	settingsCipher     *widget.Editor
+	settingsKDF        *widget.Editor
 	*entryEditors
 	nativeEntrySelection                 bool
 	entrySelectionRevision               uint64
@@ -471,6 +474,10 @@ type ui struct {
 	selectedVaultRemoteCredentialEntryID string
 	selectedVaultRemoteSyncMode          appstate.SyncMode
 	securityDialogOpen                   bool
+	vaultSelectionGeneration             uint64
+	settingsDraftGeneration              uint64
+	settingsSaveError                    string
+	legacySyncDefaults                   legacySyncPreferences
 	remotePrefsDialogOpen                bool
 	showSyncPassword                     bool
 	keyboardFocus                        focusID
@@ -509,7 +516,6 @@ type ui struct {
 	passkeyBridge                        passkeyPlatform
 	passkeySupported                     bool
 	passkeyFlow                          pendingPasskeyFlow
-	settingsDraft                        settingsDraft
 	recentVaults                         []string
 	recentRemotes                        []recentRemoteRecord
 	recentVaultGroups                    map[string][]string
@@ -747,7 +753,6 @@ func newUIWithState(mode string, sess appstate.CurrentSession, paths statePaths)
 	if u.debugLogHeaderBounds {
 		platform.LogInfo("KeePassGO", "keepassgo header-bounds logging enabled")
 	}
-	u.loadSettingsFormFromPreferences()
 	u.loadSettingsDraft()
 	u.requestMasterPassFocus = u.hasSelectedLifecycleTarget()
 	u.filter()
@@ -959,7 +964,7 @@ func (u *ui) handlePhoneBack() bool {
 	}
 	switch {
 	case u.securityDialogOpen:
-		u.securityDialogOpen = false
+		u.dismissSettingsDraft()
 	case u.remotePrefsDialogOpen:
 		u.remotePrefsDialogOpen = false
 	case u.syncDialogOpen:
@@ -1155,10 +1160,16 @@ func (u *ui) securityDialogContent(gtx layout.Context) layout.Dimensions {
 			return lbl.Layout(gtx)
 		},
 		layout.Spacer{Height: unit.Dp(6)}.Layout,
+		func(gtx layout.Context) layout.Dimensions {
+			lbl := material.Label(u.theme, unit.Sp(13), "Immediate preferences are saved as you change them. Use Save Pending Settings for vault security and checkboxes. Closing without saving discards those edits.")
+			lbl.Color = mutedColor
+			return lbl.Layout(gtx)
+		},
+		layout.Spacer{Height: unit.Dp(6)}.Layout,
 		u.androidFillingSettingsCard,
 		layout.Spacer{Height: unit.Dp(6)}.Layout,
 		func(gtx layout.Context) layout.Dimensions {
-			lbl := material.Label(u.theme, unit.Sp(12), "ACCESSIBILITY")
+			lbl := material.Label(u.theme, unit.Sp(12), "ACCESSIBILITY (IMMEDIATE)")
 			lbl.Color = mutedColor
 			return lbl.Layout(gtx)
 		},
@@ -1167,8 +1178,8 @@ func (u *ui) securityDialogContent(gtx layout.Context) layout.Dimensions {
 			return u.settingsPreferenceCard(gtx, "Display Density", "Adjust editor height and control spacing for denser or roomier forms.", func(gtx layout.Context) layout.Dimensions {
 				return u.settingsChoiceRow(
 					gtx,
-					choiceSpec{Click: &u.settingsDensityDense, Label: "Dense", Active: u.settingsDraft.Accessibility.DisplayDensity == displayDensityDense},
-					choiceSpec{Click: &u.settingsDensityComfortable, Label: "Comfortable", Active: u.settingsDraft.Accessibility.DisplayDensity == displayDensityComfortable},
+					choiceSpec{Click: &u.settingsDensityDense, Label: "Dense", Active: u.accessibilityPrefs.DisplayDensity == displayDensityDense},
+					choiceSpec{Click: &u.settingsDensityComfortable, Label: "Comfortable", Active: u.accessibilityPrefs.DisplayDensity == displayDensityComfortable},
 				)
 			})
 		},
@@ -1177,8 +1188,8 @@ func (u *ui) securityDialogContent(gtx layout.Context) layout.Dimensions {
 			return u.settingsPreferenceCard(gtx, "Contrast", "Increase focus and selection contrast without changing unrelated vault behavior.", func(gtx layout.Context) layout.Dimensions {
 				return u.settingsChoiceRow(
 					gtx,
-					choiceSpec{Click: &u.settingsContrastStandard, Label: "Standard", Active: u.settingsDraft.Accessibility.Contrast == contrastStandard},
-					choiceSpec{Click: &u.settingsContrastHigh, Label: "High Contrast", Active: u.settingsDraft.Accessibility.Contrast == contrastHigh},
+					choiceSpec{Click: &u.settingsContrastStandard, Label: "Standard", Active: u.accessibilityPrefs.Contrast == contrastStandard},
+					choiceSpec{Click: &u.settingsContrastHigh, Label: "High Contrast", Active: u.accessibilityPrefs.Contrast == contrastHigh},
 				)
 			})
 		},
@@ -1187,8 +1198,8 @@ func (u *ui) securityDialogContent(gtx layout.Context) layout.Dimensions {
 			return u.settingsPreferenceCard(gtx, "Reduced Motion", "Keep transient status toasts steady instead of auto-dismissing after a short timeout.", func(gtx layout.Context) layout.Dimensions {
 				return u.settingsChoiceRow(
 					gtx,
-					choiceSpec{Click: &u.settingsReducedMotionOff, Label: "Off", Active: !u.settingsDraft.Accessibility.ReducedMotion},
-					choiceSpec{Click: &u.settingsReducedMotionOn, Label: "On", Active: u.settingsDraft.Accessibility.ReducedMotion},
+					choiceSpec{Click: &u.settingsReducedMotionOff, Label: "Off", Active: !u.accessibilityPrefs.ReducedMotion},
+					choiceSpec{Click: &u.settingsReducedMotionOn, Label: "On", Active: u.accessibilityPrefs.ReducedMotion},
 				)
 			})
 		},
@@ -1197,20 +1208,14 @@ func (u *ui) securityDialogContent(gtx layout.Context) layout.Dimensions {
 			return u.settingsPreferenceCard(gtx, "Keyboard Focus", "Strengthen the visible focus ring and focused selection treatment for keyboard-first navigation.", func(gtx layout.Context) layout.Dimensions {
 				return u.settingsChoiceRow(
 					gtx,
-					choiceSpec{Click: &u.settingsKeyboardFocusStandard, Label: "Standard", Active: u.settingsDraft.Accessibility.KeyboardFocus == keyboardFocusStandard},
-					choiceSpec{Click: &u.settingsKeyboardFocusProminent, Label: "Prominent", Active: u.settingsDraft.Accessibility.KeyboardFocus == keyboardFocusProminent},
+					choiceSpec{Click: &u.settingsKeyboardFocusStandard, Label: "Standard", Active: u.accessibilityPrefs.KeyboardFocus == keyboardFocusStandard},
+					choiceSpec{Click: &u.settingsKeyboardFocusProminent, Label: "Prominent", Active: u.accessibilityPrefs.KeyboardFocus == keyboardFocusProminent},
 				)
 			})
 		},
 		layout.Spacer{Height: unit.Dp(12)}.Layout,
 		func(gtx layout.Context) layout.Dimensions {
-			lbl := material.Label(u.theme, unit.Sp(14), "Choose how KeePassGO remembers UI layout behavior, sync defaults, and KDBX security defaults without crowding the main vault flow.")
-			lbl.Color = mutedColor
-			return lbl.Layout(gtx)
-		},
-		layout.Spacer{Height: unit.Dp(12)}.Layout,
-		func(gtx layout.Context) layout.Dimensions {
-			lbl := material.Label(u.theme, unit.Sp(16), "UI Preferences")
+			lbl := material.Label(u.theme, unit.Sp(16), "UI Preferences (Save required)")
 			lbl.Color = accentColor
 			return lbl.Layout(gtx)
 		},
@@ -1242,7 +1247,7 @@ func (u *ui) securityDialogContent(gtx layout.Context) layout.Dimensions {
 			if !u.mobileSession.enabled {
 				return layout.Dimensions{}
 			}
-			lbl := material.Label(u.theme, unit.Sp(16), "Mobile Quick Unlock")
+			lbl := material.Label(u.theme, unit.Sp(16), "Mobile Quick Unlock (Save required)")
 			lbl.Color = accentColor
 			return lbl.Layout(gtx)
 		},
@@ -1263,18 +1268,18 @@ func (u *ui) securityDialogContent(gtx layout.Context) layout.Dimensions {
 		},
 		layout.Spacer{Height: unit.Dp(14)}.Layout,
 		func(gtx layout.Context) layout.Dimensions {
-			lbl := material.Label(u.theme, unit.Sp(16), "Vault Security")
+			lbl := material.Label(u.theme, unit.Sp(16), "Vault Security (Save required)")
 			lbl.Color = accentColor
 			return lbl.Layout(gtx)
 		},
 		layout.Spacer{Height: unit.Dp(8)}.Layout,
-		labeledEditorHelp(u.theme, "Cipher", "Supported values: "+strings.Join([]string{vault.CipherAES256, vault.CipherChaCha20}, ", "), &u.securityCipher, false),
+		labeledEditorHelp(u.theme, "Cipher", "Supported values: "+strings.Join([]string{vault.CipherAES256, vault.CipherChaCha20}, ", "), u.settingsCipher, false),
 		layout.Spacer{Height: unit.Dp(8)}.Layout,
-		labeledEditorHelp(u.theme, "KDF", "Supported values: "+strings.Join([]string{vault.KDFAES, vault.KDFArgon2}, ", "), &u.securityKDF, false),
+		labeledEditorHelp(u.theme, "KDF", "Supported values: "+strings.Join([]string{vault.KDFAES, vault.KDFArgon2}, ", "), u.settingsKDF, false),
 		layout.Spacer{Height: unit.Dp(10)}.Layout,
 		u.passkeySettingsCard,
 		layout.Spacer{Height: unit.Dp(12)}.Layout,
-		syncDialogSectionLabel(u.theme, "Sync Defaults"),
+		syncDialogSectionLabel(u.theme, "Sync Defaults (Immediate)"),
 		layout.Spacer{Height: unit.Dp(6)}.Layout,
 		func(gtx layout.Context) layout.Dimensions {
 			lbl := material.Label(u.theme, unit.Sp(13), "Advanced Sync starts from these defaults. You can still change the source or direction before a single run.")
@@ -1285,11 +1290,11 @@ func (u *ui) securityDialogContent(gtx layout.Context) layout.Dimensions {
 		func(gtx layout.Context) layout.Dimensions {
 			return layout.Flex{Spacing: layout.SpaceStart}.Layout(gtx,
 				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-					return syncChoiceButton(gtx, u.theme, &u.showSettingsSyncPull, "Pull Into Current Vault", u.settingsDraft.Sync.DirectionDefault == syncDirectionPull)
+					return syncChoiceButton(gtx, u.theme, &u.showSettingsSyncPull, "Pull Into Current Vault", u.syncDefaultDirection == syncDirectionPull)
 				}),
 				layout.Rigid(layout.Spacer{Width: unit.Dp(6)}.Layout),
 				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-					return syncChoiceButton(gtx, u.theme, &u.showSettingsSyncPush, "Push Current Vault Out", u.settingsDraft.Sync.DirectionDefault == syncDirectionPush)
+					return syncChoiceButton(gtx, u.theme, &u.showSettingsSyncPush, "Push Current Vault Out", u.syncDefaultDirection == syncDirectionPush)
 				}),
 			)
 		},
@@ -1297,21 +1302,21 @@ func (u *ui) securityDialogContent(gtx layout.Context) layout.Dimensions {
 		func(gtx layout.Context) layout.Dimensions {
 			return layout.Flex{Spacing: layout.SpaceStart}.Layout(gtx,
 				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-					return syncChoiceButton(gtx, u.theme, &u.showSettingsSyncLocal, "Local File", u.settingsDraft.Sync.SourceDefault == syncSourceLocal)
+					return syncChoiceButton(gtx, u.theme, &u.showSettingsSyncLocal, "Local File", u.syncDefaultSourceMode == syncSourceLocal)
 				}),
 				layout.Rigid(layout.Spacer{Width: unit.Dp(6)}.Layout),
 				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-					return syncChoiceButton(gtx, u.theme, &u.showSettingsSyncRemote, "Remote WebDAV", u.settingsDraft.Sync.SourceDefault == syncSourceRemote)
+					return syncChoiceButton(gtx, u.theme, &u.showSettingsSyncRemote, "Remote WebDAV", u.syncDefaultSourceMode == syncSourceRemote)
 				}),
 			)
 		},
 		layout.Spacer{Height: unit.Dp(8)}.Layout,
 		func(gtx layout.Context) layout.Dimensions {
-			return syncDialogSummaryCard(gtx, u.theme, syncDialogPurposeAdvanced, u.settingsDraft.Sync.SourceDefault, u.settingsDraft.Sync.DirectionDefault)
+			return syncDialogSummaryCard(gtx, u.theme, syncDialogPurposeAdvanced, u.syncDefaultSourceMode, u.syncDefaultDirection)
 		},
 		layout.Spacer{Height: unit.Dp(8)}.Layout,
 		func(gtx layout.Context) layout.Dimensions {
-			check := material.CheckBox(u.theme, &u.settingsAutoSaveRemote, "Auto-save remote vault edits")
+			check := material.CheckBox(u.theme, &u.settingsAutoSaveRemote, "Auto-save remote vault edits (Save required)")
 			return check.Layout(gtx)
 		},
 		layout.Spacer{Height: unit.Dp(4)}.Layout,
@@ -1335,7 +1340,7 @@ func (u *ui) securityDialogContent(gtx layout.Context) layout.Dimensions {
 			return lbl.Layout(gtx)
 		},
 		layout.Spacer{Height: unit.Dp(12)}.Layout,
-		syncDialogSectionLabel(u.theme, "Feedback"),
+		syncDialogSectionLabel(u.theme, "Feedback (Immediate)"),
 		layout.Spacer{Height: unit.Dp(8)}.Layout,
 		func(gtx layout.Context) layout.Dimensions {
 			lbl := material.Label(u.theme, unit.Sp(14), "Success and reminder banners")
@@ -1393,7 +1398,7 @@ func (u *ui) securityDialogContent(gtx layout.Context) layout.Dimensions {
 			)
 		},
 		layout.Spacer{Height: unit.Dp(12)}.Layout,
-		syncDialogSectionLabel(u.theme, "Privacy"),
+		syncDialogSectionLabel(u.theme, "Privacy (Immediate)"),
 		layout.Spacer{Height: unit.Dp(8)}.Layout,
 		func(gtx layout.Context) layout.Dimensions {
 			return settingsSummaryCard(gtx, u.theme, "PRIVACY PLAN", "Use first-fill approval plus browser/app rules to keep autofill constrained to trusted targets.")
@@ -1441,12 +1446,30 @@ func (u *ui) securityDialogContent(gtx layout.Context) layout.Dimensions {
 		layout.Spacer{Height: unit.Dp(14)}.Layout,
 		u.securityDialogButtonRow,
 	}
-	return material.List(u.theme, &u.securityDialogList).Layout(gtx, len(rows), func(gtx layout.Context, i int) layout.Dimensions {
-		return rows[i](gtx)
+	return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+		layout.Rigid(u.settingsErrorNotice),
+		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+			return material.List(u.theme, &u.securityDialogList).Layout(gtx, len(rows), func(gtx layout.Context, i int) layout.Dimensions {
+				return rows[i](gtx)
+			})
+		}),
+	)
+}
+
+func (u *ui) settingsErrorNotice(gtx layout.Context) layout.Dimensions {
+	if u.settingsSaveError == "" {
+		return layout.Dimensions{}
+	}
+	// Keep the semantic label in view even when the form is scrolled to Save.
+	return layout.Inset{Bottom: unit.Dp(8)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+		label := material.Label(u.theme, unit.Sp(14), "Settings error: "+u.settingsSaveError)
+		label.Color = color.NRGBA{R: 130, G: 36, B: 25, A: 255}
+		label.MaxLines = 2
+		return label.Layout(gtx)
 	})
 }
 
-// securityDialogButtonRow lays out the Settings dialog's Close/Save Settings
+// securityDialogButtonRow lays out the Settings dialog's Close/Save Pending Settings
 // buttons. It must never hide them outright: on a narrow viewport that would
 // leave the dialog with no way to close or save it (Escape doesn't close
 // dialogs on desktop -- see the click-through/focus findings elsewhere in
@@ -1456,7 +1479,7 @@ func (u *ui) securityDialogButtonRow(gtx layout.Context) layout.Dimensions {
 		return tonedButton(gtx, u.theme, &u.closeSecuritySettings, "Close")
 	})
 	saveBtn := layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-		return tonedButton(gtx, u.theme, &u.saveSecuritySettings, "Save Settings")
+		return tonedButton(gtx, u.theme, &u.saveSecuritySettings, "Save Pending Settings")
 	})
 	if u.usesCompactViewport() {
 		return layout.Flex{Axis: layout.Vertical}.Layout(gtx,

@@ -1835,8 +1835,9 @@ func TestUISaveSecuritySettingsUpdatesExistingVault(t *testing.T) {
 	if err := u.createVaultAction(); err != nil {
 		t.Fatalf("createVaultAction() error = %v", err)
 	}
-	u.securityCipher.SetText(vault.CipherAES256)
-	u.securityKDF.SetText(vault.KDFAES)
+	u.loadSettingsDraft()
+	u.settingsCipher.SetText(vault.CipherAES256)
+	u.settingsKDF.SetText(vault.KDFAES)
 	if err := u.saveSecuritySettingsAction(); err != nil {
 		t.Fatalf("saveSecuritySettingsAction() error = %v", err)
 	}
@@ -1926,7 +1927,6 @@ func TestUIPreferencesSaveLeavesOpenedKDBX41SecurityUnchanged(t *testing.T) {
 		SettingsPath:      filepath.Join(dir, "settings.json"),
 		UIPreferencesPath: filepath.Join(dir, "ui-preferences.json"),
 	})
-	u.loadSecuritySettingsFromSession()
 	u.loadSettingsDraft()
 	u.settingsDenseLayout.Value = true
 	if err := u.saveSecuritySettingsAction(); err != nil {
@@ -6053,7 +6053,9 @@ func TestUISyncDefaultsPersistInSettings(t *testing.T) {
 	})
 	first.syncDefaultSourceMode = syncSourceRemote
 	first.syncDefaultDirection = syncDirectionPush
-	first.saveSettings()
+	if err := first.saveSettings(first.currentSettings()); err != nil {
+		t.Fatal(err)
+	}
 
 	second := newUIWithSession("desktop", &session.Manager{}, statePaths{
 		SettingsPath: configPath,
@@ -6080,7 +6082,9 @@ func TestUIRemoteAutosavePersistsInSettings(t *testing.T) {
 	})
 	first.autoSaveRemote = true
 	first.state.AutoSaveRemote = true
-	first.saveSettings()
+	if err := first.saveSettings(first.currentSettings()); err != nil {
+		t.Fatal(err)
+	}
 
 	second := newUIWithSession("desktop", &session.Manager{}, statePaths{
 		SettingsPath: configPath,
@@ -6106,7 +6110,9 @@ func TestUIDebugHeaderBoundsPersistInSettings(t *testing.T) {
 		SettingsPath: configPath,
 	})
 	first.debugLogHeaderBounds = true
-	first.saveSettings()
+	if err := first.saveSettings(first.currentSettings()); err != nil {
+		t.Fatal(err)
+	}
 
 	second := newUIWithSession("phone", &session.Manager{}, statePaths{
 		SettingsPath: configPath,
@@ -6188,11 +6194,12 @@ func TestUISaveSecuritySettingsPersistsSyncDefaults(t *testing.T) {
 	if err := u.createVaultAction(); err != nil {
 		t.Fatalf("createVaultAction() error = %v", err)
 	}
-	u.securityCipher.SetText(vault.CipherAES256)
-	u.securityKDF.SetText(vault.KDFAES)
 	u.loadSettingsDraft()
-	u.settingsDraft.Sync.SourceDefault = syncSourceRemote
-	u.settingsDraft.Sync.DirectionDefault = syncDirectionPush
+	u.settingsCipher.SetText(vault.CipherAES256)
+	u.settingsKDF.SetText(vault.KDFAES)
+	u.showSettingsSyncRemote.Click()
+	u.showSettingsSyncPush.Click()
+	u.handleSettingsSyncDefaultClicks(layout.Context{Ops: new(op.Ops)})
 	u.settingsAutoSaveRemote.Value = true
 
 	if err := u.saveSecuritySettingsAction(); err != nil {
@@ -6232,9 +6239,9 @@ func TestUISaveSecuritySettingsPersistsDebugHeaderBounds(t *testing.T) {
 	if err := u.createVaultAction(); err != nil {
 		t.Fatalf("createVaultAction() error = %v", err)
 	}
-	u.securityCipher.SetText(vault.CipherAES256)
-	u.securityKDF.SetText(vault.KDFAES)
 	u.loadSettingsDraft()
+	u.settingsCipher.SetText(vault.CipherAES256)
+	u.settingsKDF.SetText(vault.KDFAES)
 	u.settingsDebugHeaderBounds.Value = true
 
 	if err := u.saveSecuritySettingsAction(); err != nil {

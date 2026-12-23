@@ -246,13 +246,14 @@ func (u *ui) loadUIPreferences() {
 }
 
 func (u *ui) saveUIPreferences() {
-	if strings.TrimSpace(u.uiPreferencesPath) == "" {
-		return
-	}
-	if err := os.MkdirAll(filepath.Dir(u.uiPreferencesPath), 0o700); err != nil {
-		return
-	}
-	content, err := json.MarshalIndent(uiPreferences{
+	// Live preferences have historically been best-effort. Explicit Save
+	// uses persistUIPreferences directly and reports any write failure.
+	_ = u.persistUIPreferences(u.currentUIPreferences())
+}
+
+func (u *ui) currentUIPreferences() uiPreferences {
+	return uiPreferences{
+		legacySyncPreferences:   u.legacySyncDefaults,
 		GroupControlsHidden:     u.groupControlsHidden,
 		LifecycleAdvancedHidden: u.lifecycleAdvancedHidden,
 		HistoryHidden:           u.historyHidden,
@@ -269,11 +270,17 @@ func (u *ui) saveUIPreferences() {
 			AppAllowlist:          autofillPrivacyLines(u.autofillAppAllowlist.Text()),
 			PackageRules:          autofillPrivacyLines(u.autofillPackageRules.Text()),
 		},
-	}, "", "  ")
-	if err != nil {
-		return
 	}
-	_ = os.WriteFile(u.uiPreferencesPath, content, 0o600)
+}
+
+func (u *ui) persistUIPreferences(prefs uiPreferences) error {
+	if strings.TrimSpace(u.uiPreferencesPath) == "" {
+		return nil
+	}
+	if err := writePreferencesFile(u.uiPreferencesPath, prefs); err != nil {
+		return fmt.Errorf("write UI preferences: %w", err)
+	}
+	return nil
 }
 
 func (u *ui) loadSettingsFormFromPreferences() {
@@ -281,13 +288,6 @@ func (u *ui) loadSettingsFormFromPreferences() {
 	u.settingsLifecycleAdvanced.Value = u.lifecycleAdvancedHidden
 	u.settingsHistory.Value = u.historyHidden
 	u.settingsDenseLayout.Value = u.denseLayout
-}
-
-func (u *ui) applySettingsFormToPreferences() {
-	u.groupControlsHidden = u.settingsGroupControls.Value
-	u.lifecycleAdvancedHidden = u.settingsLifecycleAdvanced.Value
-	u.historyHidden = u.settingsHistory.Value
-	u.denseLayout = u.settingsDenseLayout.Value
 }
 
 func normalizedStatusBannerTTL(valueMillis int) time.Duration {
@@ -463,7 +463,11 @@ func (u *ui) latestRecentVault() (string, time.Time) {
 }
 
 func (u *ui) setSelectedVaultPath(path string) {
-	u.selectedLocalVaultPath = strings.TrimSpace(path)
+	next := strings.TrimSpace(path)
+	if next != u.selectedLocalVaultPath {
+		u.settingsVaultSelectionChanged()
+	}
+	u.selectedLocalVaultPath = next
 	u.vaultPath.SetText(path)
 }
 
@@ -480,6 +484,7 @@ func (u *ui) showRemoteConnectionChooser() bool {
 }
 
 func (u *ui) switchToLifecycleSelection(mode string) {
+	u.settingsVaultSelectionChanged()
 	u.state.Session = &session.Manager{}
 	u.state.CurrentPath = nil
 	u.state.SelectedEntryID = ""
@@ -541,6 +546,10 @@ func (u *ui) currentRemoteRecord() recentRemoteRecord {
 }
 
 func (u *ui) applyRecentRemoteRecord(record recentRemoteRecord) {
+	current := u.currentRemoteRecord()
+	if !u.selectedRemoteConnection || current.BaseURL != strings.TrimSpace(record.BaseURL) || current.Path != strings.TrimSpace(record.Path) {
+		u.settingsVaultSelectionChanged()
+	}
 	u.remoteBaseURL.SetText(record.BaseURL)
 	u.remotePath.SetText(record.Path)
 	u.setSelectedVaultPath(strings.TrimSpace(record.LocalVaultPath))
@@ -1209,6 +1218,7 @@ func (u *ui) bootstrapSelectedVaultRemoteBinding(key vault.MasterKey) (appstate.
 	if err := u.state.OpenVault(binding.LocalVaultPath, key); err != nil {
 		return appstate.RemoteBinding{}, appstate.ResolvedRemoteBinding{}, false, err
 	}
+	u.settingsVaultSelectionChanged()
 	u.setSelectedVaultPath(binding.LocalVaultPath)
 	u.noteRecentVault(binding.LocalVaultPath)
 	u.restoreRecentVaultGroup(binding.LocalVaultPath)

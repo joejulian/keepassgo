@@ -244,6 +244,7 @@ func (u *ui) quickLockAction() error {
 }
 
 func (u *ui) prepareLockedUI() {
+	u.settingsVaultSelectionChanged()
 	quickUnlock := u.quickUnlockAvailable()
 	u.requestMasterPassFocus = !quickUnlock
 	u.requestQuickUnlockFocus = quickUnlock && !u.mobileSession.biometricAvailable && u.quickUnlockSuffixAvailable()
@@ -343,6 +344,7 @@ func (u *ui) invalidateQuickUnlock(message string) {
 }
 
 func (u *ui) finishQuickUnlock() error {
+	u.settingsVaultSelectionChanged()
 	u.mobileSession.biometricPending = false
 	u.quickUnlockSuffix.SetText("")
 	if err := u.finishOpeningVault(); err != nil {

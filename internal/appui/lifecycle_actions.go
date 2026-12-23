@@ -53,6 +53,7 @@ func (u *ui) createVaultAction() error {
 	if err := u.state.CreateVault(key); err != nil {
 		return err
 	}
+	u.settingsVaultSelectionChanged()
 	if u.lifecycleMode == "local" {
 		u.selectedVaultRemoteProfileID = ""
 		u.selectedVaultRemoteCredentialEntryID = ""
@@ -86,6 +87,7 @@ func (u *ui) openVaultAction() error {
 	if err := u.state.OpenVault(path, key); err != nil {
 		return err
 	}
+	u.settingsVaultSelectionChanged()
 	u.setSelectedVaultPath(path)
 	u.noteRecentVault(path)
 	u.resetPasswordPeek()
@@ -131,6 +133,7 @@ func (u *ui) startOpenVaultAction() {
 		}
 		return func() error {
 			manager.ApplyPreparedLocalOpen(prepared)
+			u.settingsVaultSelectionChanged()
 			u.setSelectedVaultPath(path)
 			u.consumeSessionWarning()
 			u.noteRecentVault(path)
@@ -211,6 +214,7 @@ func (u *ui) saveAsAction() error {
 	if err := u.state.SaveAs(path); err != nil {
 		return err
 	}
+	u.settingsVaultSelectionChanged()
 	u.setSelectedVaultPath(path)
 	u.noteRecentVault(path)
 	u.filter()
@@ -229,6 +233,7 @@ func (u *ui) openRemoteAction() error {
 		if err := u.state.OpenBoundRemoteVault(binding, key); err != nil {
 			return err
 		}
+		u.settingsVaultSelectionChanged()
 		u.remoteBaseURL.SetText(resolved.Profile.BaseURL)
 		u.remotePath.SetText(resolved.Profile.Path)
 		u.noteRecentRemote(resolved.Profile.BaseURL, resolved.Profile.Path)
@@ -245,6 +250,7 @@ func (u *ui) openRemoteAction() error {
 	if err := u.state.OpenRemoteVault(client, strings.TrimSpace(u.remotePath.Text()), key); err != nil {
 		return err
 	}
+	u.settingsVaultSelectionChanged()
 	if err := u.materializeCurrentRemoteCache(); err != nil {
 		return err
 	}
@@ -299,6 +305,7 @@ func (u *ui) startOpenRemoteAction() {
 			}
 			return func() error {
 				manager.ApplyPreparedLocalOpen(preparedLocal)
+				u.settingsVaultSelectionChanged()
 				u.consumeSessionWarning()
 				u.setSelectedVaultPath(binding.LocalVaultPath)
 				u.noteRecentVault(binding.LocalVaultPath)
@@ -334,6 +341,7 @@ func (u *ui) startOpenRemoteAction() {
 		}
 		return func() error {
 			manager.ApplyPreparedRemoteOpen(prepared)
+			u.settingsVaultSelectionChanged()
 			u.consumeSessionWarning()
 			if err := u.materializeCurrentRemoteCache(); err != nil {
 				return err
@@ -374,6 +382,7 @@ func (u *ui) unlockAction() error {
 	if err := u.state.Unlock(key); err != nil {
 		return err
 	}
+	u.settingsVaultSelectionChanged()
 	u.resetPasswordPeek()
 	u.adoptStateCurrentPath()
 	u.loadSecuritySettingsFromSession()
@@ -401,6 +410,7 @@ func (u *ui) startUnlockAction() {
 		}
 		return func() error {
 			manager.ApplyPreparedUnlock(prepared)
+			u.settingsVaultSelectionChanged()
 			u.consumeSessionWarning()
 			u.resetPasswordPeek()
 			u.adoptStateCurrentPath()
@@ -805,6 +815,7 @@ func (u *ui) advancedSyncToAction() error {
 			if err := u.state.AdoptRemoteTarget(client, remotePath); err != nil {
 				return err
 			}
+			u.settingsVaultSelectionChanged()
 			u.showStatusMessage("Remote sync is set up for this vault.")
 		}
 	default:

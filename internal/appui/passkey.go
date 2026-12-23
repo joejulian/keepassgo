@@ -315,6 +315,7 @@ func (u *ui) unlockCurrentVaultWithPasskey(manager *session.Manager, credentialI
 				return errors.New("the selected vault changed during passkey unlock")
 			}
 			manager.ApplyPreparedUnlock(prepared)
+			u.settingsVaultSelectionChanged()
 			u.consumeSessionWarning()
 			u.resetPasswordPeek()
 			u.adoptStateCurrentPath()
@@ -337,6 +338,7 @@ func (u *ui) openLocalVaultWithPasskey(manager *session.Manager, path string, cr
 				return errors.New("the selected vault changed during passkey unlock")
 			}
 			manager.ApplyPreparedLocalOpen(prepared)
+			u.settingsVaultSelectionChanged()
 			u.consumeSessionWarning()
 			u.noteRecentVault(path)
 			u.resetPasswordPeek()
