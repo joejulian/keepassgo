@@ -25,6 +25,7 @@ var pendingSharedLookupURLPattern = regexp.MustCompile(`https?://[^\s<>"']+`)
 // repair any empty or duplicate entry ID from an imported or older vault, and
 // refresh the visible entry list.
 func (u *ui) finishOpeningVault() error {
+	u.androidKeyFiles.clear()
 	u.editingEntry = false
 	u.clearPendingEntryTransition()
 	u.rotateEntryEditors()
@@ -39,7 +40,8 @@ func (u *ui) finishOpeningVault() error {
 }
 
 func (u *ui) createVaultAction() error {
-	key, err := u.currentMasterKey()
+	key, release, err := u.synchronousLifecycleKey(keyFileCreate)
+	defer release()
 	defer u.clearMasterPassword()
 	if err != nil {
 		return err
@@ -53,6 +55,7 @@ func (u *ui) createVaultAction() error {
 	if err := u.state.CreateVault(key); err != nil {
 		return err
 	}
+	u.androidKeyFiles.clear()
 	if u.lifecycleMode == "local" {
 		u.selectedVaultRemoteProfileID = ""
 		u.selectedVaultRemoteCredentialEntryID = ""
@@ -74,7 +77,8 @@ func (u *ui) createVaultAction() error {
 }
 
 func (u *ui) openVaultAction() error {
-	key, err := u.currentMasterKey()
+	key, release, err := u.synchronousLifecycleKey(keyFileOpenLocal)
+	defer release()
 	defer u.clearMasterPassword()
 	if err != nil {
 		return err
@@ -86,6 +90,7 @@ func (u *ui) openVaultAction() error {
 	if err := u.state.OpenVault(path, key); err != nil {
 		return err
 	}
+	u.androidKeyFiles.clear()
 	u.setSelectedVaultPath(path)
 	u.noteRecentVault(path)
 	u.resetPasswordPeek()
@@ -105,12 +110,15 @@ func (u *ui) openVaultAction() error {
 }
 
 func (u *ui) startOpenVaultAction() {
+	if u.androidKeyFileActionBlocked() {
+		return
+	}
 	manager, ok := u.state.Session.(*session.Manager)
 	if !ok {
 		u.runAction("open vault", u.openVaultAction)
 		return
 	}
-	key, err := u.currentMasterKey()
+	key, use, err := u.lifecycleMasterKey(keyFileOpenLocal)
 	u.clearMasterPassword()
 	if err != nil {
 		u.state.ErrorMessage = u.describeActionError("open vault", err)
@@ -124,13 +132,15 @@ func (u *ui) startOpenVaultAction() {
 		return
 	}
 	u.lastLifecycleAction = "open vault"
-	u.runBackgroundAction("open vault", func() (func() error, error) {
+	u.runBackgroundKeyAction("open vault", key, use, func(track trackPrepared) (func() error, error) {
 		prepared, err := session.PrepareLocalOpen(path, key)
 		if err != nil {
 			return nil, err
 		}
+		wipe := track(prepared.Key.KeyFileData)
 		return func() error {
 			manager.ApplyPreparedLocalOpen(prepared)
+			wipe()
 			u.setSelectedVaultPath(path)
 			u.consumeSessionWarning()
 			u.noteRecentVault(path)
@@ -218,7 +228,8 @@ func (u *ui) saveAsAction() error {
 }
 
 func (u *ui) openRemoteAction() error {
-	key, err := u.currentMasterKey()
+	key, release, err := u.synchronousLifecycleKey(keyFileOpenRemote)
+	defer release()
 	defer u.clearMasterPassword()
 	if err != nil {
 		return err
@@ -229,6 +240,7 @@ func (u *ui) openRemoteAction() error {
 		if err := u.state.OpenBoundRemoteVault(binding, key); err != nil {
 			return err
 		}
+		u.androidKeyFiles.clear()
 		u.remoteBaseURL.SetText(resolved.Profile.BaseURL)
 		u.remotePath.SetText(resolved.Profile.Path)
 		u.noteRecentRemote(resolved.Profile.BaseURL, resolved.Profile.Path)
@@ -245,6 +257,7 @@ func (u *ui) openRemoteAction() error {
 	if err := u.state.OpenRemoteVault(client, strings.TrimSpace(u.remotePath.Text()), key); err != nil {
 		return err
 	}
+	u.androidKeyFiles.clear()
 	if err := u.materializeCurrentRemoteCache(); err != nil {
 		return err
 	}
@@ -259,12 +272,15 @@ func (u *ui) openRemoteAction() error {
 }
 
 func (u *ui) startOpenRemoteAction() {
+	if u.androidKeyFileActionBlocked() {
+		return
+	}
 	manager, ok := u.state.Session.(*session.Manager)
 	if !ok {
 		u.runAction("open remote vault", u.openRemoteAction)
 		return
 	}
-	key, err := u.currentMasterKey()
+	key, use, err := u.lifecycleMasterKey(keyFileOpenRemote)
 	u.clearMasterPassword()
 	if err != nil {
 		u.state.ErrorMessage = u.describeActionError("open remote vault", err)
@@ -277,63 +293,39 @@ func (u *ui) startOpenRemoteAction() {
 		Password: u.remotePassword.Text(),
 	}
 	remotePath := strings.TrimSpace(u.remotePath.Text())
-	u.lastLifecycleAction = "open remote vault"
-	u.runBackgroundAction("open remote vault", func() (func() error, error) {
-		binding, bindingOK := u.selectedVaultRemoteBinding()
-		if bindingOK && !u.hasOpenVault() && strings.TrimSpace(binding.LocalVaultPath) != "" {
-			preparedLocal, err := session.PrepareLocalOpen(binding.LocalVaultPath, key)
-			if err != nil {
-				return nil, err
-			}
-			resolved, err := binding.Resolve(preparedLocal.Model)
-			if err != nil {
-				return nil, err
-			}
-			preparedRemote, err := session.PrepareRemoteOpen(webdav.Client{
+	binding, bindingOK := u.selectedVaultRemoteBinding()
+	hasOpenVault := u.hasOpenVault()
+	var boundTargetErr error
+	if hasOpenVault {
+		_, resolved, ok, err := u.resolvedSelectedVaultRemoteBinding()
+		boundTargetErr = err
+		if ok && err == nil {
+			client = webdav.Client{
 				BaseURL:  resolved.Profile.BaseURL,
 				Username: resolved.Credentials.Username,
 				Password: resolved.Credentials.Password,
-			}, resolved.Profile.Path, key)
-			if err != nil {
-				return nil, err
 			}
-			return func() error {
-				manager.ApplyPreparedLocalOpen(preparedLocal)
-				u.consumeSessionWarning()
-				u.setSelectedVaultPath(binding.LocalVaultPath)
-				u.noteRecentVault(binding.LocalVaultPath)
-				u.restoreRecentVaultGroup(binding.LocalVaultPath)
-				manager.ApplyPreparedRemoteOpen(preparedRemote)
-				u.consumeSessionWarning()
-				u.remoteBaseURL.SetText(resolved.Profile.BaseURL)
-				u.remotePath.SetText(resolved.Profile.Path)
-				u.noteRecentRemote(resolved.Profile.BaseURL, resolved.Profile.Path)
-				u.resetPasswordPeek()
-				u.restoreRecentRemoteGroup(resolved.Profile.BaseURL, resolved.Profile.Path)
-				u.loadSecuritySettingsFromSession()
-				return u.finishOpeningVault()
-			}, nil
+			remotePath = resolved.Profile.Path
+			u.remoteBaseURL.SetText(resolved.Profile.BaseURL)
+			u.remotePath.SetText(remotePath)
 		}
-		if u.hasOpenVault() {
-			if _, resolved, ok, err := u.resolvedSelectedVaultRemoteBinding(); err != nil {
-				return nil, err
-			} else if ok {
-				client = webdav.Client{
-					BaseURL:  resolved.Profile.BaseURL,
-					Username: resolved.Credentials.Username,
-					Password: resolved.Credentials.Password,
-				}
-				remotePath = resolved.Profile.Path
-				u.remoteBaseURL.SetText(resolved.Profile.BaseURL)
-				u.remotePath.SetText(resolved.Profile.Path)
-			}
+	}
+	u.lastLifecycleAction = "open remote vault"
+	u.runBackgroundKeyAction("open remote vault", key, use, func(track trackPrepared) (func() error, error) {
+		if bindingOK && !hasOpenVault && strings.TrimSpace(binding.LocalVaultPath) != "" {
+			return u.prepareBoundLifecycleOpen(manager, binding, key, use != nil, track)
+		}
+		if boundTargetErr != nil {
+			return nil, boundTargetErr
 		}
 		prepared, err := session.PrepareRemoteOpen(client, remotePath, key)
 		if err != nil {
 			return nil, err
 		}
+		wipe := track(prepared.Key.KeyFileData)
 		return func() error {
 			manager.ApplyPreparedRemoteOpen(prepared)
+			wipe()
 			u.consumeSessionWarning()
 			if err := u.materializeCurrentRemoteCache(); err != nil {
 				return err
@@ -353,7 +345,56 @@ func (u *ui) startOpenRemoteAction() {
 	})
 }
 
+func (u *ui) prepareBoundLifecycleOpen(manager *session.Manager, binding appstate.RemoteBinding, key vault.MasterKey, nativeKeyFile bool, track trackPrepared) (func() error, error) {
+	preparedLocal, err := session.PrepareLocalOpen(binding.LocalVaultPath, key)
+	if err != nil {
+		return nil, err
+	}
+	if nativeKeyFile {
+		// Android only needs the local model to resolve the binding.
+		// Do not install a second manager key just to replace it.
+		clear(preparedLocal.Key.KeyFileData)
+	}
+	resolved, err := binding.Resolve(preparedLocal.Model)
+	if err != nil {
+		return nil, err
+	}
+	preparedRemote, err := session.PrepareRemoteOpen(webdav.Client{
+		BaseURL:  resolved.Profile.BaseURL,
+		Username: resolved.Credentials.Username,
+		Password: resolved.Credentials.Password,
+	}, resolved.Profile.Path, key)
+	if err != nil {
+		return nil, err
+	}
+	wipe := track(preparedRemote.Key.KeyFileData)
+	return func() error {
+		if !nativeKeyFile {
+			manager.ApplyPreparedLocalOpen(preparedLocal)
+			u.consumeSessionWarning()
+		} else if preparedLocal.Warning != "" {
+			u.showStatusMessage(preparedLocal.Warning)
+		}
+		u.setSelectedVaultPath(binding.LocalVaultPath)
+		u.noteRecentVault(binding.LocalVaultPath)
+		if !nativeKeyFile {
+			u.restoreRecentVaultGroup(binding.LocalVaultPath)
+		}
+		manager.ApplyPreparedRemoteOpen(preparedRemote)
+		wipe()
+		u.consumeSessionWarning()
+		u.remoteBaseURL.SetText(resolved.Profile.BaseURL)
+		u.remotePath.SetText(resolved.Profile.Path)
+		u.noteRecentRemote(resolved.Profile.BaseURL, resolved.Profile.Path)
+		u.resetPasswordPeek()
+		u.restoreRecentRemoteGroup(resolved.Profile.BaseURL, resolved.Profile.Path)
+		u.loadSecuritySettingsFromSession()
+		return u.finishOpeningVault()
+	}, nil
+}
+
 func (u *ui) lockAction() error {
+	u.androidKeyFiles.clear()
 	u.clearMasterPassword()
 	if err := u.state.Lock(); err != nil {
 		return err
@@ -366,7 +407,8 @@ func (u *ui) lockAction() error {
 }
 
 func (u *ui) unlockAction() error {
-	key, err := u.currentMasterKey()
+	key, release, err := u.synchronousLifecycleKey(keyFileUnlock)
+	defer release()
 	defer u.clearMasterPassword()
 	if err != nil {
 		return err
@@ -381,12 +423,15 @@ func (u *ui) unlockAction() error {
 }
 
 func (u *ui) startUnlockAction() {
+	if u.androidKeyFileActionBlocked() {
+		return
+	}
 	manager, ok := u.state.Session.(*session.Manager)
 	if !ok {
 		u.runAction("unlock vault", u.unlockAction)
 		return
 	}
-	key, err := u.currentMasterKey()
+	key, use, err := u.lifecycleMasterKey(keyFileUnlock)
 	u.clearMasterPassword()
 	if err != nil {
 		u.state.ErrorMessage = u.describeActionError("unlock vault", err)
@@ -394,13 +439,15 @@ func (u *ui) startUnlockAction() {
 		return
 	}
 	encoded := append([]byte(nil), manager.EncodedBytes()...)
-	u.runBackgroundAction("unlock vault", func() (func() error, error) {
+	u.runBackgroundKeyAction("unlock vault", key, use, func(track trackPrepared) (func() error, error) {
 		prepared, err := session.PrepareUnlock(encoded, key)
 		if err != nil {
 			return nil, err
 		}
+		wipe := track(prepared.Key.KeyFileData)
 		return func() error {
 			manager.ApplyPreparedUnlock(prepared)
+			wipe()
 			u.consumeSessionWarning()
 			u.resetPasswordPeek()
 			u.adoptStateCurrentPath()
@@ -972,6 +1019,7 @@ func (u *ui) importSharedVaultBytesAction(name string, content []byte) error {
 	if err := os.WriteFile(target, append([]byte(nil), content...), 0o600); err != nil {
 		return err
 	}
+	u.androidKeyFiles.clear()
 	u.lifecycleMode = "local"
 	u.setSelectedVaultPath(target)
 	u.noteRecentVault(target)

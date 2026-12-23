@@ -228,6 +228,7 @@ func (u *ui) pushMobilePointerActivityArea(gtx layout.Context) clip.Stack {
 }
 
 func (u *ui) quickLockAction() error {
+	u.androidKeyFiles.clear()
 	quickSession, ok := u.state.Session.(quickUnlockSession)
 	if !ok {
 		return u.lockAction()
@@ -244,6 +245,7 @@ func (u *ui) quickLockAction() error {
 }
 
 func (u *ui) prepareLockedUI() {
+	u.androidKeyFiles.clear()
 	quickUnlock := u.quickUnlockAvailable()
 	u.requestMasterPassFocus = !quickUnlock
 	u.requestQuickUnlockFocus = quickUnlock && !u.mobileSession.biometricAvailable && u.quickUnlockSuffixAvailable()

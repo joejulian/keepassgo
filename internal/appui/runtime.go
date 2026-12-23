@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"gioui.org/app"
+	"gioui.org/io/event"
 	"gioui.org/op"
 	"gioui.org/unit"
 	"gioui.org/x/explorer"
@@ -41,6 +42,7 @@ func Main() {
 		height = unit.Dp(915)
 	}
 
+	keyFiles := newRuntimeAndroidKeyFiles()
 	go func() {
 		w := new(app.Window)
 		options := []app.Option{app.Title(productName)}
@@ -48,25 +50,38 @@ func Main() {
 			options = append(options, app.Size(width, height))
 		}
 		w.Option(options...)
-		if err := run(w, strings.ToLower(resolvedMode), defaultStatePaths(resolvedStateDir), resolvedGRPCAddr); err != nil {
+		if err := run(w, strings.ToLower(resolvedMode), defaultStatePaths(resolvedStateDir), resolvedGRPCAddr, keyFiles); err != nil {
 			panic(err)
 		}
 		if !strings.EqualFold(runtime.GOOS, "android") {
 			os.Exit(0)
 		}
 	}()
-	app.Main()
+	if keyFiles == nil {
+		app.Main()
+		return
+	}
+	app.Events(func(e event.Event) bool {
+		switch e.(type) {
+		case app.BackgroundEvent:
+			keyFiles.setBackground(true)
+		case app.ForegroundEvent:
+			keyFiles.setBackground(false)
+		}
+		return true
+	})
 }
 
 func defaultGRPCAddr(goos string) string {
 	return grpcaddr.Default(goos)
 }
 
-func run(w *app.Window, mode string, paths statePaths, grpcAddr string) error {
+func run(w *app.Window, mode string, paths statePaths, grpcAddr string, keyFiles *androidKeyFiles) error {
 	ensureBrowserNativeHosts()
 	var ops op.Ops
 	manager := &session.Manager{}
 	ui := newUIWithSession(mode, manager, paths)
+	ui.androidKeyFiles = keyFiles
 	ui.fileExplorer = explorer.NewExplorer(w)
 	ui.invalidate = w.Invalidate
 	platform.SetMobileSessionInvalidator(w.Invalidate)
@@ -92,11 +107,19 @@ func run(w *app.Window, mode string, paths statePaths, grpcAddr string) error {
 		e := w.Event()
 		ui.fileExplorer.ListenEvents(e)
 		switch e := e.(type) {
+		case app.ViewEvent:
+			if keyFiles != nil {
+				keyFiles.setView(e.Valid())
+			}
 		case app.DestroyEvent:
+			if keyFiles != nil {
+				keyFiles.setView(false)
+			}
 			ui.stopMobileSession()
 			return e.Err
 		case app.FrameEvent:
 			gtx := app.NewContext(&ops, e)
+			ui.updateAndroidKeyFileTargetInputs(gtx)
 			ui.processBackgroundActions()
 			ui.layout(gtx)
 			platform.ProcessClipboardWrites(gtx, ui.clipboardWriter)

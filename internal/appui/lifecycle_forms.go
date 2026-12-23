@@ -73,6 +73,9 @@ func (u *ui) lifecycleControls(gtx layout.Context) layout.Dimensions {
 		}),
 		layout.Rigid(layout.Spacer{Height: unit.Dp(6)}.Layout),
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+			if u.androidKeyFiles != nil {
+				return u.androidKeyFileControl(gtx)
+			}
 			if busy {
 				return labeledEditorHelp(u.theme, "Key File", keyFileHelp(), &u.keyFilePath, false)(gtx)
 			}
@@ -1314,7 +1317,12 @@ func (u *ui) unlockPanel(gtx layout.Context) layout.Dimensions {
 			return u.masterPasswordField(gtx, "Used alone or together with a key file to unlock the vault.")
 		}),
 		layout.Rigid(layout.Spacer{Height: unit.Dp(6)}.Layout),
-		layout.Rigid(keyFileSelector(u.theme, &u.keyFilePath, &u.pickKeyFile)),
+		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+			if u.androidKeyFiles != nil {
+				return u.androidKeyFileControl(gtx)
+			}
+			return keyFileSelector(u.theme, &u.keyFilePath, &u.pickKeyFile)(gtx)
+		}),
 		layout.Rigid(layout.Spacer{Height: unit.Dp(8)}.Layout),
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 			return tonedButton(gtx, u.theme, &u.unlockVault, "Unlock")

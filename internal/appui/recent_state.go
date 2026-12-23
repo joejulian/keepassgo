@@ -463,6 +463,9 @@ func (u *ui) latestRecentVault() (string, time.Time) {
 }
 
 func (u *ui) setSelectedVaultPath(path string) {
+	if strings.TrimSpace(u.vaultPath.Text()) != strings.TrimSpace(path) {
+		u.androidKeyFiles.clear()
+	}
 	u.selectedLocalVaultPath = strings.TrimSpace(path)
 	u.vaultPath.SetText(path)
 }
@@ -480,6 +483,11 @@ func (u *ui) showRemoteConnectionChooser() bool {
 }
 
 func (u *ui) switchToLifecycleSelection(mode string) {
+	u.androidKeyFiles.clear()
+	if manager, ok := u.state.Session.(*session.Manager); u.androidKeyFiles != nil && ok && manager.IsLocked() {
+		// Lock on an already locked manager only clears its Quick Unlock copy.
+		_ = manager.Lock()
+	}
 	u.state.Session = &session.Manager{}
 	u.state.CurrentPath = nil
 	u.state.SelectedEntryID = ""
@@ -1629,6 +1637,7 @@ func (u *ui) cancelLifecycleBusyState() {
 	if !u.lifecycleBusy() {
 		return
 	}
+	u.androidKeyFiles.clear()
 	u.activeBackgroundAction = 0
 	u.loadingMessage = ""
 	u.loadingActionLabel = ""

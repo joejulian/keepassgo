@@ -729,6 +729,7 @@ func (u *ui) layout(gtx layout.Context) layout.Dimensions {
 	u.handleSectionAndSyncClicks(gtx)
 	u.handleApprovalAndAPIClicks(gtx)
 	u.handleSelectionClicks(gtx)
+	u.applyAndroidKeyFilePick()
 	u.handleVaultAndEntryClicks(gtx)
 	u.handleGroupClicks(gtx)
 	u.handleInputUpdates(gtx)
@@ -759,7 +760,9 @@ func (u *ui) layout(gtx layout.Context) layout.Dimensions {
 
 func (u *ui) handleLifecycleClicks(gtx layout.Context) {
 	for u.createVault.Clicked(gtx) {
-		u.runAction("create vault", u.createVaultAction)
+		if !u.androidKeyFileActionBlocked() {
+			u.runAction("create vault", u.createVaultAction)
+		}
 	}
 	for u.openVault.Clicked(gtx) {
 		u.startOpenVaultAction()
@@ -779,7 +782,9 @@ func (u *ui) handleLifecycleClicks(gtx layout.Context) {
 		u.runAction("biometric unlock", u.requestBiometricUnlockAction)
 	}
 	for u.passkeyUnlockVault.Clicked(gtx) {
-		u.startPasskeyUnlockAction()
+		if !u.androidKeyFilePickerPending() {
+			u.startPasskeyUnlockAction()
+		}
 	}
 	for u.cancelLifecycleProgress.Clicked(gtx) {
 		u.cancelLifecycleBusyState()
@@ -1032,6 +1037,7 @@ func (u *ui) handleLifecycleModeClicks(gtx layout.Context) {
 	for u.showLocalLifecycle.Clicked(gtx) {
 		if !u.lifecycleBusy() {
 			u.lifecycleMode = "local"
+			u.refreshAndroidKeyFileTarget()
 			u.requestMasterPassFocus = true
 		}
 	}
@@ -1039,6 +1045,7 @@ func (u *ui) handleLifecycleModeClicks(gtx layout.Context) {
 		if !u.lifecycleBusy() {
 			u.lifecycleMode = "remote"
 			u.selectedRemoteConnection = false
+			u.refreshAndroidKeyFileTarget()
 			u.requestMasterPassFocus = true
 		}
 	}
@@ -1190,18 +1197,26 @@ func (u *ui) handleSelectionClicks(gtx layout.Context) {
 
 func (u *ui) handleFileSelectionClicks(gtx layout.Context) {
 	for u.pickVaultPath.Clicked(gtx) {
-		if !u.lifecycleBusy() {
+		if !u.lifecycleBusy() && !u.androidKeyFilePickerPending() {
 			u.startChooseVaultPathAction()
 		}
 	}
 	for u.importSharedVault.Clicked(gtx) {
-		if !u.lifecycleBusy() {
+		if !u.lifecycleBusy() && !u.androidKeyFilePickerPending() {
 			u.startImportSharedVaultAction()
 		}
 	}
 	for u.pickKeyFile.Clicked(gtx) {
-		if !u.lifecycleBusy() {
+		if u.androidKeyFiles != nil {
+			u.startAndroidKeyFilePicker()
+		} else if !u.lifecycleBusy() {
 			u.runAction("choose key file", func() error { return u.chooseExistingFileAction(&u.keyFilePath) })
+		}
+	}
+	for u.removeKeyFile.Clicked(gtx) {
+		if u.androidKeyFiles != nil && u.loadingMessage == "" {
+			u.androidKeyFiles.clear()
+			u.state.ErrorMessage = ""
 		}
 	}
 	for u.pickSyncLocalPath.Clicked(gtx) {
@@ -1215,6 +1230,7 @@ func (u *ui) handleRecentSelectionClicks(gtx layout.Context) {
 			if !u.lifecycleBusy() && i < len(u.recentVaults) {
 				u.lifecycleMode = "local"
 				u.setSelectedVaultPath(u.recentVaults[i])
+				u.refreshAndroidKeyFileTarget()
 				u.requestMasterPassFocus = true
 			}
 		}
@@ -1224,6 +1240,7 @@ func (u *ui) handleRecentSelectionClicks(gtx layout.Context) {
 			if !u.lifecycleBusy() && i < len(u.recentRemotes) {
 				u.lifecycleMode = "remote"
 				u.applyRecentRemoteRecord(u.recentRemotes[i])
+				u.refreshAndroidKeyFileTarget()
 				u.requestMasterPassFocus = true
 			}
 		}
@@ -1284,6 +1301,7 @@ func (u *ui) handleClearSelectionClicks(gtx layout.Context) {
 		u.remotePath.SetText("")
 		u.remoteUsername.SetText("")
 		u.remotePassword.SetText("")
+		u.refreshAndroidKeyFileTarget()
 		u.state.ErrorMessage = ""
 		u.state.StatusMessage = ""
 		u.requestMasterPassFocus = true

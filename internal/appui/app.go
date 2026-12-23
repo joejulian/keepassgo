@@ -232,6 +232,8 @@ type ui struct {
 	quickUnlockSuffix  widget.Editor
 	passkeyLabel       widget.Editor
 	keyFilePath        widget.Editor
+	androidKeyFiles    *androidKeyFiles
+	removeKeyFile      widget.Clickable
 	apiTokenName       widget.Editor
 	apiTokenClientName widget.Editor
 	apiTokenExpiresAt  widget.Editor
@@ -1068,7 +1070,10 @@ func (u *ui) ensureHistoryClickables() {
 
 func (u *ui) currentMasterKey() (vault.MasterKey, error) {
 	password := u.masterPassword.Text()
-	path := strings.TrimSpace(u.keyFilePath.Text())
+	var path string
+	if u.androidKeyFiles == nil {
+		path = strings.TrimSpace(u.keyFilePath.Text())
+	}
 	if password == "" && path == "" {
 		return vault.MasterKey{}, fmt.Errorf("master password or key file is required")
 	}
