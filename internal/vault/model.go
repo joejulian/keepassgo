@@ -508,12 +508,16 @@ func (m *Model) InstantiateTemplate(templateID string, overrides Entry) (Entry, 
 	return Entry{}, ErrEntryNotFound
 }
 
-func (m *Model) DuplicateEntry(id, duplicateID string) (Entry, error) {
+func (m *Model) DuplicateEntry(id string) (Entry, error) {
 	for i := range m.Entries {
 		if m.Entries[i].ID != id {
 			continue
 		}
 
+		duplicateID, err := m.NewUniqueEntryID()
+		if err != nil {
+			return Entry{}, err
+		}
 		duplicate := cloneEntry(m.Entries[i])
 		duplicate.ID = duplicateID
 		duplicate.Title = duplicate.Title + " (Copy)"

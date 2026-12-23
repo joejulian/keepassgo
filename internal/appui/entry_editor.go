@@ -260,13 +260,11 @@ func (u *ui) showEntrySaveStatus() {
 }
 
 func (u *ui) duplicateSelectedEntryAction() error {
-	baseID := strings.TrimSpace(u.state.SelectedEntryID)
-	if baseID == "" {
+	if strings.TrimSpace(u.state.SelectedEntryID) == "" {
 		return fmt.Errorf("no entry selected")
 	}
 
-	duplicateID := baseID + "-copy"
-	if _, err := u.state.DuplicateSelectedEntry(duplicateID); err != nil {
+	if _, err := u.state.DuplicateSelectedEntry(); err != nil {
 		return err
 	}
 
