@@ -39,6 +39,7 @@ type Entry struct {
 	History           []Entry
 	Path              []string
 	LocationChangedAt time.Time
+	kdbxMetadata      *entryKDBXMetadata
 }
 
 type SearchResult struct {
@@ -343,6 +344,7 @@ func (m *Model) UpsertEntry(entry Entry) {
 
 		previous := cloneEntry(m.Entries[i])
 		previous.History = nil
+		entry.kdbxMetadata = keepEntryMetadata(entry, previous)
 		if entry.LocationChangedAt.IsZero() {
 			entry.LocationChangedAt = previous.LocationChangedAt
 		}
@@ -417,6 +419,7 @@ func (m *Model) UpsertTemplate(entry Entry) {
 			continue
 		}
 
+		entry.kdbxMetadata = keepEntryMetadata(entry, m.Templates[i])
 		m.Templates[i] = cloneEntry(entry)
 		return
 	}

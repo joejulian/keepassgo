@@ -1336,7 +1336,7 @@ func TestSavePreservesOpenedKDBXSecuritySettings(t *testing.T) {
 	t.Parallel()
 
 	key := vault.MasterKey{Password: "correct horse battery staple"}
-	db := gokeepasslib.NewDatabase(gokeepasslib.WithDatabaseKDBXVersion4())
+	db := gokeepasslib.NewDatabase(gokeepasslib.WithDatabaseKDBXVersion40())
 	db.Credentials = gokeepasslib.NewPasswordCredentials(key.Password)
 	db.Content.Root.Groups = []gokeepasslib.Group{
 		{
@@ -2780,7 +2780,7 @@ func duplicateEntryUUIDVaultBytes(t *testing.T, password string) []byte {
 		entry("Bellagio Blueprint"),
 		entry("Vault Escape Route"),
 	}
-	db := gokeepasslib.NewDatabase(gokeepasslib.WithDatabaseKDBXVersion4())
+	db := gokeepasslib.NewDatabase(gokeepasslib.WithDatabaseKDBXVersion40())
 	db.Credentials = gokeepasslib.NewPasswordCredentials(password)
 	var kdfSalt [32]byte
 	copy(kdfSalt[:], []byte("bellagio-aes-kdf-salt"))
@@ -2825,7 +2825,7 @@ func duplicateSerializedEntryUUIDAcrossCollectionsVaultBytes(t *testing.T, passw
 	recycle.Entries = []gokeepasslib.Entry{entry("fifth-avenue-recycle")}
 	root.Groups = []gokeepasslib.Group{recycle}
 
-	db := gokeepasslib.NewDatabase(gokeepasslib.WithDatabaseKDBXVersion4())
+	db := gokeepasslib.NewDatabase(gokeepasslib.WithDatabaseKDBXVersion40())
 	db.Credentials = gokeepasslib.NewPasswordCredentials(password)
 	var kdfSalt [32]byte
 	copy(kdfSalt[:], []byte("fifth-avenue-aes-kdf-salt"))

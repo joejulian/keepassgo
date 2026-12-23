@@ -2,6 +2,7 @@ package vault
 
 import (
 	"maps"
+	"reflect"
 	"slices"
 )
 
@@ -17,6 +18,7 @@ func (e Entry) SameHistoricalSnapshot(other Entry) bool {
 		slices.Equal(e.Tags, other.Tags) &&
 		maps.Equal(e.Fields, other.Fields) &&
 		maps.EqualFunc(e.Attachments, other.Attachments, slices.Equal[[]byte]) &&
+		reflect.DeepEqual(e.kdbxMetadata, other.kdbxMetadata) &&
 		e.LocationChangedAt.Equal(other.LocationChangedAt)
 }
 

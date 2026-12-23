@@ -239,8 +239,20 @@ func (u *ui) applySecuritySettingsLive() error {
 		Cipher: strings.TrimSpace(u.securityCipher.Text()),
 		KDF:    strings.TrimSpace(u.securityKDF.Text()),
 	}
-	if err := u.state.ConfigureSecurity(settings); err != nil {
+	current, err := u.state.SecuritySettings()
+	if err != nil {
 		return err
+	}
+	if settings.Cipher == "" {
+		settings.Cipher = current.Cipher
+	}
+	if settings.KDF == "" {
+		settings.KDF = current.KDF
+	}
+	if settings != current {
+		if err := u.state.ConfigureSecurity(settings); err != nil {
+			return err
+		}
 	}
 	if u.settingsDraft.Accessibility.DisplayDensity == displayDensityForDenseLayout(u.denseLayout) {
 		u.settingsDraft.Accessibility.DisplayDensity = displayDensityForDenseLayout(u.settingsDenseLayout.Value)

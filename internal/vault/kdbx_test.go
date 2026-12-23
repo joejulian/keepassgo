@@ -529,13 +529,13 @@ func TestSaveKDBXRoundTripsEntryHistory(t *testing.T) {
 func TestKDBXReopenRecoversNestedLegacyHistoryAsFlatVersions(t *testing.T) {
 	t.Parallel()
 	const password = "Ocean rehearsal"
-	db := gokeepasslib.NewDatabase(gokeepasslib.WithDatabaseKDBXVersion4())
+	db := gokeepasslib.NewDatabase(gokeepasslib.WithDatabaseKDBXVersion40())
 	db.Credentials = gokeepasslib.NewPasswordCredentials(password)
 	root := gokeepasslib.NewGroup()
 	root.Name = "Bellagio"
-	entry := marshalEntry(db, Entry{ID: "bellagio-route", Notes: "Service elevator"})
-	displaced := marshalEntry(db, Entry{ID: "loading-dock-route", Notes: "Loading dock"})
-	older := marshalEntry(db, Entry{ID: "roof-route", Notes: "Roof"})
+	entry := marshalTestEntry(t, db, Entry{ID: "bellagio-route", Notes: "Service elevator"})
+	displaced := marshalTestEntry(t, db, Entry{ID: "loading-dock-route", Notes: "Loading dock"})
+	older := marshalTestEntry(t, db, Entry{ID: "roof-route", Notes: "Roof"})
 	displaced.Histories = []gokeepasslib.History{{Entries: []gokeepasslib.Entry{older}}}
 	entry.Histories = []gokeepasslib.History{{Entries: []gokeepasslib.Entry{displaced}}}
 	root.Entries = []gokeepasslib.Entry{entry}

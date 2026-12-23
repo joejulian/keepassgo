@@ -31,6 +31,8 @@ type KDBXConfig struct {
 	DuplicateEntryUUIDs    int
 	PasskeyUnlock          *passkey.Record
 	PasskeyVaultKey        []byte
+	metadata               *databaseKDBXMetadata
+	groupMetadata          map[gokeepasslib.UUID]groupKDBXMetadata
 }
 
 var ErrInvalidMasterKey = errors.New("invalid master key")
@@ -66,10 +68,13 @@ func SaveKDBXWithConfigAndKey(wr io.Writer, model Model, key MasterKey, config *
 		return err
 	}
 
-	db := gokeepasslib.NewDatabase(gokeepasslib.WithDatabaseKDBXVersion4())
+	db := gokeepasslib.NewDatabase(gokeepasslib.WithDatabaseKDBXVersion40())
 	db.Credentials = credentials
 	db.Content.Meta = gokeepasslib.NewMetaData()
 	db.Content.Meta.CustomData = customDataForModel(model, config)
+	if config != nil {
+		config.metadata.applyTo(db.Content.Meta)
+	}
 	db.Content.Root = &gokeepasslib.RootData{}
 	if config != nil && config.Header != nil {
 		db.Header = cloneHeader(config.Header)
@@ -81,7 +86,6 @@ func SaveKDBXWithConfigAndKey(wr io.Writer, model Model, key MasterKey, config *
 	if db.Header.IsKdbx4() {
 		if config != nil && config.InnerHeader != nil {
 			db.Content.InnerHeader = cloneInnerHeader(config.InnerHeader)
-			db.Content.InnerHeader.Binaries = nil
 		} else if db.Content.InnerHeader == nil {
 			db.Content.InnerHeader = &gokeepasslib.InnerHeader{
 				InnerRandomStreamID:  gokeepasslib.ChaChaStreamID,
@@ -91,7 +95,10 @@ func SaveKDBXWithConfigAndKey(wr io.Writer, model Model, key MasterKey, config *
 	} else {
 		db.Content.InnerHeader = nil
 	}
-	tree := buildGroupTree(db, model, config)
+	tree, err := buildGroupTree(db, model, config)
+	if err != nil {
+		return fmt.Errorf("build KDBX tree: %w", err)
+	}
 	db.Content.Root.Groups = []gokeepasslib.Group{tree.root}
 	if tree.hasTemplates {
 		db.Content.Meta.EntryTemplatesGroup = marshalUUID(tree.templatesUUID)
@@ -131,9 +138,10 @@ type loadTreeContext struct {
 	recycleBinPath  []string
 	legacyMultiRoot bool
 	groupUUIDs      map[string]gokeepasslib.UUID
+	groupMetadata   map[gokeepasslib.UUID]groupKDBXMetadata
 }
 
-func appendGroupEntries(model *Model, db *gokeepasslib.Database, group gokeepasslib.Group, physicalParent, modelParent, groupParent []string, collection groupCollection, tree *loadTreeContext) {
+func appendGroupEntries(model *Model, db *gokeepasslib.Database, group gokeepasslib.Group, physicalParent, modelParent, groupParent []string, collection groupCollection, tree *loadTreeContext) error {
 	physicalPath := append(clonePath(physicalParent), group.Name)
 
 	nextCollection := collection
@@ -176,22 +184,14 @@ func appendGroupEntries(model *Model, db *gokeepasslib.Database, group gokeepass
 	}
 	model.CreateGroup(groupPath[:len(groupPath)-1], groupPath[len(groupPath)-1])
 	tree.rememberGroupUUID(physicalPath, groupPath, nextCollection, group.UUID)
+	tree.groupMetadata[group.UUID] = groupMetadataFromKDBX(group)
 
 	for _, entry := range group.Entries {
-		item := Entry{
-			ID:                extractEntryID(entry),
-			Title:             entry.GetTitle(),
-			Username:          entry.GetContent("UserName"),
-			Password:          entry.GetPassword(),
-			URL:               entry.GetContent("URL"),
-			Notes:             entry.GetContent("Notes"),
-			Tags:              splitTags(entry.Tags),
-			Fields:            extractCustomFields(entry),
-			Attachments:       extractAttachments(db, entry),
-			History:           FlatEntryHistory(extractHistory(db, entry, modelPath)),
-			Path:              clonePath(modelPath),
-			LocationChangedAt: wrappedTime(entry.Times.LocationChanged),
+		item, err := unmarshalEntry(db, entry, modelPath)
+		if err != nil {
+			return err
 		}
+		item.History = FlatEntryHistory(item.History)
 		switch nextCollection {
 		case groupCollectionTemplates:
 			model.Templates = append(model.Templates, item)
@@ -203,8 +203,11 @@ func appendGroupEntries(model *Model, db *gokeepasslib.Database, group gokeepass
 	}
 
 	for _, child := range group.Groups {
-		appendGroupEntries(model, db, child, physicalPath, modelPath, groupPath, nextCollection, tree)
+		if err := appendGroupEntries(model, db, child, physicalPath, modelPath, groupPath, nextCollection, tree); err != nil {
+			return err
+		}
 	}
+	return nil
 }
 
 func (tree *loadTreeContext) rememberGroupUUID(physicalPath, groupPath []string, collection groupCollection, uuid gokeepasslib.UUID) {
@@ -293,32 +296,35 @@ func extractEntryID(entry gokeepasslib.Entry) string {
 	return marshalUUID(entry.UUID)
 }
 
-func extractHistory(db *gokeepasslib.Database, entry gokeepasslib.Entry, path []string) []Entry {
-	if len(entry.Histories) == 0 {
-		return nil
+func unmarshalEntry(db *gokeepasslib.Database, entry gokeepasslib.Entry, path []string) (Entry, error) {
+	attachments, encodings, err := extractAttachments(db, entry)
+	if err != nil {
+		return Entry{}, err
 	}
-
-	var history []Entry
-	for _, item := range entry.Histories {
-		for _, historical := range item.Entries {
-			history = append(history, Entry{
-				ID:                extractEntryID(historical),
-				Title:             historical.GetTitle(),
-				Username:          historical.GetContent("UserName"),
-				Password:          historical.GetPassword(),
-				URL:               historical.GetContent("URL"),
-				Notes:             historical.GetContent("Notes"),
-				Tags:              splitTags(historical.Tags),
-				Fields:            extractCustomFields(historical),
-				Attachments:       extractAttachments(db, historical),
-				History:           extractHistory(db, historical, path),
-				Path:              clonePath(path),
-				LocationChangedAt: wrappedTime(historical.Times.LocationChanged),
-			})
+	item := Entry{
+		ID:                extractEntryID(entry),
+		Title:             entry.GetTitle(),
+		Username:          entry.GetContent("UserName"),
+		Password:          entry.GetPassword(),
+		URL:               entry.GetContent("URL"),
+		Notes:             entry.GetContent("Notes"),
+		Tags:              splitTags(entry.Tags),
+		Fields:            extractCustomFields(entry),
+		Attachments:       attachments,
+		Path:              clonePath(path),
+		LocationChangedAt: wrappedTime(entry.Times.LocationChanged),
+		kdbxMetadata:      entryMetadataFromKDBX(entry, encodings),
+	}
+	for _, history := range entry.Histories {
+		for _, historical := range history.Entries {
+			snapshot, err := unmarshalEntry(db, historical, path)
+			if err != nil {
+				return Entry{}, fmt.Errorf("read entry history: %w", err)
+			}
+			item.History = append(item.History, snapshot)
 		}
 	}
-
-	return history
+	return item, nil
 }
 
 type groupNode struct {
@@ -342,7 +348,7 @@ type MasterKey struct {
 	KeyFileData []byte
 }
 
-func buildGroupTree(db *gokeepasslib.Database, model Model, config *KDBXConfig) persistenceTree {
+func buildGroupTree(db *gokeepasslib.Database, model Model, config *KDBXConfig) (persistenceTree, error) {
 	rootName := persistenceRootName(model)
 	rootPath := []string{rootName}
 	root := newGroupNode(rootName, rootPath, config, gokeepasslib.UUID{})
@@ -394,8 +400,12 @@ func buildGroupTree(db *gokeepasslib.Database, model Model, config *KDBXConfig) 
 		ensureGroupPath(root, groupPersistencePath(path, rootName, templatesPath, recycleBinPath), config, gokeepasslib.UUID{})
 	}
 
+	group, err := marshalGroup(db, root, config)
+	if err != nil {
+		return persistenceTree{}, err
+	}
 	tree := persistenceTree{
-		root:          marshalGroup(db, root),
+		root:          group,
 		hasTemplates:  hasTemplates,
 		hasRecycleBin: hasRecycleBin,
 	}
@@ -405,7 +415,7 @@ func buildGroupTree(db *gokeepasslib.Database, model Model, config *KDBXConfig) 
 	if recycleBinNode != nil {
 		tree.recycleBinUUID = recycleBinNode.uuid
 	}
-	return tree
+	return tree, nil
 }
 
 func persistenceRootName(model Model) string {
@@ -598,7 +608,9 @@ func LoadKDBXWithConfig(r io.Reader, key MasterKey) (Model, *KDBXConfig, error) 
 	tree := loadTreeContextForDatabase(db)
 	model := Model{RootGroupName: tree.rootName}
 	for _, group := range db.Content.Root.Groups {
-		appendGroupEntries(&model, db, group, nil, nil, nil, groupCollectionEntries, &tree)
+		if err := appendGroupEntries(&model, db, group, nil, nil, nil, groupCollectionEntries, &tree); err != nil {
+			return Model{}, nil, fmt.Errorf("import KDBX entries: %w", err)
+		}
 	}
 	model.RemoteProfiles = remoteProfilesFromMeta(db.Content.Meta)
 	entryIDRepairs, err := model.repairEntryIDs(deterministicEntryIDGenerator(sourceHash.Sum(nil)))
@@ -619,6 +631,8 @@ func LoadKDBXWithConfig(r io.Reader, key MasterKey) (Model, *KDBXConfig, error) 
 		DuplicateEntryUUIDs:    duplicateEntryUUIDs,
 		PasskeyUnlock:          passkeyRecord,
 		PasskeyVaultKey:        passkeyVaultKeyFromMeta(db.Content.Meta),
+		metadata:               databaseMetadataFromKDBX(db.Content.Meta),
+		groupMetadata:          tree.groupMetadata,
 	}
 	normalizeAESKDFForInterop(config)
 	return model, config, nil
@@ -694,6 +708,7 @@ func loadTreeContextForDatabase(db *gokeepasslib.Database) loadTreeContext {
 	tree := loadTreeContext{
 		rootName:        rootName,
 		groupUUIDs:      map[string]gokeepasslib.UUID{},
+		groupMetadata:   map[gokeepasslib.UUID]groupKDBXMetadata{},
 		legacyMultiRoot: legacyMultiRoot,
 	}
 
@@ -761,6 +776,9 @@ func parseUUID(value string) (gokeepasslib.UUID, bool) {
 
 func customDataForModel(model Model, config *KDBXConfig) []gokeepasslib.CustomData {
 	var customData []gokeepasslib.CustomData
+	if config != nil && config.metadata != nil {
+		customData = cloneCustomData(config.metadata.customData)
+	}
 	if len(model.RemoteProfiles) > 0 {
 		content, err := json.Marshal(model.RemoteProfiles)
 		if err == nil {
@@ -875,19 +893,11 @@ func cloneInnerHeader(header *gokeepasslib.InnerHeader) *gokeepasslib.InnerHeade
 		return nil
 	}
 
-	out := &gokeepasslib.InnerHeader{
+	// Binaries are regenerated from the model, never from the old index.
+	return &gokeepasslib.InnerHeader{
 		InnerRandomStreamID:  header.InnerRandomStreamID,
 		InnerRandomStreamKey: slices.Clone(header.InnerRandomStreamKey),
 	}
-	for _, binary := range header.Binaries {
-		out.Binaries = append(out.Binaries, gokeepasslib.Binary{
-			ID:               binary.ID,
-			Compressed:       binary.Compressed,
-			MemoryProtection: binary.MemoryProtection,
-			Content:          slices.Clone(binary.Content),
-		})
-	}
-	return out
 }
 
 func randomBytes(length int) []byte {
@@ -904,26 +914,39 @@ func isInvalidCredentialError(err error) bool {
 	return strings.Contains(err.Error(), "Wrong password?")
 }
 
-func marshalChildGroups(db *gokeepasslib.Database, node *groupNode) []gokeepasslib.Group {
+func marshalChildGroups(db *gokeepasslib.Database, node *groupNode, config *KDBXConfig) ([]gokeepasslib.Group, error) {
 	names := slices.Collect(maps.Keys(node.children))
 	slices.SortFunc(names, compareGroupNames)
 
 	var groups []gokeepasslib.Group
 	for _, name := range names {
-		child := node.children[name]
-		groups = append(groups, marshalGroup(db, child))
+		child, err := marshalGroup(db, node.children[name], config)
+		if err != nil {
+			return nil, err
+		}
+		groups = append(groups, child)
 	}
 
-	return groups
+	return groups, nil
 }
 
-func marshalGroup(db *gokeepasslib.Database, node *groupNode) gokeepasslib.Group {
+func marshalGroup(db *gokeepasslib.Database, node *groupNode, config *KDBXConfig) (gokeepasslib.Group, error) {
 	group := gokeepasslib.NewGroup()
 	group.UUID = node.uuid
 	group.Name = node.name
-	group.Entries = marshalEntries(db, node.entries)
-	group.Groups = marshalChildGroups(db, node)
-	return group
+	if config != nil {
+		config.groupMetadata[node.uuid].applyTo(&group)
+	}
+	entries, err := marshalEntries(db, node.entries)
+	if err != nil {
+		return gokeepasslib.Group{}, err
+	}
+	children, err := marshalChildGroups(db, node, config)
+	if err != nil {
+		return gokeepasslib.Group{}, err
+	}
+	group.Entries, group.Groups = entries, children
+	return group, nil
 }
 
 func compareGroupNames(a, b string) int {
@@ -953,7 +976,7 @@ func compareGroupNames(a, b string) int {
 	}
 }
 
-func marshalEntries(db *gokeepasslib.Database, entries []Entry) []gokeepasslib.Entry {
+func marshalEntries(db *gokeepasslib.Database, entries []Entry) ([]gokeepasslib.Entry, error) {
 	slices.SortFunc(entries, func(a, b Entry) int {
 		switch {
 		case a.Title < b.Title:
@@ -967,14 +990,19 @@ func marshalEntries(db *gokeepasslib.Database, entries []Entry) []gokeepasslib.E
 
 	var out []gokeepasslib.Entry
 	for _, entry := range entries {
-		out = append(out, marshalEntry(db, entry))
+		item, err := marshalEntry(db, entry)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, item)
 	}
 
-	return out
+	return out, nil
 }
 
-func marshalEntry(db *gokeepasslib.Database, entry Entry) gokeepasslib.Entry {
+func marshalEntry(db *gokeepasslib.Database, entry Entry) (gokeepasslib.Entry, error) {
 	item := gokeepasslib.NewEntry()
+	entry.kdbxMetadata.applyTo(&item)
 	item.UUID = uuidForEntryID(entry.ID)
 	if !entry.LocationChangedAt.IsZero() {
 		locationChanged := w.TimeWrapper{Time: entry.LocationChangedAt.UTC()}
@@ -999,17 +1027,22 @@ func marshalEntry(db *gokeepasslib.Database, entry Entry) gokeepasslib.Entry {
 	attachmentNames := slices.Collect(maps.Keys(entry.Attachments))
 	slices.Sort(attachmentNames)
 	for _, name := range attachmentNames {
-		binary := db.AddBinary(entry.Attachments[name])
-		item.Binaries = append(item.Binaries, binary.CreateReference(name))
+		ref, err := marshalAttachment(db, name, entry.Attachments[name], entry.kdbxMetadata)
+		if err != nil {
+			return gokeepasslib.Entry{}, err
+		}
+		item.Binaries = append(item.Binaries, ref)
 	}
 
 	for _, historical := range FlatEntryHistory(entry.History) {
-		item.Histories = append(item.Histories, gokeepasslib.History{
-			Entries: []gokeepasslib.Entry{marshalEntry(db, historical)},
-		})
+		snapshot, err := marshalEntry(db, historical)
+		if err != nil {
+			return gokeepasslib.Entry{}, fmt.Errorf("write entry history: %w", err)
+		}
+		item.Histories = append(item.Histories, gokeepasslib.History{Entries: []gokeepasslib.Entry{snapshot}})
 	}
 
-	return item
+	return item, nil
 }
 
 func wrappedTime(value *w.TimeWrapper) time.Time {
@@ -1059,31 +1092,4 @@ func protectedValue(key, content string) gokeepasslib.ValueData {
 		Key:   key,
 		Value: gokeepasslib.V{Content: content, Protected: w.NewBoolWrapper(true)},
 	}
-}
-
-func extractAttachments(db *gokeepasslib.Database, entry gokeepasslib.Entry) map[string][]byte {
-	if len(entry.Binaries) == 0 {
-		return nil
-	}
-
-	attachments := map[string][]byte{}
-	for _, ref := range entry.Binaries {
-		binary := db.FindBinary(ref.Value.ID)
-		if binary == nil {
-			continue
-		}
-
-		content, err := binary.GetContentBytes()
-		if err != nil {
-			continue
-		}
-
-		attachments[ref.Name] = slices.Clone(content)
-	}
-
-	if len(attachments) == 0 {
-		return nil
-	}
-
-	return attachments
 }
