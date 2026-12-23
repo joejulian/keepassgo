@@ -130,6 +130,7 @@ func (u *ui) processMobileSession(gtx layout.Context) {
 
 	lockRequested, err := u.mobileSession.bridge.ConsumeLockRequest()
 	if err != nil {
+		u.cancelAttachmentExport()
 		u.state.ErrorMessage = "Android vault-session status could not be read."
 	}
 	deadline := u.mobileSession.lastActivity.Add(mobileInactivityTimeout)
@@ -228,6 +229,7 @@ func (u *ui) pushMobilePointerActivityArea(gtx layout.Context) clip.Stack {
 }
 
 func (u *ui) quickLockAction() error {
+	u.cancelAttachmentExport()
 	quickSession, ok := u.state.Session.(quickUnlockSession)
 	if !ok {
 		return u.lockAction()

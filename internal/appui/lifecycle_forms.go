@@ -625,14 +625,14 @@ func (u *ui) attachmentList(gtx layout.Context) layout.Dimensions {
 	return layout.Flex{Axis: layout.Vertical}.Layout(gtx, func() []layout.FlexChild {
 		children := make([]layout.FlexChild, 0, len(items)*2)
 		for i, item := range items {
-			index := i
 			itemName := item.Name
-			selected := strings.TrimSpace(u.attachmentName.Text()) == itemName
+			selected := u.attachmentRowSelected(itemName)
+			click := u.attachmentRowClick(i, itemName)
 			children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-				for u.attachmentClicks[index].Clicked(gtx) {
-					u.attachmentName.SetText(itemName)
+				for click.Clicked(gtx) {
+					u.selectAttachmentRow(itemName)
 				}
-				return u.attachmentClicks[index].Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+				return click.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 					return layout.Stack{}.Layout(gtx,
 						layout.Expanded(func(gtx layout.Context) layout.Dimensions {
 							size := gtx.Constraints.Min
@@ -656,7 +656,7 @@ func (u *ui) attachmentList(gtx layout.Context) layout.Dimensions {
 							return layout.UniformInset(unit.Dp(10)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 								return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 									layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-										lbl := material.Label(u.theme, unit.Sp(13), itemName)
+										lbl := material.Label(u.theme, unit.Sp(13), u.attachmentRowLabel(itemName))
 										lbl.Color = accentColor
 										return lbl.Layout(gtx)
 									}),
@@ -1033,7 +1033,7 @@ func (u *ui) entryEditorPanel(gtx layout.Context) layout.Dimensions {
 					layout.Rigid(layout.Spacer{Height: unit.Dp(6)}.Layout),
 					layout.Rigid(labeledEditor(u.theme, "Attachment Path", &u.attachmentPath, false)),
 					layout.Rigid(layout.Spacer{Height: unit.Dp(6)}.Layout),
-					layout.Rigid(labeledEditor(u.theme, "Export Attachment Path", &u.exportAttachmentPath, false)),
+					layout.Rigid(u.attachmentExportDestination),
 					layout.Rigid(layout.Spacer{Height: unit.Dp(8)}.Layout),
 					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 						if u.usesCompactViewport() {
@@ -1046,9 +1046,7 @@ func (u *ui) entryEditorPanel(gtx layout.Context) layout.Dimensions {
 									return tonedButton(gtx, u.theme, &u.replaceAttachment, "Replace Selected")
 								}),
 								layout.Rigid(layout.Spacer{Height: unit.Dp(6)}.Layout),
-								layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-									return tonedButton(gtx, u.theme, &u.exportAttachment, "Export Selected")
-								}),
+								layout.Rigid(u.attachmentExportButton),
 								layout.Rigid(layout.Spacer{Height: unit.Dp(6)}.Layout),
 								layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 									return tonedButton(gtx, u.theme, &u.removeAttachment, "Remove Selected")
@@ -1064,9 +1062,7 @@ func (u *ui) entryEditorPanel(gtx layout.Context) layout.Dimensions {
 								return tonedButton(gtx, u.theme, &u.replaceAttachment, "Replace Selected")
 							}),
 							layout.Rigid(layout.Spacer{Width: unit.Dp(6)}.Layout),
-							layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-								return tonedButton(gtx, u.theme, &u.exportAttachment, "Export Selected")
-							}),
+							layout.Rigid(u.attachmentExportButton),
 							layout.Rigid(layout.Spacer{Width: unit.Dp(6)}.Layout),
 							layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 								return tonedButton(gtx, u.theme, &u.removeAttachment, "Remove Selected")
@@ -1077,6 +1073,26 @@ func (u *ui) entryEditorPanel(gtx layout.Context) layout.Dimensions {
 			})
 		}),
 	)
+}
+
+func (u *ui) attachmentExportDestination(gtx layout.Context) layout.Dimensions {
+	if u.chooseAttachmentExport == nil {
+		return labeledEditor(u.theme, "Export Attachment Path", &u.exportAttachmentPath, false)(gtx)
+	}
+	label := material.Label(u.theme, unit.Sp(11), saveAttachmentDocumentNotice)
+	label.Color = mutedColor
+	return label.Layout(gtx)
+}
+
+func (u *ui) attachmentExportButton(gtx layout.Context) layout.Dimensions {
+	label := "Export Selected"
+	if u.chooseAttachmentExport != nil {
+		label = saveAttachmentDocumentLabel
+		if u.attachmentExport != nil {
+			gtx = gtx.Disabled()
+		}
+	}
+	return tonedButton(gtx, u.theme, &u.exportAttachment, label)
 }
 
 func (u *ui) entryEditorSaveBar(gtx layout.Context) layout.Dimensions {

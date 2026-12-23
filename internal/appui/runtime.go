@@ -92,7 +92,12 @@ func run(w *app.Window, mode string, paths statePaths, grpcAddr string) error {
 		e := w.Event()
 		ui.fileExplorer.ListenEvents(e)
 		switch e := e.(type) {
+		case app.ViewEvent:
+			// Replacing the Android view invalidates the initiating UI.
+			// Pausing for the picker does not replace the view.
+			ui.cancelAttachmentExport()
 		case app.DestroyEvent:
+			ui.cancelAttachmentExport()
 			ui.stopMobileSession()
 			return e.Err
 		case app.FrameEvent:

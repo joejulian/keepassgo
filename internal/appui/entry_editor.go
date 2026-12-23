@@ -597,6 +597,16 @@ func (u *ui) attachmentActionSummary() string {
 	if len(items) == 0 {
 		return "No attachments yet. Add one below to store a file with this entry."
 	}
+	if u.chooseAttachmentExport != nil {
+		if name, ok := u.selectedAttachmentExportKey(); ok {
+			for _, item := range items {
+				if name == item.Name {
+					return fmt.Sprintf("Selected attachment %q. Choose Save a new document to export it.", name)
+				}
+			}
+		}
+		return "Select an attachment row above to export it."
+	}
 
 	name := strings.TrimSpace(u.attachmentName.Text())
 	if name == "" {

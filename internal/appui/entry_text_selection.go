@@ -24,6 +24,8 @@ type entryEditors struct {
 	detailTags, detailNotes, detailPasswordSelection            widget.Editor
 	historyIndex, attachmentName, attachmentPath                widget.Editor
 	exportAttachmentPath                                        widget.Editor
+	attachmentExportRow                                         attachmentExportRow
+	attachmentExportRowClicks                                   map[string]*widget.Clickable
 	detailCustomFields                                          map[string]*widget.Editor
 	customFieldKeys, customFieldValues                          []*widget.Editor
 	toggleEntryEditPassword                                     widget.Clickable
@@ -61,6 +63,7 @@ func (u *ui) retireEntryEditor(editor *widget.Editor) {
 }
 
 func (u *ui) rotateEntryEditors() {
+	u.cancelAttachmentExport()
 	profile := u.passwordProfile.Text()
 	for _, editor := range u.draftSelectionEditors() {
 		u.retireEntryEditor(editor)

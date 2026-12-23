@@ -358,6 +358,7 @@ func (u *ui) startOpenRemoteAction() {
 }
 
 func (u *ui) lockAction() error {
+	u.cancelAttachmentExport()
 	u.clearMasterPassword()
 	if err := u.state.Lock(); err != nil {
 		return err

@@ -754,6 +754,7 @@ func (u *ui) layout(gtx layout.Context) layout.Dimensions {
 		u.consumeEntrySelectionCopy(gtx, selectionCopy)
 	}
 	u.entryCopyAwaitingLayout = nil
+	u.processAttachmentExport()
 	return dims
 }
 
@@ -1373,7 +1374,11 @@ func (u *ui) handleAttachmentAndCopyClicks(gtx layout.Context) {
 		u.runAction("remove attachment", u.removeAttachmentAction)
 	}
 	for u.exportAttachment.Clicked(gtx) {
-		u.runAction("export attachment", u.exportAttachmentAction)
+		if u.chooseAttachmentExport != nil {
+			u.startAttachmentExport()
+		} else {
+			u.runAction("export attachment", u.exportAttachmentAction)
+		}
 	}
 	for u.copyUser.Clicked(gtx) {
 		u.runAction("copy username", func() error { return u.copySelectedFieldAction(clipboard.TargetUsername) })
@@ -1488,6 +1493,9 @@ func (u *ui) handleEntryInputUpdates(gtx layout.Context) entrySelectionCopy {
 	editors := []*widget.Editor{
 		&u.entryID,
 		&u.historyIndex,
+	}
+	if u.chooseAttachmentExport != nil {
+		editors = append(editors, &u.attachmentName)
 	}
 	editors = append(editors, u.draftSelectionEditors()...)
 	editors = append(editors, u.viewSelectionEditors()...)
