@@ -66,14 +66,15 @@ public final class DocumentReadPickerActivity extends Activity {
             this.mime = mime;
         }
 
-        void checkRetired() {
-            if (retired) {
+        void checkActive() {
+            if (retired || !nativeProviderActive(id)) {
                 throw new OperationCanceledException();
             }
         }
     }
 
-    private static native void nativeProgress(long id, int phase);
+    private static native boolean nativeProgress(long id, int phase);
+    private static native boolean nativeProviderActive(long id);
     private static native void nativeFailure(long id, int failure);
     private static native boolean nativeDocument(long id, ParcelFileDescriptor descriptor, int fd, String name);
 
@@ -189,7 +190,11 @@ public final class DocumentReadPickerActivity extends Activity {
         // used only by the bounded provider worker; it is never sent to Go.
         Context context = getApplicationContext();
         try {
-            nativeProgress(reading.id, PROVIDER_OPENING);
+            // Go can retire the request before its posted cancel reaches MAIN.
+            if (!nativeProgress(reading.id, PROVIDER_OPENING)) {
+                finishRequest(reading, true);
+                return;
+            }
             OPEN.execute(() -> openDocument(reading, context, uri));
             reading.providerSubmitted = true;
         } catch (RejectedExecutionException busy) {
@@ -224,20 +229,20 @@ public final class DocumentReadPickerActivity extends Activity {
     private static void openDocument(Request reading, Context context, Uri uri) {
         ParcelFileDescriptor descriptor = null;
         try {
-            reading.checkRetired();
+            reading.checkActive();
             if (!hasCurrentReadGrant(context, uri)) {
                 MAIN.post(() -> fail(reading, NO_READ_GRANT));
                 return;
             }
-            reading.checkRetired();
+            reading.checkActive();
             ContentResolver resolver = context.getContentResolver();
-            String name = displayName(resolver, uri, reading.signal);
-            reading.checkRetired();
+            String name = displayName(resolver, uri, reading);
+            reading.checkActive();
             descriptor = resolver.openFileDescriptor(uri, "r", reading.signal);
             if (descriptor == null) {
                 throw new IOException();
             }
-            reading.checkRetired();
+            reading.checkActive();
             if (nativeDocument(reading.id, descriptor, descriptor.getFd(), name)) {
                 descriptor = null; // The Go stream now owns and closes it.
             }
@@ -255,12 +260,16 @@ public final class DocumentReadPickerActivity extends Activity {
         }
     }
 
-    private static String displayName(ContentResolver resolver, Uri uri, CancellationSignal signal) {
+    private static String displayName(ContentResolver resolver, Uri uri, Request reading) {
         String column = OpenableColumns.DISPLAY_NAME;
-        try (Cursor cursor = resolver.query(uri, new String[]{column}, null, null, null, signal)) {
+        reading.checkActive();
+        try (Cursor cursor = resolver.query(uri, new String[]{column}, null, null, null, reading.signal)) {
+            reading.checkActive();
             if (cursor != null && cursor.moveToFirst()) {
+                reading.checkActive();
                 int index = cursor.getColumnIndex(column);
                 if (index >= 0) {
+                    reading.checkActive();
                     String name = cursor.getString(index);
                     if (name != null && name.length() <= 255) {
                         return name;
