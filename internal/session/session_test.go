@@ -825,6 +825,21 @@ func TestOpenAutomaticallyMigratesLegacyKeePassGOMultiRootVault(t *testing.T) {
 	if got := db.Content.Root.Groups[0].Name; got != "keepass" {
 		t.Errorf("migrated KeePassGO root name = %q, want %q", got, "keepass")
 	}
+
+	var reopened Manager
+	if err := reopened.Open(path, key); err != nil {
+		t.Fatalf("Open(migrated KeePassGO vault) error = %v", err)
+	}
+	current, err = reopened.Current()
+	if err != nil {
+		t.Fatalf("Current() after reopening migrated vault: %v", err)
+	}
+	if got := len(current.Templates); got != 1 {
+		t.Fatalf("len(Current().Templates) after reopening migrated vault = %d, want 1", got)
+	}
+	if got := current.Templates[0].Title; got != "Bellagio Blueprint" {
+		t.Errorf("Current().Templates[0].Title after reopening migrated vault = %q, want %q", got, "Bellagio Blueprint")
+	}
 }
 
 func TestOpenRemoteAutomaticallyMigratesLegacyKeePassGOMultiRootVault(t *testing.T) {
@@ -2880,11 +2895,15 @@ func legacyKeePassGOVaultBytes(t *testing.T, password string) []byte {
 		item.Groups = children
 		return item
 	}
+	meta := gokeepasslib.NewMetaData()
+	// A zero UUID means no explicit template group. The legacy name-based
+	// migration must not treat it as a template group reference.
+	meta.EntryTemplatesGroup = sessionUUIDText(gokeepasslib.UUID{})
 	db := &gokeepasslib.Database{
 		Header:      gokeepasslib.NewHeader(),
 		Credentials: gokeepasslib.NewPasswordCredentials(password),
 		Content: &gokeepasslib.DBContent{
-			Meta: gokeepasslib.NewMetaData(),
+			Meta: meta,
 			Root: &gokeepasslib.RootData{Groups: []gokeepasslib.Group{
 				group("keepass", nil, group("Crew", []gokeepasslib.Entry{entry("Danny Ocean")})),
 				group("Templates", []gokeepasslib.Entry{entry("Bellagio Blueprint")}),
