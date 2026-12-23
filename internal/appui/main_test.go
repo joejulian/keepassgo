@@ -4018,6 +4018,9 @@ func TestUISavesDuplicatesDeletesAndRestoresEntriesFromTheEditor(t *testing.T) {
 	if err := u.restoreSelectedRecycleEntryAction(); err != nil {
 		t.Fatalf("restoreSelectedRecycleEntryAction() error = %v", err)
 	}
+	if u.state.SelectedEntryID != "" || u.shouldShowDetailPane() || len(u.visible) != 0 {
+		t.Fatal("successful restore left a stale selection or browser/detail pane in the empty Recycle Bin")
+	}
 	u.showEntriesSection()
 	u.state.NavigateToPath([]string{"Root", "Internet"})
 	u.filter()
