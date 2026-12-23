@@ -1704,6 +1704,15 @@ func TestSynchronizeRemotePreservesOverwrittenRemoteVariantInHistory(t *testing.
 	}
 }
 
+// These merge tests exercise different entries in copies of one group tree.
+// Independently created groups with the same names conflict by design.
+func shareTestGroupTree(current, other vault.Model) (vault.Model, vault.Model) {
+	current = current.WithGroupRecords()
+	peer := current.Clone()
+	peer.Entries = other.Entries
+	return current, peer
+}
+
 func TestSynchronizeFromLocalMergesOtherVaultIntoCurrentSource(t *testing.T) {
 	t.Parallel()
 
@@ -1736,6 +1745,7 @@ func TestSynchronizeFromLocalMergesOtherVaultIntoCurrentSource(t *testing.T) {
 		},
 	}
 
+	currentModel, otherModel = shareTestGroupTree(currentModel, otherModel)
 	writeKDBXTestFile(t, currentPath, currentModel, key)
 	writeKDBXTestFile(t, otherPath, otherModel, key)
 
@@ -1790,6 +1800,7 @@ func TestSynchronizeFromLocalBytesMergesOtherVaultIntoCurrentSource(t *testing.T
 		}},
 	}
 
+	currentModel, otherModel = shareTestGroupTree(currentModel, otherModel)
 	writeKDBXTestFile(t, currentPath, currentModel, key)
 	var other bytes.Buffer
 	if err := vault.SaveKDBX(&other, otherModel, key.Password); err != nil {
@@ -1852,6 +1863,7 @@ func TestSynchronizeToLocalWritesMergedVaultToTarget(t *testing.T) {
 		},
 	}
 
+	currentModel, otherModel = shareTestGroupTree(currentModel, otherModel)
 	writeKDBXTestFile(t, currentPath, currentModel, key)
 	writeKDBXTestFile(t, otherPath, otherModel, key)
 
@@ -1898,7 +1910,7 @@ func TestSynchronizeFromLocalPreservesCurrentKeePassTreeIdentity(t *testing.T) {
 		Entries: []vault.Entry{{
 			ID:    "charlie-plan",
 			Title: "Charlie Croker's Plan",
-			Path:  []string{"The Italian Job", "Crew"},
+			Path:  []string{"The Italian Job", "Lookouts"},
 		}},
 	}, key)
 
@@ -1980,7 +1992,7 @@ func TestSynchronizeToExistingLocalPreservesEachKeePassTreeIdentity(t *testing.T
 		Entries: []vault.Entry{{
 			ID:    "charlie-plan",
 			Title: "Charlie Croker's Plan",
-			Path:  []string{"The Italian Job", "Crew"},
+			Path:  []string{"The Italian Job", "Lookouts"},
 		}},
 	}, key)
 
@@ -2043,6 +2055,7 @@ func TestSynchronizeToRemoteWritesMergedVaultToTarget(t *testing.T) {
 		},
 	}
 
+	currentModel, remoteModel = shareTestGroupTree(currentModel, remoteModel)
 	writeKDBXTestFile(t, currentPath, currentModel, key)
 
 	var remoteBytes bytes.Buffer
@@ -2210,7 +2223,7 @@ func TestRemoteBindingSynchronizationPropagatesDeletedEntryAfterRestart(t *testi
 		Username: "linuscaldwell",
 		Password: "incorrect-override",
 		Path:     []string{"Root", "Internet"},
-	}}}
+	}}}.WithGroupRecords()
 	config, err := vault.NewSecurityConfig(vault.SecuritySettings{
 		Cipher: vault.CipherAES256,
 		KDF:    vault.KDFAES,
@@ -2544,7 +2557,7 @@ func TestSynchronizeFromRemoteAppliesChangedEntryToLocalCache(t *testing.T) {
 			Password: "other-password",
 			Path:     []string{"Root", "Internet"},
 		},
-	}}
+	}}.WithGroupRecords()
 	currentAPath := filepath.Join(t.TempDir(), "device-a.kdbx")
 	currentBPath := filepath.Join(t.TempDir(), "device-b.kdbx")
 	writeKDBXTestFile(t, currentAPath, initialModel, key)

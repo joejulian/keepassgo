@@ -155,7 +155,7 @@ func TestWebDAVRestorePropagatesAfterReopen(t *testing.T) {
 	peer := vault.Model{RootGroupName: "keepass", Entries: []vault.Entry{{
 		ID: id, Notes: "Service elevator", Path: path, LocationChangedAt: stamp,
 		History: []vault.Entry{{ID: "casino-floor-history", Notes: "Casino floor", Path: path, LocationChangedAt: stamp}},
-	}}}
+	}}}.WithGroupRecords()
 	restored := peer.Clone()
 	if err := restored.RestoreEntryVersion(id, 0); err != nil {
 		t.Fatalf("RestoreEntryVersion(%s, 0) = %v, want success", id, err)

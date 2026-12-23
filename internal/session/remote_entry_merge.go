@@ -16,6 +16,11 @@ var ErrRemoteEntryLocationConflict = errors.New("local and WebDAV entry location
 var ErrRemoteProfileConflict = errors.New("local and WebDAV settings differ for the same remote profile; reconcile the profile settings before syncing")
 
 func mergeWebDAVPush(local, remote vault.Model) (vault.Model, error) {
+	tree, err := vault.ReconcileGroupTrees(vault.Model{}, local, remote, false)
+	if err != nil {
+		return vault.Model{}, err
+	}
+	local, remote = tree.Local, tree.Peer
 	resolved, err := reconcileWebDAVEntries(local, remote)
 	if err != nil {
 		return vault.Model{}, err
@@ -26,10 +31,16 @@ func mergeWebDAVPush(local, remote vault.Model) (vault.Model, error) {
 	}
 	// Reconciliation has already resolved shared entries and preserved both
 	// histories. The ordinary merge handles groups and recycle transitions.
-	return mergePeerModels(resolved, remote), nil
+	return checkedGroupMerge(mergePeerModels(resolved, remote))
 }
 
 func mergeWebDAVPull(base, local, remote vault.Model) (vault.Model, error) {
+	// The saved local cache can contain changes never published to WebDAV.
+	tree, err := vault.ReconcileGroupTrees(base, local, remote, false)
+	if err != nil {
+		return vault.Model{}, err
+	}
+	base, local, remote = tree.Base, tree.Local, tree.Peer
 	resolved, err := reconcileWebDAVEntries(local, remote)
 	if err != nil {
 		return vault.Model{}, err
@@ -38,7 +49,7 @@ func mergeWebDAVPull(base, local, remote vault.Model) (vault.Model, error) {
 	if err != nil {
 		return vault.Model{}, err
 	}
-	return mergeModels(base, resolved, remote), nil
+	return checkedGroupMerge(mergeModels(base, resolved, remote))
 }
 
 func reconcileWebDAVEntries(local, remote vault.Model) (vault.Model, error) {
@@ -119,9 +130,7 @@ func reconcileWebDAVEntry(local, remote vault.Entry) (vault.Entry, error) {
 	if entryAncestry(remote, local) > entryAncestry(local, remote) {
 		head, peer = remote, local
 	}
-	head = mergeConflictedEntry(head, peer)
-	head.Path, head.LocationChangedAt = location.Path, location.LocationChangedAt
-	return head, nil
+	return mergeConflictedEntry(head, peer).WithLocationFrom(location), nil
 }
 
 type ancestry int

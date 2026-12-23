@@ -78,8 +78,10 @@ func (m *databaseKDBXMetadata) applyTo(dst *gokeepasslib.MetaData) {
 
 type groupKDBXMetadata struct {
 	notes               string
+	iconID              int64
 	autoTypeSequence    string
 	enableAutoType      w.NullableBoolWrapper
+	enableSearching     w.NullableBoolWrapper
 	customIconUUID      gokeepasslib.UUID
 	previousParentGroup *gokeepasslib.UUID
 	tags                string
@@ -89,8 +91,10 @@ type groupKDBXMetadata struct {
 func groupMetadataFromKDBX(group gokeepasslib.Group) groupKDBXMetadata {
 	return groupKDBXMetadata{
 		notes:               group.Notes,
+		iconID:              group.IconID,
 		autoTypeSequence:    group.DefaultAutoTypeSequence,
 		enableAutoType:      group.EnableAutoType,
+		enableSearching:     group.EnableSearching,
 		customIconUUID:      group.CustomIconUUID,
 		previousParentGroup: group.PreviousParentGroup,
 		tags:                group.Tags,
@@ -100,8 +104,10 @@ func groupMetadataFromKDBX(group gokeepasslib.Group) groupKDBXMetadata {
 
 func (m groupKDBXMetadata) applyTo(dst *gokeepasslib.Group) {
 	dst.Notes = m.notes
+	dst.IconID = m.iconID
 	dst.DefaultAutoTypeSequence = m.autoTypeSequence
 	dst.EnableAutoType = m.enableAutoType
+	dst.EnableSearching = m.enableSearching
 	dst.CustomIconUUID = m.customIconUUID
 	dst.PreviousParentGroup = cloneOptional(m.previousParentGroup)
 	dst.Tags = m.tags
@@ -118,6 +124,26 @@ type entryKDBXMetadata struct {
 	customData          []gokeepasslib.CustomData
 	attachments         map[string]attachmentProtection
 	protectedFields     map[string]struct{}
+}
+
+// WithLocationFrom preserves the entry's contents and takes the placement,
+// timestamp and KDBX previous-parent reference from the same source.
+func (e Entry) WithLocationFrom(source Entry) Entry {
+	e.Path, e.LocationChangedAt = slices.Clone(source.Path), source.LocationChangedAt
+	var parent *gokeepasslib.UUID
+	if source.kdbxMetadata != nil {
+		parent = source.kdbxMetadata.previousParentGroup
+	}
+	if e.kdbxMetadata == nil {
+		if parent != nil {
+			e.kdbxMetadata = &entryKDBXMetadata{previousParentGroup: cloneOptional(parent)}
+		}
+	} else if !sameOptionalValue(e.kdbxMetadata.previousParentGroup, parent) {
+		metadata := *e.kdbxMetadata
+		metadata.previousParentGroup = cloneOptional(parent)
+		e.kdbxMetadata = &metadata
+	}
+	return e
 }
 
 func entryMetadataFromKDBX(entry gokeepasslib.Entry, attachments map[string]attachmentProtection) *entryKDBXMetadata {
