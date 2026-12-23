@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"git.julianfamily.org/keepassgo/internal/appstate"
+	"git.julianfamily.org/keepassgo/internal/filecommit"
 	"git.julianfamily.org/keepassgo/internal/session"
 	"git.julianfamily.org/keepassgo/internal/vault"
 	"git.julianfamily.org/keepassgo/internal/vaultview"
@@ -111,36 +112,162 @@ func TestUIStopRemoteSyncClearsAutomaticAssociationsOnRestart(t *testing.T) {
 
 func TestUIStopRemoteSyncReportsRecentSettingsPersistenceFailure(t *testing.T) {
 	t.Parallel()
+	for _, tc := range []struct {
+		name      string
+		publish   func(string, string) (bool, error)
+		message   string
+		wantBound bool
+	}{
+		{
+			name: "before_rename",
+			publish: func(_, _ string) (bool, error) {
+				return false, errors.New("Bellagio preferences rename failed")
+			},
+			message: "restart settings were not replaced", wantBound: true,
+		},
+		{
+			name: "parent_sync",
+			publish: func(staged, dest string) (bool, error) {
+				if err := os.Rename(staged, dest); err != nil {
+					return false, err
+				}
+				return true, errors.New("Bellagio preferences parent sync failed")
+			},
+			message: "restart settings were replaced, but could not be made durable",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			u, manager, peer, key := openAdoptedBellagioVault(t)
+			binding, _ := u.selectedVaultRemoteBinding()
+			u.recentRemotes[0].SyncMode = string(appstate.SyncModeAutomaticOnOpenSave)
+			if err := u.saveRecentRemotes(); err != nil {
+				t.Fatal(err)
+			}
+			before := readEntrySyncBytes(t, binding.LocalVaultPath)
+			requests := peer.requests
+			u.runAction("remove remote sync binding", func() error {
+				return u.removeSelectedRemoteBindingWithPublisher(tc.publish)
+			})
+			if u.state.StatusMessage != "" || !strings.Contains(u.state.ErrorMessage, tc.message) ||
+				!strings.Contains(u.state.ErrorMessage, "current session still uses WebDAV") {
+				t.Errorf("Stop(Bellagio): status=%q, error=%q; want %q and no success", u.state.StatusMessage, u.state.ErrorMessage, tc.message)
+			}
+			if !manager.IsRemote() || manager.LocalVaultPath() != binding.LocalVaultPath || peer.requests != requests ||
+				!bytes.Equal(readEntrySyncBytes(t, binding.LocalVaultPath), before) {
+				t.Error("blocked Stop(Bellagio) changed the vault or active target, or contacted WebDAV")
+			}
+			local := reopenDetachedBellagio(t, binding.LocalVaultPath, key)
+			if _, err := local.RemoteProfileByID(binding.RemoteProfileID); err != nil {
+				t.Errorf("local profile lookup = %v, want original profile", err)
+			}
+			restarted := newUIWithSession("phone", &session.Manager{}, statePaths{RecentRemotesPath: u.recentRemotesPath})
+			if record, ok := restarted.boundRecentRemoteForLocalVault(binding.LocalVaultPath); ok != tc.wantBound ||
+				(ok && record.SyncMode != string(appstate.SyncModeAutomaticOnOpenSave)) {
+				t.Errorf("restart association: bound=%t, mode=%q; want bound=%t (automatic if bound)", ok, record.SyncMode, tc.wantBound)
+			}
+		})
+	}
+}
+
+func TestUIStopRemoteSyncRestartAfterGuardBlocksVaultPublication(t *testing.T) {
+	t.Parallel()
 	u, manager, peer, key := openAdoptedBellagioVault(t)
 	binding, _ := u.selectedVaultRemoteBinding()
+	local := reopenDetachedBellagio(t, binding.LocalVaultPath, key)
+	mirage := vault.RemoteProfile{
+		ID: "mirage", Name: "Mirage", Backend: vault.RemoteBackendWebDAV,
+		BaseURL: "https://mirage.example.invalid", Path: "vaults/mirage.kdbx",
+	}
+	local.UpsertRemoteProfile(mirage)
+	replacement := filepath.Join(filepath.Dir(binding.LocalVaultPath), "crew-revision.kdbx")
+	writeKDBXMainTestFile(t, replacement, local, key)
 	u.recentRemotes[0].SyncMode = string(appstate.SyncModeAutomaticOnOpenSave)
+	u.recentRemotes = append(u.recentRemotes, recentRemoteRecord{
+		BaseURL: mirage.BaseURL, Path: mirage.Path, LocalVaultPath: binding.LocalVaultPath,
+		RemoteProfileID: mirage.ID, CredentialEntryID: binding.CredentialEntryID,
+		SyncMode: string(appstate.SyncModeAutomaticOnOpenSave),
+	})
 	if err := u.saveRecentRemotes(); err != nil {
 		t.Fatal(err)
 	}
-	settingsPath := u.recentRemotesPath
-	// A directory at the destination makes publication fail even as root.
-	u.recentRemotesPath = t.TempDir()
+	requests := peer.requests
+	u.runAction("remove remote sync binding", func() error {
+		return u.removeSelectedRemoteBindingWithPublisher(func(staged, dest string) (bool, error) {
+			published, err := filecommit.Replace(staged, dest)
+			if err == nil {
+				// Simulate an independent local writer after preferences are durable.
+				if err := os.Rename(replacement, binding.LocalVaultPath); err != nil {
+					t.Fatal(err)
+				}
+			}
+			return published, err
+		})
+	})
+	if !manager.IsRemote() || peer.requests != requests || u.state.StatusMessage != "" ||
+		!strings.Contains(u.state.ErrorMessage, "Automatic sync is disabled on restart") ||
+		!strings.Contains(u.state.ErrorMessage, "The selected profile was not removed") {
+		t.Fatalf("Stop(Bellagio, cache changed after preferences): remote=%t, status=%q, error=%q; want partial failure with original session active",
+			manager.IsRemote(), u.state.StatusMessage, u.state.ErrorMessage)
+	}
+	reopened := &session.Manager{}
+	restarted := newUIWithSession("phone", reopened, statePaths{RecentRemotesPath: u.recentRemotesPath})
+	restarted.setSelectedVaultPath(binding.LocalVaultPath)
+	restarted.masterPassword.SetText(key.Password)
+	if record, ok := restarted.boundRecentRemoteForLocalVault(binding.LocalVaultPath); !ok ||
+		record.RemoteProfileID != mirage.ID || record.SyncMode != string(appstate.SyncModeManual) {
+		t.Fatalf("restart association = %q (%q), want manual Mirage", record.RemoteProfileID, record.SyncMode)
+	}
+	if err := restarted.openVaultAction(); err != nil {
+		t.Fatalf("Open(Bellagio after failed vault publication) = %v, want local open", err)
+	}
+	if err := restarted.saveAction(); err != nil {
+		t.Fatalf("Save(Bellagio after failed vault publication) = %v, want local save", err)
+	}
+	local, err := reopened.Current()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{binding.RemoteProfileID, mirage.ID} {
+		if _, err := local.RemoteProfileByID(id); err != nil {
+			t.Errorf("restarted profile %q = %v, want preserved", id, err)
+		}
+	}
+}
+
+func TestUIStopRemoteSyncReportsVisibleVaultWithFailedParentSync(t *testing.T) {
+	t.Parallel()
+	u, manager, peer, _ := openAdoptedBellagioVault(t)
+	u.state.Session = &detachSyncErrorSession{Manager: manager}
 	requests := peer.requests
 	u.runAction("remove remote sync binding", u.removeSelectedRemoteBindingAction)
-	if u.state.StatusMessage != "" || !strings.Contains(u.state.ErrorMessage, "automatic sync may resume after restart") {
-		t.Errorf("Stop with settings persistence failure: status=%q, error=%q; want partial completion warning",
+	if u.state.StatusMessage != "" ||
+		!strings.Contains(u.state.ErrorMessage, "Automatic sync is disabled on restart and the current session is local") ||
+		!strings.Contains(u.state.ErrorMessage, "durability could not be confirmed; use Save to retry") {
+		t.Errorf("Stop(Bellagio, vault parent sync failure): status=%q, error=%q; want visible-but-not-durable warning and no success",
 			u.state.StatusMessage, u.state.ErrorMessage)
 	}
-	if manager.IsRemote() || u.state.Dirty || manager.LocalVaultPath() != binding.LocalVaultPath || peer.requests != requests {
-		t.Error("settings failure did not leave the current session detached and saved offline")
+	if manager.IsRemote() || !u.state.Dirty || peer.requests != requests {
+		t.Errorf("Stop(Bellagio, vault parent sync failure): remote=%t, dirty=%t, new requests=%d; want local, dirty, zero requests",
+			manager.IsRemote(), u.state.Dirty, peer.requests-requests)
 	}
-	if _, ok := u.boundRecentRemoteForLocalVault(binding.LocalVaultPath); ok {
-		t.Error("settings failure left a binding active in the current process")
+	if err := u.saveAction(); err != nil || u.state.Dirty || peer.requests != requests {
+		t.Errorf("Save(Bellagio after vault parent sync failure): err=%v, dirty=%t, new requests=%d; want durable local save",
+			err, u.state.Dirty, peer.requests-requests)
 	}
-	local := reopenDetachedBellagio(t, binding.LocalVaultPath, key)
-	if _, err := local.RemoteProfileByID(binding.RemoteProfileID); !errors.Is(err, vault.ErrRemoteProfileNotFound) {
-		t.Errorf("locally saved profile lookup = %v, want detached", err)
+}
+
+// The session tests inject at the filesystem boundary. Here we exercise the
+// UI/state contract for the published-but-not-durable outcome.
+type detachSyncErrorSession struct {
+	*session.Manager
+}
+
+func (s *detachSyncErrorSession) RemoveRemoteBindingAfter(path, profile, credential string, beforePublish func(string) error) (bool, error) {
+	published, err := s.Manager.RemoveRemoteBindingAfter(path, profile, credential, beforePublish)
+	if err != nil {
+		return published, err
 	}
-	restarted := newUIWithSession("phone", &session.Manager{}, statePaths{RecentRemotesPath: settingsPath})
-	if record, ok := restarted.boundRecentRemoteForLocalVault(binding.LocalVaultPath); !ok ||
-		record.SyncMode != string(appstate.SyncModeAutomaticOnOpenSave) {
-		t.Error("fixture did not retain stale settings on disk after publication failed")
-	}
+	return published, errors.New("Bellagio vault parent sync failed")
 }
 
 func TestUIStopRemoteSyncReturnsAdoptedSessionToImportedVault(t *testing.T) {

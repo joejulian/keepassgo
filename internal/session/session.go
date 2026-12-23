@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 
+	"git.julianfamily.org/keepassgo/internal/filecommit"
 	"git.julianfamily.org/keepassgo/internal/passkey"
 	"git.julianfamily.org/keepassgo/internal/vault"
 	"git.julianfamily.org/keepassgo/internal/vaultview"
@@ -1080,6 +1081,18 @@ func (m *Manager) saveToPath(path string) error {
 	encoded, err := m.persistableBytes()
 	if err != nil {
 		return err
+	}
+
+	if revision := m.localRevision; path == m.path && revision.detachedFile != nil {
+		info, err := revision.replace(path, encoded, stageVaultFile, filecommit.Replace)
+		if info != nil {
+			m.setLocalPersistedBytes(revision.target, encoded)
+			m.localRevision.detachedFile = info
+		}
+		if err != nil {
+			return fmt.Errorf("save original local vault: %w", err)
+		}
+		return nil
 	}
 
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {

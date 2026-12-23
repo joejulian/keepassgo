@@ -5,8 +5,10 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
+	"git.julianfamily.org/keepassgo/internal/filecommit"
 	"git.julianfamily.org/keepassgo/internal/vault"
 	"git.julianfamily.org/keepassgo/internal/webdav"
 )
@@ -59,13 +61,13 @@ func TestLocalVaultReplacementRechecksAliasAfterStaging(t *testing.T) {
 	_, original := saveBellagioDetachVault(t, &m)
 	image := m.EncodedBytes()
 	alias, other, retarget := bellagioDetachAlias(t, original, image)
-	err := m.localRevision.replaceWithStager(alias, []byte("Danny's replacement"), func(target string, content []byte) (string, error) {
+	_, err := m.localRevision.replace(alias, []byte("Danny's replacement"), func(target string, content []byte) (string, error) {
 		staged, err := stageVaultFile(target, content)
 		if err == nil {
 			retarget()
 		}
 		return staged, err
-	})
+	}, filecommit.Replace)
 	if !errors.Is(err, errLocalVaultRetargeted) {
 		t.Errorf("replace(alias retargeted during staging) = %v, want retarget error", err)
 	}
@@ -76,7 +78,7 @@ func TestRemoveRemoteBindingPreservesUnchangedAlias(t *testing.T) {
 	var m Manager
 	key, original := saveBellagioDetachVault(t, &m)
 	image := m.EncodedBytes()
-	alias, other, _ := bellagioDetachAlias(t, original, image)
+	alias, other, retarget := bellagioDetachAlias(t, original, image)
 	if err := m.Open(alias, key); err != nil {
 		t.Fatal(err)
 	}
@@ -93,7 +95,85 @@ func TestRemoveRemoteBindingPreservesUnchangedAlias(t *testing.T) {
 	if _, err := reopened.model.RemoteProfileByID("bellagio"); !errors.Is(err, vault.ErrRemoteProfileNotFound) {
 		t.Errorf("reopened original profile lookup = %v, want missing", err)
 	}
+	detachedImage := m.EncodedBytes()
+	retarget()
+	if err := m.Save(); !errors.Is(err, errLocalVaultRetargeted) {
+		t.Errorf("Save(retargeted Bellagio alias) = %v, want retarget error", err)
+	}
+	checkBellagioDetachImages(t, detachedImage, original)
 	checkBellagioDetachImages(t, image, other)
+}
+
+func TestDetachReportsPublishedVaultWithFailedParentSync(t *testing.T) {
+	var m Manager
+	key, original := saveBellagioDetachVault(t, &m)
+	before := m.EncodedBytes()
+	alias, _, _ := bellagioDetachAlias(t, original, before)
+	if err := m.Open(alias, key); err != nil {
+		t.Fatal(err)
+	}
+	syncFailure := errors.New("Bellagio parent sync failed")
+	settingsDurable := false
+	published, err := m.removeRemoteBindingAfter(alias, "bellagio", "rusty", func(string) error {
+		settingsDurable = true
+		return nil
+	}, func(staged, destination string) (bool, error) {
+		if !settingsDurable {
+			t.Fatal("vault publication began before settings were durable")
+		}
+		checkBellagioDetachImages(t, before, original)
+		if err := os.Rename(staged, destination); err != nil {
+			t.Fatal(err)
+		}
+		return true, syncFailure
+	})
+	if !published || !errors.Is(err, syncFailure) || m.IsRemote() || m.LocalVaultPath() != alias {
+		t.Fatalf("detach after parent sync failure: published=%t, err=%v, remote=%t, path=%q; want visible local replacement with sync error", published, err, m.IsRemote(), m.LocalVaultPath())
+	}
+	if err := m.Save(); err != nil {
+		t.Fatalf("Save(Bellagio after parent sync failure) = %v, want success", err)
+	}
+	var reopened Manager
+	if err := reopened.Open(alias, key); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reopened.model.RemoteProfileByID("bellagio"); !errors.Is(err, vault.ErrRemoteProfileNotFound) {
+		t.Errorf("reopened Bellagio profile = %v, want removed", err)
+	}
+	if _, err := reopened.model.EntryByID("rusty"); err != nil {
+		t.Errorf("reopened Rusty login = %v, want preserved", err)
+	}
+}
+
+func TestDetachFollowsIntermediateSymlinkBeforeParentTraversal(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("test uses POSIX path traversal")
+	}
+	var m Manager
+	key, original := saveBellagioDetachVault(t, &m)
+	dir := t.TempDir()
+	sub := filepath.Join(filepath.Dir(original), "crew")
+	if err := os.Mkdir(sub, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "service-elevator")
+	if err := os.Symlink(sub, link); err != nil {
+		t.Fatal(err)
+	}
+	image := m.EncodedBytes()
+	decoy := filepath.Join(dir, filepath.Base(original))
+	if err := os.WriteFile(decoy, image, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	alias := link + "/../" + filepath.Base(original)
+	if err := m.Open(alias, key); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.RemoveRemoteBinding(alias, "bellagio", "rusty"); err != nil {
+		t.Fatal(err)
+	}
+	checkBellagioDetachImages(t, image, decoy)
+	checkBellagioDetachImages(t, m.EncodedBytes(), original)
 }
 
 func TestRemoveRemoteBindingRejectsDuplicateProfileIDs(t *testing.T) {

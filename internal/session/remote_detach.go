@@ -7,9 +7,11 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 
+	"git.julianfamily.org/keepassgo/internal/filecommit"
 	"git.julianfamily.org/keepassgo/internal/vault"
 	"git.julianfamily.org/keepassgo/internal/webdav"
 )
@@ -21,12 +23,26 @@ var errLocalVaultRetargeted = errors.New("original local vault now points to a d
 type localVaultRevision struct {
 	target string
 	image  []byte
+	// Set after detach; subsequent writes to the original path must still
+	// refer to the file we published, not a replacement with identical bytes.
+	detachedFile os.FileInfo
 }
 
 func resolveLocalVaultTarget(path string) (string, error) {
-	path, err := filepath.Abs(path)
-	if err != nil {
-		return "", err
+	if runtime.GOOS == "windows" && !filepath.IsAbs(path) {
+		absolute, err := filepath.Abs(path)
+		if err != nil {
+			return "", err
+		}
+		path = absolute
+	}
+	if !filepath.IsAbs(path) && filepath.VolumeName(path) == "" {
+		dir, err := os.Getwd()
+		if err != nil {
+			return "", err
+		}
+		// Abs and Join clean away ".." before following intermediate links.
+		path = dir + string(filepath.Separator) + path
 	}
 	return filepath.EvalSymlinks(path)
 }
@@ -34,20 +50,36 @@ func resolveLocalVaultTarget(path string) (string, error) {
 // RemoveRemoteBinding saves the live vault without the selected profile to its
 // verified local source. It never contacts WebDAV or deletes a sign-in entry.
 func (m *Manager) RemoveRemoteBinding(localPath, profileID, credentialID string) error {
+	_, err := m.RemoveRemoteBindingAfter(localPath, profileID, credentialID, nil)
+	return err
+}
+
+// RemoveRemoteBindingAfter runs the restart-settings publication after
+// validating the current target but before replacing the vault. The callback
+// receives the captured local target for matching aliases. The result reports
+// whether the replacement is visible, independently of its durability.
+func (m *Manager) RemoveRemoteBindingAfter(localPath, profileID, credentialID string, beforePublish func(string) error) (bool, error) {
+	return m.removeRemoteBindingAfter(localPath, profileID, credentialID, beforePublish, filecommit.Replace)
+}
+
+func (m *Manager) removeRemoteBindingAfter(localPath, profileID, credentialID string, beforePublish func(string) error, publish func(string, string) (bool, error)) (bool, error) {
 	if m.locked {
-		return ErrLocked
+		return false, ErrLocked
 	}
 	profiles, err := profileRevisions(m.model.RemoteProfiles)
 	if err != nil {
-		return fmt.Errorf("resolve selected remote profile: %w", err)
+		return false, fmt.Errorf("resolve selected remote profile: %w", err)
 	}
 	selected, ok := profiles[profileID]
 	if !ok {
-		return fmt.Errorf("resolve selected remote profile: %w", vault.ErrRemoteProfileNotFound)
+		return false, fmt.Errorf("resolve selected remote profile: %w", vault.ErrRemoteProfileNotFound)
 	}
 	path, cache, err := m.remoteDetachCache(localPath, selected.profile, credentialID)
 	if err != nil {
-		return err
+		return false, err
+	}
+	if err := cache.checkRevision(); err != nil {
+		return false, err
 	}
 
 	next := *m
@@ -57,16 +89,23 @@ func (m *Manager) RemoveRemoteBinding(localPath, profileID, credentialID string)
 	next.model.RemoveRemoteProfileByID(profileID)
 	encoded, err := next.persistableBytes()
 	if err != nil {
-		return err
+		return false, err
 	}
-	if err := cache.replace(path, encoded); err != nil {
-		return fmt.Errorf("save vault without remote sync: %w", err)
+	if beforePublish != nil {
+		if err := beforePublish(cache.target); err != nil {
+			return false, err
+		}
+	}
+	info, err := cache.replace(path, encoded, stageVaultFile, publish)
+	if info == nil {
+		return false, fmt.Errorf("save vault without remote sync: %w", err)
 	}
 	next.path = path
 	next.clearRemoteTarget()
 	next.setLocalPersistedBytes(cache.target, encoded)
+	next.localRevision.detachedFile = info
 	*m = next
-	return nil
+	return true, err
 }
 
 func (m *Manager) remoteDetachCache(localPath string, profile vault.RemoteProfile, credentialID string) (string, localVaultRevision, error) {
@@ -109,30 +148,33 @@ func (m *Manager) clearRemoteTarget() {
 	m.lastRemotePush = nil
 }
 
-func (cache localVaultRevision) replace(path string, encoded []byte) error {
-	return cache.replaceWithStager(path, encoded, stageVaultFile)
-}
-
-func (cache localVaultRevision) replaceWithStager(path string, encoded []byte, stage func(string, []byte) (string, error)) error {
+func (cache localVaultRevision) replace(path string, encoded []byte, stage func(string, []byte) (string, error), publish func(string, string) (bool, error)) (os.FileInfo, error) {
+	if err := cache.checkPath(path); err != nil {
+		return nil, err
+	}
 	staged, err := stage(cache.target, encoded)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer removeStagedVault(staged)
+	info, err := os.Lstat(staged)
+	if err != nil {
+		return nil, fmt.Errorf("inspect staged vault: %w", err)
+	}
 
 	// These checks narrow the race with external writers; rename is not a
 	// compare-and-swap. Publish only to the captured target, never a new alias target.
 	if err := cache.checkRevision(); err != nil {
-		return err
+		return nil, err
 	}
 	if err := cache.checkPath(path); err != nil {
-		return err
+		return nil, err
 	}
-	if err := os.Rename(staged, cache.target); err != nil {
-		return fmt.Errorf("replace original local vault: %w", err)
+	published, err := publish(staged, cache.target)
+	if !published {
+		return nil, err
 	}
-	syncPublishedVaultDirectory(filepath.Dir(cache.target))
-	return nil
+	return info, err
 }
 
 func (cache localVaultRevision) checkPath(path string) error {
@@ -153,6 +195,9 @@ func (cache localVaultRevision) checkRevision() error {
 	}
 	if !info.Mode().IsRegular() {
 		return errors.New("original local vault is no longer a regular file")
+	}
+	if cache.detachedFile != nil && !os.SameFile(cache.detachedFile, info) {
+		return errors.New("original local vault was replaced")
 	}
 	// Match normal Save permissions without truncating the file.
 	file, err := os.OpenFile(cache.target, os.O_RDWR, 0)

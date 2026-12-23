@@ -1651,11 +1651,11 @@ func TestRemoveRemoteBindingDoesNotMutateSessionWithoutDetachSupport(t *testing.
 	}}
 	state := State{Session: sess}
 
-	err := state.RemoveRemoteBinding(RemoteBinding{
+	_, err := state.RemoveRemoteBinding(RemoteBinding{
 		LocalVaultPath:    "/tmp/bellagio.kdbx",
 		RemoteProfileID:   "bellagio-webdav",
 		CredentialEntryID: "remote-creds-1",
-	})
+	}, nil)
 	if err == nil {
 		t.Fatal("RemoveRemoteBinding() succeeded without session detach support")
 	}

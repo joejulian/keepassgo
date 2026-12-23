@@ -114,7 +114,7 @@ type RemoteBindableSession interface {
 }
 
 type remoteBindingRemover interface {
-	RemoveRemoteBinding(localPath, profileID, credentialID string) error
+	RemoveRemoteBindingAfter(localPath, profileID, credentialID string, beforePublish func(string) error) (bool, error)
 }
 
 type WarningSession interface {
@@ -1544,16 +1544,16 @@ func (s *State) RestoreRemoteProfile(profile vault.RemoteProfile) error {
 	return s.markDirtyAndAutoSave()
 }
 
-func (s *State) RemoveRemoteBinding(binding RemoteBinding) error {
+func (s *State) RemoveRemoteBinding(binding RemoteBinding, beforePublish func(string) error) (bool, error) {
 	session, ok := s.Session.(remoteBindingRemover)
 	if !ok {
-		return fmt.Errorf("session cannot stop remote sync")
+		return false, fmt.Errorf("session cannot stop remote sync")
 	}
-	if err := session.RemoveRemoteBinding(binding.LocalVaultPath, binding.RemoteProfileID, binding.CredentialEntryID); err != nil {
-		return err
+	published, err := session.RemoveRemoteBindingAfter(binding.LocalVaultPath, binding.RemoteProfileID, binding.CredentialEntryID, beforePublish)
+	if published {
+		s.Dirty = err != nil
 	}
-	s.Dirty = false
-	return nil
+	return published, err
 }
 
 func (s *State) CreateGroup(name string) error {

@@ -17,6 +17,7 @@ import (
 	"gioui.org/x/explorer"
 	"git.julianfamily.org/keepassgo/internal/appstate"
 	"git.julianfamily.org/keepassgo/internal/autofillcache"
+	"git.julianfamily.org/keepassgo/internal/filecommit"
 	"git.julianfamily.org/keepassgo/internal/session"
 	"git.julianfamily.org/keepassgo/internal/vault"
 	"git.julianfamily.org/keepassgo/internal/vaultview"
@@ -203,27 +204,38 @@ func (u *ui) saveRecentRemotes() error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
+	_, err := u.publishRecentRemotes(func(staged, path string) (bool, error) {
+		err := os.Rename(staged, path)
+		return err == nil, err
+	})
+	return err
+}
+
+func (u *ui) publishRecentRemotes(publish func(string, string) (bool, error)) (bool, error) {
+	if strings.TrimSpace(u.recentRemotesPath) == "" {
+		return false, errors.New("recent remote settings path is unavailable")
+	}
 	content, err := json.MarshalIndent(u.recentRemotes, "", "  ")
 	if err != nil {
-		return err
+		return false, err
 	}
-	file, err := os.CreateTemp(dir, ".keepassgo-remotes-*")
+	file, err := os.CreateTemp(filepath.Dir(u.recentRemotesPath), ".keepassgo-remotes-*")
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer func() { _ = os.Remove(file.Name()) }()
 	if _, err := file.Write(content); err != nil {
 		_ = file.Close()
-		return err
+		return false, err
 	}
 	if err := file.Sync(); err != nil {
 		_ = file.Close()
-		return err
+		return false, err
 	}
 	if err := file.Close(); err != nil {
-		return err
+		return false, err
 	}
-	return os.Rename(file.Name(), u.recentRemotesPath)
+	return publish(file.Name(), u.recentRemotesPath)
 }
 
 func (u *ui) loadUIPreferences() {
@@ -1126,14 +1138,17 @@ func (u *ui) saveCurrentRemoteBindingAction() error {
 	return nil
 }
 
-func (u *ui) stopRecentRemoteBindings(binding appstate.RemoteBinding, profile vault.RemoteProfile) {
+func (u *ui) stopRecentRemoteBindings(binding appstate.RemoteBinding, profile vault.RemoteProfile, targetPath string) {
 	localPath := strings.TrimSpace(binding.LocalVaultPath)
-	target := resolvedRecentLocalPath(localPath)
+	target, _ := os.Stat(targetPath)
 	for i := range u.recentRemotes {
 		record := &u.recentRemotes[i]
 		recordPath := strings.TrimSpace(record.LocalVaultPath)
-		if recordPath != localPath && (target == "" || resolvedRecentLocalPath(recordPath) != target) {
-			continue
+		if recordPath != localPath {
+			alias, err := os.Stat(recordPath)
+			if err != nil || target == nil || !os.SameFile(target, alias) {
+				continue
+			}
 		}
 		// Use the same slash equivalence as the WebDAV request URL builder.
 		if strings.TrimSpace(record.RemoteProfileID) == binding.RemoteProfileID ||
@@ -1150,35 +1165,49 @@ func (u *ui) stopRecentRemoteBindings(binding appstate.RemoteBinding, profile va
 	}
 }
 
-func resolvedRecentLocalPath(path string) string {
-	if path == "" {
-		return ""
-	}
-	path, err := filepath.Abs(path)
-	if err != nil {
-		return ""
-	}
-	target, _ := filepath.EvalSymlinks(path)
-	return target
+func (u *ui) removeSelectedRemoteBindingAction() error {
+	return u.removeSelectedRemoteBindingWithPublisher(filecommit.Replace)
 }
 
-func (u *ui) removeSelectedRemoteBindingAction() error {
+func (u *ui) removeSelectedRemoteBindingWithPublisher(publishSettings func(string, string) (bool, error)) error {
 	binding, ok := u.selectedVaultRemoteBinding()
 	if !ok {
 		return fmt.Errorf("no saved remote sync target is selected")
 	}
 	profile := u.remoteProfileMap()[binding.RemoteProfileID]
-	if err := u.state.RemoveRemoteBinding(binding); err != nil {
+	settingsDurable := false
+	activeTarget := "The vault and current session were not detached."
+	if u.currentSessionIsRemote() {
+		activeTarget = "The vault was not detached and the current session still uses WebDAV."
+	}
+	published, err := u.state.RemoveRemoteBinding(binding, func(targetPath string) error {
+		// This is intentionally not a two-file transaction. Persist no-auto
+		// first and never restore automatic settings on a later failure.
+		u.stopRecentRemoteBindings(binding, profile, targetPath)
+		u.selectedVaultRemoteSyncMode = appstate.SyncModeManual
+		visible, err := u.publishRecentRemotes(publishSettings)
+		if err != nil {
+			if visible {
+				return fmt.Errorf("%s The restart settings were replaced, but could not be made durable; automatic sync may still resume after a crash: %w", activeTarget, err)
+			}
+			return fmt.Errorf("%s The restart settings were not replaced; automatic sync may resume after restart: %w", activeTarget, err)
+		}
+		settingsDurable = true
+		return nil
+	})
+	if !published {
+		if settingsDurable {
+			return fmt.Errorf("Automatic sync is disabled on restart. %s The selected profile was not removed: %w", activeTarget, err)
+		}
 		return err
 	}
-	u.stopRecentRemoteBindings(binding, profile)
 	u.selectedVaultRemoteProfileID = ""
 	u.selectedVaultRemoteCredentialEntryID = ""
 	u.selectedVaultRemoteSyncMode = appstate.SyncModeManual
 	u.remoteUsername.SetText("")
 	u.remotePassword.SetText("")
-	if err := u.saveRecentRemotes(); err != nil {
-		return fmt.Errorf("vault saved locally and current session detached, but recent remote settings could not be saved; automatic sync may resume after restart: %w", err)
+	if err != nil {
+		return fmt.Errorf("Automatic sync is disabled on restart and the current session is local. The vault replacement is visible, but its durability could not be confirmed; use Save to retry: %w", err)
 	}
 	if _, ok := u.boundRecentRemoteForLocalVault(binding.LocalVaultPath); ok {
 		u.showStatusMessage("Automatic remote sync is stopped for this vault. Other saved targets are still available manually.")
