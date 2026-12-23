@@ -1417,7 +1417,7 @@ func (u *ui) masterPasswordField(gtx layout.Context, help string) layout.Dimensi
 						}),
 						layout.Rigid(layout.Spacer{Width: unit.Dp(6)}.Layout),
 						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-							btn := material.IconButton(u.theme, &u.toggleMasterPassword, icon, desc)
+							btn := material.IconButton(u.theme, u.toggleMasterPassword, icon, desc)
 							btn.Background = color.NRGBA{R: 239, G: 236, B: 229, A: 255}
 							btn.Color = accentColor
 							btn.Size = unit.Dp(18)

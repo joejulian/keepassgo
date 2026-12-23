@@ -244,7 +244,7 @@ func (u *ui) loadingDetailMessage() string {
 	if !u.shouldShowLifecycleSetup() {
 		return ""
 	}
-	if u.lifecycleMode == "remote" {
+	if u.loadingActionLabel == "open remote vault" || (u.lifecycleMode == "remote" && u.loadingActionLabel != "open vault") {
 		baseURL := strings.TrimSpace(u.remoteBaseURL.Text())
 		path := strings.TrimSpace(u.remotePath.Text())
 		switch {
@@ -702,6 +702,12 @@ func (u *ui) noteCurrentVaultPath() {
 }
 
 func (u *ui) layout(gtx layout.Context) layout.Dimensions {
+	// Apply target edits before accepting an authentication result for the old target.
+	pathReturn := false
+	if u.loadingActionLabel != "synchronize vault" {
+		pathReturn = u.handleLifecycleTargetInput(gtx)
+	}
+	u.processBackgroundActions()
 	paint.FillShape(gtx.Ops, bgColor, clip.Rect{Max: gtx.Constraints.Max}.Op())
 	u.processPasskeyResult(gtx)
 	u.processMobileSession(gtx)
@@ -725,13 +731,11 @@ func (u *ui) layout(gtx layout.Context) layout.Dimensions {
 	}
 	selectionCopy := u.handleEntryInputUpdates(gtx)
 	u.handleCustomFieldClicks(gtx)
-	u.handleLifecycleModeClicks(gtx)
-	u.handleFileSelectionClicks(gtx)
-	u.handleRecentSelectionClicks(gtx)
-	u.handleClearSelectionClicks(gtx)
-	pathReturn := u.handleLifecyclePathInput(gtx)
+	for u.pickSyncLocalPath.Clicked(gtx) {
+		u.startChooseSyncLocalSourceAction()
+	}
 	// Apply visibility changes before the credential editor drains this frame's input.
-	for u.toggleMasterPassword.Clicked(gtx) {
+	for u.toggleMasterPassword != nil && u.toggleMasterPassword.Clicked(gtx) {
 		if !u.credentialEditorsRetired {
 			u.setMasterPasswordRevealed(!u.showMasterPassword)
 		}
@@ -780,46 +784,13 @@ func (u *ui) layout(gtx layout.Context) layout.Dimensions {
 }
 
 func (u *ui) handleLifecycleClicks(gtx layout.Context, credentialSubmitted bool) {
-	for u.createVault.Clicked(gtx) {
-		if !credentialSubmitted {
-			u.runAction("create vault", u.createVaultAction)
-		}
-	}
-	for u.openVault.Clicked(gtx) {
-		if !credentialSubmitted {
-			u.startOpenVaultAction()
-		}
-	}
-	for u.lifecycleRemoteSyncAction.Clicked(gtx) {
-		if !credentialSubmitted && !u.lifecycleBusy() {
-			u.beginLifecycleRemoteSyncOpen()
-		}
-	}
-	for u.unlockVault.Clicked(gtx) {
-		if !credentialSubmitted {
-			u.startUnlockAction()
-		}
-	}
-	for u.quickUnlockVault.Clicked(gtx) {
-		if !credentialSubmitted {
-			u.runAction("quick unlock", u.quickUnlockWithSuffixAction)
-		}
-	}
-	for u.biometricUnlockVault.Clicked(gtx) {
-		if !credentialSubmitted {
-			u.runAction("biometric unlock", u.requestBiometricUnlockAction)
-		}
-	}
-	for u.passkeyUnlockVault.Clicked(gtx) {
-		if !credentialSubmitted {
-			u.startPasskeyUnlockAction()
-		}
-	}
+	u.handleLifecycleOpenClicks(gtx, credentialSubmitted)
+	u.handleLifecycleUnlockClicks(gtx, credentialSubmitted)
 	for u.cancelLifecycleProgress.Clicked(gtx) {
 		u.cancelLifecycleBusyState()
 	}
 	for u.retryLifecycleOpen.Clicked(gtx) {
-		if !credentialSubmitted {
+		if !credentialSubmitted && !u.credentialEditorsRetired {
 			u.state.ErrorMessage = ""
 			u.retryLastLifecycleOpen()
 		}
@@ -828,6 +799,47 @@ func (u *ui) handleLifecycleClicks(gtx layout.Context, credentialSubmitted bool)
 		if !u.lifecycleBusy() {
 			u.lifecycleAdvancedHidden = !u.lifecycleAdvancedHidden
 			u.saveUIPreferences()
+		}
+	}
+}
+
+func (u *ui) handleLifecycleOpenClicks(gtx layout.Context, credentialSubmitted bool) {
+	for u.createVault.Clicked(gtx) {
+		if !credentialSubmitted && !u.credentialEditorsRetired {
+			u.runAction("create vault", u.createVaultAction)
+		}
+	}
+	for u.openVault.Clicked(gtx) {
+		if !credentialSubmitted && !u.credentialEditorsRetired {
+			u.submitMasterPassword(u.masterPassword.Text())
+		}
+	}
+	for u.lifecycleRemoteSyncAction.Clicked(gtx) {
+		if !credentialSubmitted && !u.credentialEditorsRetired && !u.lifecycleBusy() {
+			u.beginLifecycleRemoteSyncOpen()
+		}
+	}
+}
+
+func (u *ui) handleLifecycleUnlockClicks(gtx layout.Context, credentialSubmitted bool) {
+	for u.unlockVault.Clicked(gtx) {
+		if !credentialSubmitted && !u.credentialEditorsRetired {
+			u.startUnlockAction()
+		}
+	}
+	for u.quickUnlockVault.Clicked(gtx) {
+		if !credentialSubmitted && !u.credentialEditorsRetired {
+			u.runAction("quick unlock", u.quickUnlockWithSuffixAction)
+		}
+	}
+	for u.biometricUnlockVault.Clicked(gtx) {
+		if !credentialSubmitted && !u.credentialEditorsRetired {
+			u.runAction("biometric unlock", u.requestBiometricUnlockAction)
+		}
+	}
+	for u.passkeyUnlockVault.Clicked(gtx) {
+		if !credentialSubmitted && !u.credentialEditorsRetired {
+			u.startPasskeyUnlockAction()
 		}
 	}
 }
@@ -845,16 +857,7 @@ func (u *ui) handleHeaderActionClicks(gtx layout.Context, skipCredentialActions 
 	for u.saveAsVault.Clicked(gtx) {
 		u.runAction("save-as vault", u.saveAsAction)
 	}
-	for u.openRemote.Clicked(gtx) {
-		if !skipCredentialActions {
-			u.startOpenRemoteAction()
-		}
-	}
-	for u.changeMasterKey.Clicked(gtx) {
-		if !skipCredentialActions {
-			u.runAction("change master key", u.changeMasterKeyAction)
-		}
-	}
+	u.handleHeaderCredentialClicks(gtx, skipCredentialActions)
 	for u.synchronizeVault.Clicked(gtx) {
 		u.startSynchronizeAction()
 	}
@@ -887,6 +890,19 @@ func (u *ui) handleHeaderActionClicks(gtx layout.Context, skipCredentialActions 
 	}
 	for u.lockVault.Clicked(gtx) {
 		u.runAction("lock vault", u.lockAction)
+	}
+}
+
+func (u *ui) handleHeaderCredentialClicks(gtx layout.Context, skipCredentialActions bool) {
+	for u.openRemote.Clicked(gtx) {
+		if !skipCredentialActions && !u.credentialEditorsRetired {
+			u.startOpenRemoteAction()
+		}
+	}
+	for u.changeMasterKey.Clicked(gtx) {
+		if !skipCredentialActions && !u.credentialEditorsRetired {
+			u.runAction("change master key", u.changeMasterKeyAction)
+		}
 	}
 }
 
@@ -1220,6 +1236,16 @@ func (u *ui) handleAPIPolicyClicks(gtx layout.Context) {
 	}
 }
 
+func (u *ui) handleLifecycleTargetInput(gtx layout.Context) bool {
+	// Consume edits routed to last frame's editors before explicit choices replace their text.
+	pathReturn := u.handleLifecyclePathInput(gtx)
+	u.handleLifecycleModeClicks(gtx)
+	u.handleFileSelectionClicks(gtx)
+	u.handleRecentSelectionClicks(gtx)
+	u.handleClearSelectionClicks(gtx)
+	return pathReturn
+}
+
 func (u *ui) handleFileSelectionClicks(gtx layout.Context) {
 	for u.pickVaultPath.Clicked(gtx) {
 		if !u.lifecycleBusy() {
@@ -1235,9 +1261,6 @@ func (u *ui) handleFileSelectionClicks(gtx layout.Context) {
 		if !u.lifecycleBusy() {
 			u.runAction("choose key file", u.chooseKeyFileAction)
 		}
-	}
-	for u.pickSyncLocalPath.Clicked(gtx) {
-		u.startChooseSyncLocalSourceAction()
 	}
 }
 

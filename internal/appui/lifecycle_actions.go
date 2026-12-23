@@ -308,80 +308,92 @@ func (u *ui) startOpenRemoteWithPassword(password string) {
 		Password: u.remotePassword.Text(),
 	}
 	remotePath := strings.TrimSpace(u.remotePath.Text())
+	binding, bindingOK := u.selectedVaultRemoteBinding()
+	hasVault := u.hasOpenVault()
 	u.lastLifecycleAction = "open remote vault"
 	u.runBackgroundAction("open remote vault", func() (func() error, error) {
-		binding, bindingOK := u.selectedVaultRemoteBinding()
-		if bindingOK && !u.hasOpenVault() && strings.TrimSpace(binding.LocalVaultPath) != "" {
-			preparedLocal, err := session.PrepareLocalOpen(binding.LocalVaultPath, key)
-			if err != nil {
-				return nil, err
-			}
-			resolved, err := binding.Resolve(preparedLocal.Model)
-			if err != nil {
-				return nil, err
-			}
-			preparedRemote, err := session.PrepareRemoteOpen(webdav.Client{
-				BaseURL:  resolved.Profile.BaseURL,
-				Username: resolved.Credentials.Username,
-				Password: resolved.Credentials.Password,
-			}, resolved.Profile.Path, key)
-			if err != nil {
-				return nil, err
-			}
-			return func() error {
-				manager.ApplyPreparedLocalOpen(preparedLocal)
-				u.consumeSessionWarning()
-				u.setSelectedVaultPath(binding.LocalVaultPath)
-				u.noteRecentVault(binding.LocalVaultPath)
-				u.restoreRecentVaultGroup(binding.LocalVaultPath)
-				manager.ApplyPreparedRemoteOpen(preparedRemote)
-				u.consumeSessionWarning()
-				u.remoteBaseURL.SetText(resolved.Profile.BaseURL)
-				u.remotePath.SetText(resolved.Profile.Path)
-				u.noteRecentRemote(resolved.Profile.BaseURL, resolved.Profile.Path)
-				u.resetPasswordPeek()
-				u.restoreRecentRemoteGroup(resolved.Profile.BaseURL, resolved.Profile.Path)
-				u.loadSecuritySettingsFromSession()
-				return u.finishOpeningVault()
-			}, nil
+		if bindingOK && !hasVault && binding.LocalVaultPath != "" {
+			return u.prepareRemoteOpenFromLocalCache(manager, binding, key)
 		}
-		if u.hasOpenVault() {
-			if _, resolved, ok, err := u.resolvedSelectedVaultRemoteBinding(); err != nil {
-				return nil, err
-			} else if ok {
-				client = webdav.Client{
-					BaseURL:  resolved.Profile.BaseURL,
-					Username: resolved.Credentials.Username,
-					Password: resolved.Credentials.Password,
-				}
-				remotePath = resolved.Profile.Path
-				u.remoteBaseURL.SetText(resolved.Profile.BaseURL)
-				u.remotePath.SetText(resolved.Profile.Path)
-			}
+		if bindingOK && hasVault {
+			return u.prepareRemoteOpenFromCurrentVault(manager, binding, key)
 		}
 		prepared, err := session.PrepareRemoteOpen(client, remotePath, key)
 		if err != nil {
 			return nil, err
 		}
 		return func() error {
-			manager.ApplyPreparedRemoteOpen(prepared)
-			u.consumeSessionWarning()
-			if err := u.materializeCurrentRemoteCache(); err != nil {
-				return err
-			}
-			u.noteRecentRemote(
-				strings.TrimSpace(u.remoteBaseURL.Text()),
-				remotePath,
-			)
-			u.resetPasswordPeek()
-			u.restoreRecentRemoteGroup(strings.TrimSpace(u.remoteBaseURL.Text()), remotePath)
-			u.loadSecuritySettingsFromSession()
-			if err := u.finishOpeningVault(); err != nil {
-				return err
-			}
-			return nil
+			return u.applyPreparedRemoteOpenWithCache(manager, prepared)
 		}, nil
 	})
+}
+
+func prepareRemoteOpenFromBinding(binding appstate.RemoteBinding, model vault.Model, key vault.MasterKey) (session.PreparedRemoteOpen, error) {
+	resolved, err := binding.Resolve(model)
+	if err != nil {
+		return session.PreparedRemoteOpen{}, err
+	}
+	return session.PrepareRemoteOpen(webdav.Client{
+		BaseURL:  resolved.Profile.BaseURL,
+		Username: resolved.Credentials.Username,
+		Password: resolved.Credentials.Password,
+	}, resolved.Profile.Path, key)
+}
+
+func (u *ui) prepareRemoteOpenFromLocalCache(manager *session.Manager, binding appstate.RemoteBinding, key vault.MasterKey) (func() error, error) {
+	local, err := session.PrepareLocalOpen(binding.LocalVaultPath, key)
+	if err != nil {
+		return nil, err
+	}
+	remote, err := prepareRemoteOpenFromBinding(binding, local.Model, key)
+	if err != nil {
+		return nil, err
+	}
+	return func() error {
+		manager.ApplyPreparedLocalOpen(local)
+		u.consumeSessionWarning()
+		u.setSelectedVaultPath(binding.LocalVaultPath)
+		u.noteRecentVault(binding.LocalVaultPath)
+		u.restoreRecentVaultGroup(binding.LocalVaultPath)
+		manager.ApplyPreparedRemoteOpen(remote)
+		u.consumeSessionWarning()
+		u.remoteBaseURL.SetText(remote.Client.BaseURL)
+		u.remotePath.SetText(remote.Path)
+		return u.finishRemoteOpen(remote.Client.BaseURL, remote.Path)
+	}, nil
+}
+
+func (u *ui) prepareRemoteOpenFromCurrentVault(manager *session.Manager, binding appstate.RemoteBinding, key vault.MasterKey) (func() error, error) {
+	model, err := manager.Current()
+	if err != nil {
+		return nil, err
+	}
+	remote, err := prepareRemoteOpenFromBinding(binding, model, key)
+	if err != nil {
+		return nil, err
+	}
+	return func() error {
+		u.remoteBaseURL.SetText(remote.Client.BaseURL)
+		u.remotePath.SetText(remote.Path)
+		return u.applyPreparedRemoteOpenWithCache(manager, remote)
+	}, nil
+}
+
+func (u *ui) applyPreparedRemoteOpenWithCache(manager *session.Manager, prepared session.PreparedRemoteOpen) error {
+	manager.ApplyPreparedRemoteOpen(prepared)
+	u.consumeSessionWarning()
+	if err := u.materializeCurrentRemoteCache(); err != nil {
+		return err
+	}
+	return u.finishRemoteOpen(prepared.Client.BaseURL, prepared.Path)
+}
+
+func (u *ui) finishRemoteOpen(baseURL, path string) error {
+	u.noteRecentRemote(baseURL, path)
+	u.resetPasswordPeek()
+	u.restoreRecentRemoteGroup(baseURL, path)
+	u.loadSecuritySettingsFromSession()
+	return u.finishOpeningVault()
 }
 
 func (u *ui) lockAction() error {

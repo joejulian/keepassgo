@@ -122,7 +122,7 @@ func (u *ui) handleLifecyclePathInput(gtx layout.Context) bool {
 		}
 	}
 	u.changeLifecycleTarget(func() {
-		if u.lifecycleMode == "local" && u.shouldShowLifecycleSetup() {
+		if u.shouldShowLifecycleSetup() && u.showLocalVaultChooser() {
 			drainEditorInput(gtx, &u.vaultPath)
 		}
 		drainEditorInput(gtx, &u.keyFilePath)
@@ -173,6 +173,9 @@ func (u *ui) syncMasterPasswordEditor() {
 	if u.masterPassword == nil {
 		u.masterPassword = new(widget.Editor)
 	}
+	if u.toggleMasterPassword == nil {
+		u.toggleMasterPassword = new(widget.Clickable)
+	}
 	ed := u.masterPassword
 	ed.SingleLine = true
 	ed.Submit = true
@@ -208,6 +211,8 @@ func (u *ui) clearMasterPassword() {
 		*u.masterPassword = widget.Editor{}
 	}
 	u.masterPassword = nil
+	// A release from an earlier press must not reveal the replacement editor.
+	u.toggleMasterPassword = nil
 	u.setMasterPasswordRevealed(false)
 }
 
@@ -248,11 +253,20 @@ func (u *ui) submitMasterPassword(password string) {
 	switch {
 	case u.isVaultLocked():
 		u.startUnlockWithPassword(password)
-	case u.lifecycleMode == "remote":
+	case u.shouldOpenLifecycleRemote():
 		u.startOpenRemoteWithPassword(password)
 	default:
 		u.startOpenVaultWithPassword(password)
 	}
+}
+
+func (u *ui) shouldOpenLifecycleRemote() bool {
+	// An available local path wins, even on the chooser reached from a remote vault.
+	if u.lifecycleMode != "remote" || strings.TrimSpace(u.vaultPath.Text()) != "" {
+		return false
+	}
+	return u.hasSelectedRemoteTarget() ||
+		(strings.TrimSpace(u.remoteBaseURL.Text()) != "" && strings.TrimSpace(u.remotePath.Text()) != "")
 }
 
 func (u *ui) performShortcut(name string) error {

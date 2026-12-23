@@ -416,7 +416,7 @@ type ui struct {
 	credentialEditorsRetired             bool
 	showEntryEditPassword                bool
 	generatedPasswordDraft               bool
-	toggleMasterPassword                 widget.Clickable
+	toggleMasterPassword                 *widget.Clickable
 	copyAPITokenSecret                   widget.Clickable
 	issueAPIToken                        widget.Clickable
 	saveAPIToken                         widget.Clickable

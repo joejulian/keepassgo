@@ -440,12 +440,8 @@ func (u *ui) restoreStartupLifecycleTarget() {
 }
 
 func (u *ui) hasSelectedLifecycleTarget() bool {
-	switch strings.TrimSpace(u.lifecycleMode) {
-	case "remote":
-		return u.hasSelectedRemoteTarget()
-	default:
-		return strings.TrimSpace(u.vaultPath.Text()) != ""
-	}
+	return strings.TrimSpace(u.vaultPath.Text()) != "" ||
+		(u.lifecycleMode == "remote" && u.hasSelectedRemoteTarget())
 }
 
 func (u *ui) hasSelectedRemoteTarget() bool {
@@ -482,9 +478,10 @@ func (u *ui) changeLifecycleTarget(change func()) {
 	before := u.lifecycleCredentialTarget()
 	change()
 	if u.lifecycleCredentialTarget() != before {
-		if u.activeBackgroundAction != 0 {
-			u.cancelLifecycleBusyState()
+		if u.activeBackgroundAction != 0 && (u.lifecycleBusy() || u.loadingActionLabel == "unlock vault") {
+			u.invalidateLifecycleBackgroundAction()
 		}
+		u.pendingLifecycleOpenIntent = lifecycleOpenIntentNone
 		u.clearPasskeyFlow()
 		u.retireVaultCredentials()
 	}
@@ -1677,6 +1674,10 @@ func (u *ui) cancelLifecycleBusyState() {
 	if !u.lifecycleBusy() {
 		return
 	}
+	u.invalidateLifecycleBackgroundAction()
+}
+
+func (u *ui) invalidateLifecycleBackgroundAction() {
 	u.activeBackgroundAction = 0
 	u.loadingMessage = ""
 	u.loadingActionLabel = ""
@@ -1688,10 +1689,8 @@ func (u *ui) cancelLifecycleBusyState() {
 
 func (u *ui) retryLastLifecycleOpen() {
 	switch strings.TrimSpace(u.lastLifecycleAction) {
-	case "open vault":
-		u.startOpenVaultAction()
-	case "open remote vault":
-		u.startOpenRemoteAction()
+	case "open vault", "open remote vault":
+		u.submitMasterPassword(u.masterPassword.Text())
 	}
 }
 
