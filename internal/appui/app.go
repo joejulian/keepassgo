@@ -1689,9 +1689,13 @@ func approvalFact(theme *material.Theme, title, primary, secondary string) layou
 }
 
 func (u *ui) aboutDetailPanel(gtx layout.Context) layout.Dimensions {
+	heading := productName
+	if u.usesCompactViewport() {
+		heading = "About " + productName
+	}
 	rows := []layout.Widget{
 		func(gtx layout.Context) layout.Dimensions {
-			lbl := material.Label(u.theme, unit.Sp(22), "KeePassGO")
+			lbl := material.Label(u.theme, unit.Sp(22), heading)
 			lbl.Color = accentColor
 			return lbl.Layout(gtx)
 		},
