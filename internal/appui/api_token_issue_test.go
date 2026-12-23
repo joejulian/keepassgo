@@ -16,6 +16,7 @@ import (
 	"git.julianfamily.org/keepassgo/internal/apitokens"
 	"git.julianfamily.org/keepassgo/internal/appstate"
 	"git.julianfamily.org/keepassgo/internal/vault"
+	"git.julianfamily.org/keepassgo/internal/webdav"
 )
 
 func TestUIAPITokenIssuePersistsInitialDisabledState(t *testing.T) {
@@ -348,6 +349,34 @@ func TestUIAPITokenFailedSaveDoesNotOfferStaleSecret(t *testing.T) {
 	}
 }
 
+func TestUIAPITokenMutationExplainsPersistence(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		want string
+	}{
+		{name: "conflict", want: "Resolve the vault conflict, then retry rotation"},
+		{name: "manual-save", want: "Save the vault to keep this change"},
+		{name: "autosaved", want: "API token rotated and saved."},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sess := &apiTokenIssueSession{}
+			u := newUIWithState("desktop", sess, statePaths{})
+			issueTestAPIToken(t, u, "Bellagio Console")
+			switch tc.name {
+			case "conflict":
+				sess.saveErr = webdav.ErrConflict
+			case "manual-save":
+				sess.remote = true
+				u.state.AutoSaveRemote = false
+			}
+			u.runAction("rotate API token", u.rotateAPITokenAction)
+			if !strings.Contains(u.state.ErrorMessage+u.state.StatusMessage, tc.want) {
+				t.Fatal("rotation did not explain its persistence outcome")
+			}
+		})
+	}
+}
+
 func issueTestAPIToken(t *testing.T, u *ui, name string) string {
 	t.Helper()
 	if u.state.Section != appstate.SectionAPITokens {
@@ -507,7 +536,10 @@ type apiTokenIssueSession struct {
 	replacements []vault.Model
 	saves        []vault.Model
 	saveErr      error
+	remote       bool
 }
+
+func (s *apiTokenIssueSession) IsRemote() bool { return s.remote }
 
 func (s *apiTokenIssueSession) Replace(model vault.Model) {
 	s.replacements = append(s.replacements, model)

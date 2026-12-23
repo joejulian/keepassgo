@@ -1684,7 +1684,7 @@ func (u *ui) syncAutofillCache() {
 
 func suppressStatusMessage(label string) bool {
 	switch strings.TrimSpace(label) {
-	case "open vault", "open remote vault", "save entry", "save template":
+	case "open vault", "open remote vault", "save entry", "save template", "rotate API token", "delete API token":
 		return true
 	default:
 		return false
@@ -1704,6 +1704,9 @@ func actionLoadingLabel(label string) string {
 func (u *ui) describeActionError(label string, err error) string {
 	if err == nil {
 		return ""
+	}
+	if tokenError, ok := errors.AsType[apiTokenSaveError](err); ok {
+		return tokenError.Error()
 	}
 	if errors.Is(err, webdav.ErrConflict) || strings.Contains(err.Error(), webdav.ErrConflict.Error()) {
 		return "Save conflict: the remote vault changed. Reopen it and retry the save."

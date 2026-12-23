@@ -1,6 +1,7 @@
 package appui
 
 import (
+	"errors"
 	"fmt"
 	"image/color"
 	"strings"
@@ -14,6 +15,7 @@ import (
 	"git.julianfamily.org/keepassgo/internal/apitokens"
 	"git.julianfamily.org/keepassgo/internal/appstate"
 	apiui "git.julianfamily.org/keepassgo/internal/appui/api"
+	"git.julianfamily.org/keepassgo/internal/webdav"
 )
 
 type apiAuditQuickFilter = apiui.AuditQuickFilter
@@ -199,13 +201,14 @@ func (u *ui) rotateAPITokenAction() error {
 	if err != nil {
 		if applied {
 			u.refreshMutatedAPIToken(id)
-			return fmt.Errorf("token rotated in this session but could not be saved; retry rotation to obtain a copyable secret: %w", err)
+			return apiTokenSaveError{cause: err, change: "rotated", retry: "retry rotation to obtain a copyable secret"}
 		}
 		return err
 	}
 	u.state.SelectedEntryID = token.ID
 	u.apiTokenSecret, u.apiTokenSecretID = secret, token.ID
 	u.loadSelectedAPITokenIntoEditor()
+	u.showAPITokenMutationStatus("rotated")
 	return nil
 }
 
@@ -250,11 +253,36 @@ func (u *ui) deleteAPITokenAction() error {
 			u.clearAPITokenSecret()
 		}
 		if err != nil {
-			return fmt.Errorf("token removed from this session but could not be saved; retry saving the vault: %w", err)
+			return apiTokenSaveError{cause: err, change: "removed", retry: "retry saving the vault"}
 		}
+		u.showAPITokenMutationStatus("removed")
 	}
 	return err
 }
+
+func (u *ui) showAPITokenMutationStatus(change string) {
+	if u.state.Dirty {
+		u.showStatusMessage("API token " + change + " in this session. Save the vault to keep this change.")
+		return
+	}
+	u.showStatusMessage("API token " + change + " and saved.")
+}
+
+// apiTokenSaveError describes a failed persistence step after a live mutation.
+type apiTokenSaveError struct {
+	cause  error
+	change string
+	retry  string
+}
+
+func (e apiTokenSaveError) Error() string {
+	if errors.Is(e.cause, webdav.ErrConflict) {
+		return "API token " + e.change + " in this session but could not be saved because the remote vault changed. Resolve the vault conflict, then " + e.retry + "."
+	}
+	return fmt.Sprintf("API token %s in this session but could not be saved; %s: %v", e.change, e.retry, e.cause)
+}
+
+func (e apiTokenSaveError) Unwrap() error { return e.cause }
 
 func parseAPITokenExpiry(text string) (*time.Time, error) {
 	value := strings.TrimSpace(text)
