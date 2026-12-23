@@ -839,7 +839,7 @@ func PrepareLocalOpen(path string, key vault.MasterKey) (PreparedLocalOpen, erro
 func readLocalVaultImage(path string) (string, []byte, error) {
 	target, err := resolveLocalVaultTarget(path)
 	if err != nil {
-		return "", nil, fmt.Errorf("resolve %s: %w", path, err)
+		return "", nil, fmt.Errorf("read %s: resolve vault path: %w", path, err)
 	}
 	content, err := os.ReadFile(target)
 	if err != nil {
