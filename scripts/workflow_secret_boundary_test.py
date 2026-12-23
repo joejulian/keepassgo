@@ -281,6 +281,11 @@ def main() -> None:
             raise AssertionError(f"unexpected setup-go step count in {path}")
         if any("cache: false" not in step for step in setup_go_steps):
             raise AssertionError(f"setup-go cache is enabled in {path}")
+        toolchain_file = "go.mod" if path == WORKFLOW else "release-tools/go.mod"
+        for step in setup_go_steps:
+            version_files = re.findall(r"^\s+go-version-file: (\S+)\s*$", step, re.MULTILINE)
+            if version_files != [toolchain_file] or re.search(r"^\s+go-version:", step, re.MULTILINE):
+                raise AssertionError(f"setup-go must read its version from {toolchain_file} in {path}")
         if (
             contents.count(f"uses: actions/setup-go@{SETUP_GO_NODE24_PIN}")
             != expected_setup_go_steps
