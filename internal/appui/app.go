@@ -539,6 +539,7 @@ type ui struct {
 	lastLifecycleAction                  string
 	pendingLifecycleOpenIntent           lifecycleOpenIntent
 	requestMasterPassFocus               bool
+	requestStartupVaultPathFocus         bool
 	requestQuickUnlockFocus              bool
 	lastHeaderBoundsLog                  string
 	frameInsetPx                         int
@@ -741,7 +742,6 @@ func newUIWithState(mode string, sess appstate.CurrentSession, paths statePaths)
 	u.consumePendingSharedVaultImport()
 	u.consumePendingSharedLookup()
 	u.restoreStartupLifecycleTarget()
-	u.requestMasterPassFocus = u.hasSelectedLifecycleTarget()
 	u.loadUIPreferences()
 	u.loadSettings()
 	if u.debugLogHeaderBounds {
@@ -750,6 +750,7 @@ func newUIWithState(mode string, sess appstate.CurrentSession, paths statePaths)
 	u.loadSettingsFormFromPreferences()
 	u.loadSettingsDraft()
 	u.requestMasterPassFocus = u.hasSelectedLifecycleTarget()
+	u.requestStartupVaultPathFocus = !u.requestMasterPassFocus
 	u.filter()
 	u.syncAutofillCache()
 	u.refreshPasskeyAvailability()

@@ -159,7 +159,12 @@ func (u *ui) lifecycleVaultPathSelector(gtx layout.Context, busy bool, selectedL
 	case busy:
 		return labeledEditorHelp(u.theme, "Vault Path", localVaultPathHelp(), &u.vaultPath, false)(gtx)
 	case selectedLocalPath == "":
-		return localPathSelector(u.theme, &u.vaultPath, &u.pickVaultPath)(gtx)
+		dims := localPathSelector(u.theme, &u.vaultPath, &u.pickVaultPath)(gtx)
+		if u.requestStartupVaultPathFocus && !u.hasSelectedLifecycleTarget() && gtx.Focused(nil) {
+			gtx.Execute(key.FocusCmd{Tag: &u.vaultPath})
+			gtx.Execute(op.InvalidateCmd{})
+		}
+		return dims
 	default:
 		return layout.Dimensions{}
 	}
