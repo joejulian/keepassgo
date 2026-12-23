@@ -12,6 +12,10 @@ KeePassGO is a Go-based KeePass-compatible password manager for desktop and Andr
 - gRPC integration surface for trusted automation
 - template, attachment, group, history, and recycle-bin persistence
 
+## Verify a Release
+
+See [Verify release downloads](docs/release-verification.md) for Cosign and checksum commands.
+
 ## Run
 
 ```bash
