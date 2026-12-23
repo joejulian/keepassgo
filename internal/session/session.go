@@ -107,13 +107,14 @@ type PreparedUnlock struct {
 	Warning   string
 }
 
-// PreparedSynchronization carries a synchronized snapshot on success, or
-// only an observed validator requirement on failure.
+// PreparedSynchronization carries a synchronized snapshot on success, any
+// validator requirement observed on failure, and confirmation of a remote PUT
+// independently of whether the snapshot can be applied.
 type PreparedSynchronization struct {
 	manager            *Manager
 	failedRemoteClient *webdav.Client
 	cache              *synchronizationCache
-	remotePut          *webdav.Version // Non-nil only after a confirmed saved-binding PUT.
+	remotePut          *webdav.Version // Non-nil only after a confirmed PUT, even without an ETag.
 }
 
 func (m *Manager) SecuritySettings() vault.SecuritySettings {
@@ -408,7 +409,8 @@ func (m *Manager) expectedRemoteWriteVersion() (webdav.Version, error) {
 func (m *Manager) Synchronize() error {
 	switch {
 	case m.remoteClient != nil && m.remotePath != "":
-		return m.synchronizeRemote()
+		remotePut, err := m.synchronizeRemote()
+		return (PreparedSynchronization{remotePut: remotePut}).localUpdateError(err)
 	case m.path != "":
 		return m.synchronizeLocal()
 	default:
@@ -436,13 +438,16 @@ func PrepareSynchronization(current *Manager) (PreparedSynchronization, error) {
 		}
 		return PreparedSynchronization{manager: &prepared, cache: cache}, nil
 	}
-	if err := prepared.synchronizeRemote(); err != nil {
+	remotePut, err := prepared.synchronizeRemote()
+	result := PreparedSynchronization{remotePut: remotePut}
+	if err != nil {
 		if prepared.requireRemoteETag {
-			return PreparedSynchronization{failedRemoteClient: prepared.remoteClient}, err
+			result.failedRemoteClient = prepared.remoteClient
 		}
-		return PreparedSynchronization{}, err
+		return result, result.localUpdateError(err)
 	}
-	return PreparedSynchronization{manager: &prepared}, nil
+	result.manager = &prepared
+	return result, nil
 }
 
 // PrepareRemoteBindingSynchronization merges and publishes a single WebDAV
@@ -508,7 +513,7 @@ func (m *Manager) prepareRemoteBindingMerge(client webdav.Client, path string) (
 // TargetChanged reports a stale result without implying that a confirmed PUT
 // was rolled back.
 func (p PreparedSynchronization) TargetChanged() error {
-	return p.cacheUpdateError(ErrSynchronizationTargetChanged)
+	return p.localUpdateError(ErrSynchronizationTargetChanged)
 }
 
 // DiscardError reports a confirmed remote side effect when the originating
@@ -520,11 +525,14 @@ func (p PreparedSynchronization) DiscardError() error {
 	return p.TargetChanged()
 }
 
-func (p PreparedSynchronization) cacheUpdateError(err error) error {
-	if p.remotePut != nil {
+func (p PreparedSynchronization) localUpdateError(err error) error {
+	if err == nil || p.remotePut == nil {
+		return err
+	}
+	if p.cache != nil {
 		return fmt.Errorf("remote vault was published, but the local cache was not updated: %w", err)
 	}
-	return err
+	return fmt.Errorf("remote vault was published, but the local session was not updated: %w", err)
 }
 
 func isStrongWebDAVETag(tag string) bool {
@@ -555,7 +563,7 @@ func (m *Manager) ApplyPreparedSynchronization(prepared PreparedSynchronization)
 	}
 	if prepared.cache != nil {
 		if err := prepared.cache.publish(next.encoded); err != nil {
-			return prepared.cacheUpdateError(err)
+			return prepared.localUpdateError(err)
 		}
 	}
 	requireRemoteETag := next.requireRemoteETag || m.requireRemoteETag
@@ -1287,18 +1295,20 @@ func (m *Manager) mergeLocalSynchronization(content []byte) error {
 	return nil
 }
 
-func (m *Manager) synchronizeRemote() error {
+// synchronizeRemote records the version as soon as the PUT is confirmed. A
+// non-nil version reports publication independently of any later local error.
+func (m *Manager) synchronizeRemote() (*webdav.Version, error) {
 	current, err := m.currentModelForPersistence()
 	if err != nil {
-		return err
+		return nil, err
 	}
 
 	content, version, err := m.openConfiguredRemote()
 	if err != nil {
-		return fmt.Errorf("open remote %s for synchronize: %w", m.remotePath, err)
+		return nil, fmt.Errorf("open remote %s for synchronize: %w", m.remotePath, err)
 	}
 	if m.requireRemoteETag && !isStrongWebDAVETag(version.ETag) {
-		return fmt.Errorf("cannot synchronize remote %s without a strong ETag: %w", m.remotePath, webdav.ErrConflict)
+		return nil, fmt.Errorf("cannot synchronize remote %s without a strong ETag: %w", m.remotePath, webdav.ErrConflict)
 	}
 
 	readKey := m.key
@@ -1312,21 +1322,21 @@ func (m *Manager) synchronizeRemote() error {
 		latest, config, err = vault.LoadKDBXWithConfig(bytes.NewReader(content), m.key)
 	}
 	if err != nil {
-		return fmt.Errorf("decode remote %s for synchronize: %w", m.remotePath, err)
+		return nil, fmt.Errorf("decode remote %s for synchronize: %w", m.remotePath, err)
 	}
 	latest = normalizeUnderRoot(latest, m.vaultRoot)
 
 	base, err := m.baseModel()
 	if err != nil {
-		return err
+		return nil, err
 	}
 
 	merged, err := mergeGroupAwareModels(base, current, latest)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if err := m.checkSynchronizationDraft(merged); err != nil {
-		return err
+		return nil, err
 	}
 	merged = normalizeUnderRoot(merged, m.vaultRoot)
 	if m.previousRemoteKey != nil {
@@ -1335,20 +1345,21 @@ func (m *Manager) synchronizeRemote() error {
 	}
 	var encoded bytes.Buffer
 	if err := vault.SaveKDBXWithConfigAndKey(&encoded, merged, m.key, config); err != nil {
-		return fmt.Errorf("encode synchronized remote vault: %w", err)
+		return nil, fmt.Errorf("encode synchronized remote vault: %w", err)
 	}
 
 	nextVersion, err := m.remoteClient.Save(m.remotePath, bytes.NewReader(encoded.Bytes()), version)
 	if err != nil {
-		return fmt.Errorf("save synchronized remote %s: %w", m.remotePath, err)
+		return nil, fmt.Errorf("save synchronized remote %s: %w", m.remotePath, err)
 	}
+	remotePut := &nextVersion
 
 	m.model = merged
 	m.config = config
 	m.setPersistedBytes(encoded.Bytes())
 	m.recordRemoteRevision(encoded.Bytes(), nextVersion)
 	m.locked = false
-	return nil
+	return remotePut, nil
 }
 
 func (m *Manager) currentModelForPersistence() (vault.Model, error) {

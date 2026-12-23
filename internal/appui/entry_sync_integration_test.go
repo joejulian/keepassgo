@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 
@@ -25,6 +26,92 @@ const (
 	bellagioRoute  = "bellagio-escape-route"
 	bellagioShift  = "bellagio-guard-shift"
 )
+
+func TestConfiguredRemoteBackgroundSyncReportsPublishedPUT(t *testing.T) {
+	for _, mode := range []string{"retired action", "rebound vault", "matching locked vault"} {
+		t.Run(mode, func(t *testing.T) {
+			key := vault.MasterKey{Password: "bellagio-rehearsal"}
+			var initial bytes.Buffer
+			if err := vault.SaveKDBXWithKey(&initial, vault.Model{RootGroupName: "Bellagio"}, key); err != nil {
+				t.Fatal(err)
+			}
+			const tag = `"bellagio-rehearsal"`
+			var gets, puts int
+			var published []byte
+			client := webdav.Client{
+				BaseURL: "https://bellagio.example.invalid",
+				HTTPClient: &http.Client{Transport: entrySyncTransport(func(req *http.Request) (*http.Response, error) {
+					switch req.Method {
+					case http.MethodGet:
+						gets++
+						return &http.Response{
+							StatusCode: http.StatusOK,
+							Header:     http.Header{"Etag": {tag}},
+							Body:       io.NopCloser(bytes.NewReader(initial.Bytes())),
+						}, nil
+					case http.MethodPut:
+						puts++
+						defer req.Body.Close()
+						if got := req.Header.Get("If-Match"); got != tag {
+							return nil, fmt.Errorf("Bellagio PUT If-Match = %q, want %q", got, tag)
+						}
+						var err error
+						published, err = io.ReadAll(req.Body)
+						// A successful PUT need not return an ETag.
+						return &http.Response{StatusCode: http.StatusNoContent, Body: http.NoBody}, err
+					default:
+						return nil, fmt.Errorf("unexpected Bellagio request: %s", req.Method)
+					}
+				})},
+			}
+			manager := new(session.Manager)
+			if err := manager.OpenRemote(client, bellagioObject, key); err != nil {
+				t.Fatal(err)
+			}
+			u := newUIWithState("desktop", manager, statePaths{})
+			u.state.Dirty = true
+			u.startSynchronizeAction()
+			result := waitForBackgroundResult(t, u)
+			if result.err != nil {
+				t.Fatalf("prepare configured Bellagio sync = %v, want success", result.err)
+			}
+			switch mode {
+			case "retired action":
+				u.activeBackgroundAction = 0
+			case "rebound vault":
+				path := filepath.Join(t.TempDir(), "mirage.kdbx")
+				writeKDBXMainTestFile(t, path, vault.Model{RootGroupName: "Mirage"}, key)
+				if err := manager.Open(path, key); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := manager.QuickLock(); err != nil {
+				t.Fatal(err)
+			}
+			before := bytes.Clone(manager.EncodedBytes())
+			u.applyBackgroundResult(result)
+			if gets != 2 || puts != 1 {
+				t.Errorf("OpenRemote + configured sync + apply: GETs = %d, PUTs = %d; want 2 GETs and 1 PUT", gets, puts)
+			}
+			if !manager.IsLocked() {
+				t.Error("applying configured sync unlocked the vault")
+			}
+			if mode == "matching locked vault" {
+				if u.state.ErrorMessage != "" || u.state.Dirty || !bytes.Equal(manager.EncodedBytes(), published) {
+					t.Errorf("matching locked sync: error = %q, dirty = %t, adopted PUT = %t; want clean adoption",
+						u.state.ErrorMessage, u.state.Dirty, bytes.Equal(manager.EncodedBytes(), published))
+				}
+				return
+			}
+			if !strings.Contains(u.state.ErrorMessage, "remote vault was published") {
+				t.Errorf("stale configured sync error = %q, want confirmed remote publication", u.state.ErrorMessage)
+			}
+			if !u.state.Dirty || !bytes.Equal(manager.EncodedBytes(), before) {
+				t.Error("stale configured sync changed the live payload or cleared the dirty state")
+			}
+		})
+	}
+}
 
 func TestConfiguredRemoteBackgroundSyncFailureKeepsValidatorRequirement(t *testing.T) {
 	key := vault.MasterKey{Password: "bellagio-rehearsal"}
@@ -91,8 +178,14 @@ func TestConfiguredRemoteBackgroundSyncFailureKeepsValidatorRequirement(t *testi
 	u.state.Dirty = true
 	before := manager.EncodedBytes()
 
-	if err := runEntrySync(t, u); !errors.Is(err, webdav.ErrConflict) || u.state.ErrorMessage == "" {
-		t.Fatalf("Sync(Bellagio, rejected PUT) = (%v, visible error %t), want visible WebDAV conflict", err, u.state.ErrorMessage != "")
+	u.startSynchronizeAction()
+	result := waitForBackgroundResult(t, u)
+	u.applyBackgroundResult(result)
+	if !errors.Is(result.err, webdav.ErrConflict) || u.state.ErrorMessage == "" {
+		t.Fatalf("Sync(Bellagio, rejected PUT) = (%v, visible error %t), want visible WebDAV conflict", result.err, u.state.ErrorMessage != "")
+	}
+	if result.discardErr != nil {
+		t.Errorf("Sync(Bellagio, rejected PUT) discard report = %v, want no confirmed publication", result.discardErr)
 	}
 	if !u.state.Dirty || !bytes.Equal(manager.EncodedBytes(), before) {
 		t.Error("Sync(Bellagio, rejected PUT) advanced the live payload or cleared the dirty state")
