@@ -26,6 +26,95 @@ const (
 	bellagioShift  = "bellagio-guard-shift"
 )
 
+func TestConfiguredRemoteBackgroundSyncFailureKeepsValidatorRequirement(t *testing.T) {
+	key := vault.MasterKey{Password: "bellagio-rehearsal"}
+	var image bytes.Buffer
+	if err := vault.SaveKDBXWithKey(&image, vault.Model{RootGroupName: "Bellagio"}, key); err != nil {
+		t.Fatal(err)
+	}
+	steps := []struct {
+		method, ifMatch, tag string
+		status               int
+	}{
+		{method: http.MethodGet, status: http.StatusOK},
+		{method: http.MethodGet, status: http.StatusOK, tag: `"bellagio-lookouts"`},
+		{method: http.MethodPut, status: http.StatusPreconditionFailed, ifMatch: `"bellagio-lookouts"`},
+		{method: http.MethodGet, status: http.StatusOK},
+	}
+	next := 0
+	client := webdav.Client{
+		BaseURL: "https://bellagio.example.invalid",
+		HTTPClient: &http.Client{Transport: entrySyncTransport(func(req *http.Request) (*http.Response, error) {
+			if req.Body != nil {
+				defer req.Body.Close()
+			}
+			if next == len(steps) {
+				return nil, fmt.Errorf("unexpected extra %s %s", req.Method, req.URL.Path)
+			}
+			step := steps[next]
+			next++
+			if got := req.Header.Get("If-Match"); req.Method != step.method || req.URL.Path != bellagioObject || got != step.ifMatch {
+				return nil, fmt.Errorf("request = %s %s If-Match %q, want %s %s If-Match %q",
+					req.Method, req.URL.Path, got, step.method, bellagioObject, step.ifMatch)
+			}
+			response := &http.Response{StatusCode: step.status, Header: make(http.Header), Body: http.NoBody}
+			if step.tag != "" {
+				response.Header.Set("ETag", step.tag)
+			}
+			if step.method == http.MethodGet {
+				response.Body = io.NopCloser(bytes.NewReader(image.Bytes()))
+			}
+			return response, nil
+		})},
+	}
+	manager := &session.Manager{}
+	if err := manager.OpenRemote(client, bellagioObject, key); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	u := newUIWithState("desktop", manager, statePaths{
+		DefaultSaveAsPath: filepath.Join(dir, "bellagio.kdbx"),
+		RecentVaultsPath:  filepath.Join(dir, "bellagio-vaults.json"),
+		RecentRemotesPath: filepath.Join(dir, "bellagio-remotes.json"),
+		UIPreferencesPath: filepath.Join(dir, "bellagio-ui.json"),
+		SettingsPath:      filepath.Join(dir, "bellagio-settings.json"),
+	})
+	model, err := manager.Current()
+	if err != nil {
+		t.Fatal(err)
+	}
+	staged := model.Clone()
+	if err := staged.CreateGroup([]string{"keepass"}, "Rehearsal"); err != nil {
+		t.Fatal(err)
+	}
+	manager.Replace(staged)
+	u.state.Dirty = true
+	before := manager.EncodedBytes()
+
+	if err := runEntrySync(t, u); !errors.Is(err, webdav.ErrConflict) || u.state.ErrorMessage == "" {
+		t.Fatalf("Sync(Bellagio, rejected PUT) = (%v, visible error %t), want visible WebDAV conflict", err, u.state.ErrorMessage != "")
+	}
+	if !u.state.Dirty || !bytes.Equal(manager.EncodedBytes(), before) {
+		t.Error("Sync(Bellagio, rejected PUT) advanced the live payload or cleared the dirty state")
+	}
+	if model, err := manager.Current(); err != nil || !slices.Contains(model.ChildGroups([]string{"keepass"}), "Rehearsal") {
+		t.Errorf("Current() after failed sync = (has Rehearsal: %t, %v), want staged group and no error",
+			slices.Contains(model.ChildGroups([]string{"keepass"}), "Rehearsal"), err)
+	}
+	if err := u.state.Save(); !errors.Is(err, webdav.ErrConflict) {
+		t.Errorf("Save(Bellagio, GET without validator after failed sync) = %v, want WebDAV conflict before PUT", err)
+	}
+	if !u.state.Dirty || next != len(steps) {
+		t.Errorf("Save(Bellagio, after failed sync) = (%d requests, dirty %t), want (%d requests, dirty true)", next, u.state.Dirty, len(steps))
+	}
+}
+
+type entrySyncTransport func(*http.Request) (*http.Response, error)
+
+func (f entrySyncTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	return f(req)
+}
+
 func TestSavedRemoteEntryEditSurvivesRejectedSyncAndRestart(t *testing.T) {
 	fixture := newEntrySyncFixture(t)
 	writer := fixture.openInstance(t, "Danny", appstate.SyncModeManual)

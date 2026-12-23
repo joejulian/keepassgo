@@ -37,12 +37,16 @@ type Manager struct {
 	lockedSettings vault.SecuritySettings
 	quickLocked    bool
 	encoded        []byte
-	// baseline is an immutable encrypted image read from or written to the
-	// configured source. Lock snapshots and unsaved re-encryption are not revisions.
-	baseline      []byte
+	// baseline is the persisted image eligible for a merge with the current key.
+	baseline []byte
+	// remoteClient is immutable while bound; its identity tracks that binding
+	// across snapshots without matching a later open or adoption.
 	remoteClient  *webdav.Client
 	remotePath    string
 	remoteVersion webdav.Version
+	// remoteImage is the exact persisted remote revision, even if it can no
+	// longer be used as a merge baseline. Like baseline, it is immutable.
+	remoteImage []byte
 	// Adopted targets and targets that supplied a strong ETag must keep
 	// using conditional writes, even when PUT omits the next strong tag.
 	requireRemoteETag bool
@@ -93,10 +97,11 @@ type PreparedUnlock struct {
 	Warning   string
 }
 
-// PreparedSynchronization holds a completed session snapshot that can be
-// transferred back to the UI thread after background synchronization.
+// PreparedSynchronization carries a synchronized snapshot on success, or
+// only an observed validator requirement on failure.
 type PreparedSynchronization struct {
-	manager Manager
+	manager            *Manager
+	failedRemoteClient *webdav.Client
 }
 
 func (m *Manager) SecuritySettings() vault.SecuritySettings {
@@ -348,16 +353,21 @@ func (m *Manager) SaveRemote() error {
 	}
 
 	m.setPersistedBytes(encoded)
-	m.recordRemoteWrite(expected, version)
+	m.recordRemoteRevision(encoded, version)
 	return nil
 }
 
-// recordRemoteWrite tracks the new image's tag without dropping the obligation
-// to use a strong validator when the server stops returning one on PUT.
-func (m *Manager) recordRemoteWrite(expected, written webdav.Version) {
-	m.requireRemoteETag = m.requireRemoteETag ||
-		isStrongWebDAVETag(expected.ETag) || isStrongWebDAVETag(written.ETag)
-	m.remoteVersion = written
+func (m *Manager) recordRemoteRevision(image []byte, version webdav.Version) {
+	m.remoteImage, m.remoteVersion = image, version
+	m.observeRemoteVersion(version)
+}
+
+// observeRemoteVersion latches the requirement without adopting an ETag for
+// a revision not yet known to match this session's persisted bytes.
+func (m *Manager) observeRemoteVersion(version webdav.Version) bool {
+	strong := isStrongWebDAVETag(version.ETag)
+	m.requireRemoteETag = m.requireRemoteETag || strong
+	return strong
 }
 
 func (m *Manager) expectedRemoteWriteVersion() (webdav.Version, error) {
@@ -365,12 +375,12 @@ func (m *Manager) expectedRemoteWriteVersion() (webdav.Version, error) {
 		return m.remoteVersion, nil
 	}
 	// A GET-only ETag is safe to use for a direct save only if the
-	// fetched file is the exact revision already represented in the model.
+	// fetched file is the exact persisted revision, not an unsaved snapshot.
 	image, version, err := m.remoteClient.Open(m.remotePath)
 	if err != nil {
 		return webdav.Version{}, fmt.Errorf("verify remote %s before save: %w", m.remotePath, err)
 	}
-	if !bytes.Equal(image, m.baseline) || !isStrongWebDAVETag(version.ETag) {
+	if len(m.remoteImage) == 0 || !bytes.Equal(image, m.remoteImage) || !isStrongWebDAVETag(version.ETag) {
 		return webdav.Version{}, fmt.Errorf("cannot verify revision of remote %s for save: %w", m.remotePath, webdav.ErrConflict)
 	}
 	return version, nil
@@ -390,15 +400,20 @@ func (m *Manager) Synchronize() error {
 // PrepareSynchronization performs the current session's configured
 // synchronization against an isolated snapshot. The caller may run it in a
 // worker goroutine while the live Manager remains safe for UI reads.
+// Apply its result even on error to retain any validator requirement observed
+// for the same remote binding.
 func PrepareSynchronization(current *Manager) (PreparedSynchronization, error) {
 	if current == nil {
 		return PreparedSynchronization{}, fmt.Errorf("session manager is required")
 	}
 	prepared := current.cloneForBackground()
 	if err := prepared.Synchronize(); err != nil {
+		if prepared.requireRemoteETag {
+			return PreparedSynchronization{failedRemoteClient: prepared.remoteClient}, err
+		}
 		return PreparedSynchronization{}, err
 	}
-	return PreparedSynchronization{manager: prepared}, nil
+	return PreparedSynchronization{manager: &prepared}, nil
 }
 
 // PrepareRemoteBindingSynchronization merges a single WebDAV revision and
@@ -415,7 +430,7 @@ func PrepareRemoteBindingSynchronization(
 	if err := prepared.synchronizeRemoteBinding(client, path); err != nil {
 		return PreparedSynchronization{}, err
 	}
-	return PreparedSynchronization{manager: prepared}, nil
+	return PreparedSynchronization{manager: &prepared}, nil
 }
 
 func (m *Manager) synchronizeRemoteBinding(client webdav.Client, path string) error {
@@ -473,18 +488,29 @@ func isStrongWebDAVETag(tag string) bool {
 	return true
 }
 
-// ApplyPreparedSynchronization transfers a completed synchronization result
-// to the live session. Callers must invoke it on the UI thread.
+// ApplyPreparedSynchronization transfers a successful snapshot, or just the
+// validator requirement from a failed sync of the same remote binding.
+// Callers must invoke it on the UI thread.
 func (m *Manager) ApplyPreparedSynchronization(prepared PreparedSynchronization) {
-	if m.locked {
-		m.encoded = prepared.manager.encoded
-		m.baseline = prepared.manager.baseline
-		m.remoteVersion = prepared.manager.remoteVersion
-		m.requireRemoteETag = prepared.manager.requireRemoteETag
-		m.lockedSettings = prepared.manager.SecuritySettings()
+	next := prepared.manager
+	if next == nil {
+		if prepared.failedRemoteClient != nil && m.remoteClient == prepared.failedRemoteClient {
+			m.requireRemoteETag = true
+		}
 		return
 	}
-	*m = prepared.manager
+	requireRemoteETag := next.requireRemoteETag || (m.remoteClient == next.remoteClient && m.requireRemoteETag)
+	if m.locked {
+		m.encoded = next.encoded
+		m.baseline = next.baseline
+		m.remoteImage = next.remoteImage
+		m.remoteVersion = next.remoteVersion
+		m.requireRemoteETag = requireRemoteETag
+		m.lockedSettings = next.SecuritySettings()
+		return
+	}
+	*m = *next
+	m.requireRemoteETag = requireRemoteETag
 	m.syncDraftID = ""
 	m.syncTemplate = false
 }
@@ -543,10 +569,6 @@ func (m *Manager) cloneForBackground() Manager {
 		config := *m.config
 		config.PasskeyVaultKey = slices.Clone(config.PasskeyVaultKey)
 		clone.config = &config
-	}
-	if m.remoteClient != nil {
-		client := *m.remoteClient
-		clone.remoteClient = &client
 	}
 	return clone
 }
@@ -674,8 +696,8 @@ func (m *Manager) AdoptRemoteTarget(client webdav.Client, path string) error {
 	}
 	m.remoteClient = &client
 	m.remotePath = path
-	m.remoteVersion = pushed.version
 	m.requireRemoteETag = true
+	m.recordRemoteRevision(pushed.image, pushed.version)
 	m.path = ""
 	m.baseline = pushed.image
 	m.lastRemotePush = nil
@@ -986,6 +1008,7 @@ func (m *Manager) ApplyPreparedLocalOpen(prepared PreparedLocalOpen) {
 	m.remoteClient = nil
 	m.remotePath = ""
 	m.remoteVersion = webdav.Version{}
+	m.remoteImage = nil
 	m.requireRemoteETag = false
 	m.lastRemotePush = nil
 	m.warning = prepared.Warning
@@ -1001,8 +1024,8 @@ func (m *Manager) ApplyPreparedRemoteOpen(prepared PreparedRemoteOpen) {
 	m.quickLocked = false
 	m.remoteClient = &prepared.Client
 	m.remotePath = prepared.Path
-	m.remoteVersion = prepared.RemoteVersion
-	m.requireRemoteETag = prepared.requireRemoteETag || isStrongWebDAVETag(prepared.RemoteVersion.ETag)
+	m.requireRemoteETag = prepared.requireRemoteETag
+	m.recordRemoteRevision(prepared.Encoded, prepared.RemoteVersion)
 	m.lastRemotePush = nil
 	m.path = ""
 	m.warning = prepared.Warning
@@ -1046,7 +1069,9 @@ func (m *Manager) ChangeMasterKey(key vault.MasterKey) error {
 	m.key = cloneMasterKey(key)
 	m.config = config
 	m.encoded = encoded.Bytes()
-	m.baseline = nil // The persisted revision still uses the previous key.
+	// The persisted revision cannot be decoded as a merge baseline with the
+	// new key, but remoteImage still identifies it for an exact-byte GET check.
+	m.baseline = nil
 	m.lastRemotePush = nil
 	if m.locked {
 		m.clearQuickUnlockKey()
@@ -1164,7 +1189,8 @@ func (m *Manager) synchronizeRemote() error {
 	if err != nil {
 		return fmt.Errorf("open remote %s for synchronize: %w", m.remotePath, err)
 	}
-	if m.requireRemoteETag && !isStrongWebDAVETag(version.ETag) {
+	strong := m.observeRemoteVersion(version)
+	if m.requireRemoteETag && !strong {
 		return fmt.Errorf("cannot synchronize remote %s without a strong ETag: %w", m.remotePath, webdav.ErrConflict)
 	}
 
@@ -1200,7 +1226,7 @@ func (m *Manager) synchronizeRemote() error {
 	m.model = merged
 	m.config = config
 	m.setPersistedBytes(encoded.Bytes())
-	m.recordRemoteWrite(version, nextVersion)
+	m.recordRemoteRevision(encoded.Bytes(), nextVersion)
 	m.locked = false
 	return nil
 }
@@ -1349,12 +1375,13 @@ func (m *Manager) persistMergedToCurrentSource(merged vault.Model) error {
 			if err != nil {
 				return fmt.Errorf("reopen synchronized remote %s: %w", m.remotePath, err)
 			}
+			m.observeRemoteVersion(fetched)
 			if !bytes.Equal(content, encoded) {
 				return fmt.Errorf("remote %s changed after synchronization: %w", m.remotePath, webdav.ErrConflict)
 			}
 			version = fetched
 		}
-		m.recordRemoteWrite(expected, version)
+		m.recordRemoteRevision(encoded, version)
 	case m.path != "":
 		if err := os.MkdirAll(filepath.Dir(m.path), 0o700); err != nil {
 			return fmt.Errorf("create parent dir for %s: %w", m.path, err)

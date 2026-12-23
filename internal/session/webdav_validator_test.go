@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"reflect"
 	"slices"
 	"sync"
 	"testing"
@@ -47,6 +48,46 @@ func TestSaveRemoteRefreshesConfiguredValidator(t *testing.T) {
 	}
 }
 
+func TestSaveRemoteRefreshesConfiguredValidatorAfterMasterKeyChange(t *testing.T) {
+	for _, putTag := range []string{"", `W/"bellagio-weak"`} {
+		t.Run("PUT response "+putTag, func(t *testing.T) {
+			db, key := groupReviewDatabase()
+			nextKey := vault.MasterKey{Password: "bellagio-finale"}
+			client := validatorPeer(t, encodeRehearsal(t, db), []validatorStep{
+				{method: http.MethodGet, tag: `"bellagio-opening"`},
+				{method: http.MethodPut, tag: `"bellagio-opening"`, putTag: putTag},
+				{method: http.MethodGet, tag: `"bellagio-rehearsal"`},
+				{method: http.MethodPut, tag: `"bellagio-rehearsal"`, putTag: putTag},
+				{method: http.MethodGet, tag: `"bellagio-key-changed"`},
+				{method: http.MethodPut, tag: `"bellagio-key-changed"`, putTag: putTag},
+				{method: http.MethodGet, tag: `"bellagio-finale"`},
+			})
+			var m Manager
+			if err := m.OpenRemote(client, validatorVaultPath, key); err != nil {
+				t.Fatal(err)
+			}
+			addValidatorGroup(t, &m, "Rehearsal")
+			if err := m.Save(); err != nil {
+				t.Fatalf("Save(Rehearsal) = %v, want success", err)
+			}
+			if err := m.ChangeMasterKey(nextKey); err != nil {
+				t.Fatalf("ChangeMasterKey() = %v, want success", err)
+			}
+			if len(m.baseline) != 0 {
+				t.Error("ChangeMasterKey() kept a merge baseline encoded with the previous key")
+			}
+			if err := m.Save(); err != nil {
+				t.Fatalf("Save(after ChangeMasterKey) = %v, want success with refreshed If-Match", err)
+			}
+			addValidatorGroup(t, &m, "Finale")
+			if err := m.Save(); err != nil {
+				t.Fatalf("Save(Finale) = %v, want success with a tag for the newly persisted image", err)
+			}
+			checkValidatorGroups(t, client, nextKey, "Rehearsal", "Finale")
+		})
+	}
+}
+
 func TestSynchronizeUsesFetchedConfiguredValidator(t *testing.T) {
 	t.Run("already tagged", func(t *testing.T) {
 		checkSynchronizeUsesFetchedConfiguredValidator(t, `"bellagio-opening"`)
@@ -83,6 +124,72 @@ func checkSynchronizeUsesFetchedConfiguredValidator(t *testing.T, openingTag str
 		t.Fatalf("SaveRemote(Finale after synchronization) = %v, want success with refreshed If-Match", err)
 	}
 	checkValidatorGroups(t, client, key, "Rehearsal", "Lookouts", "Finale")
+}
+
+func TestFailedConfiguredSyncKeepsObservedValidatorRequirement(t *testing.T) {
+	db, key := groupReviewDatabase()
+	original := encodeRehearsal(t, db)
+	peer := reopenRehearsal(t, original, key)
+	addValidatorGroup(t, peer, "Lookouts")
+	peerImage := rehearsalSessionImage(t, peer)
+	client := validatorPeer(t, original, []validatorStep{
+		{method: http.MethodGet},
+		{method: http.MethodGet, tag: `"bellagio-lookouts"`, image: peerImage},
+		{method: http.MethodPut, tag: `"bellagio-lookouts"`, putStatus: http.StatusPreconditionFailed},
+		{method: http.MethodGet, tag: `"bellagio-lookouts"`},
+		{method: http.MethodGet, tag: `"bellagio-restored"`, image: original},
+		{method: http.MethodPut, tag: `"bellagio-restored"`},
+		{method: http.MethodGet, tag: `"bellagio-finale"`},
+	})
+	var m Manager
+	if err := m.OpenRemote(client, validatorVaultPath, key); err != nil {
+		t.Fatal(err)
+	}
+	addValidatorGroup(t, &m, "Rehearsal")
+	before, encoded, baseline, version := currentGroupReviewModel(t, &m), m.EncodedBytes(), slices.Clone(m.baseline), m.remoteVersion
+	if err := m.Synchronize(); !errors.Is(err, webdav.ErrConflict) {
+		t.Fatalf("Synchronize(rejected conditional PUT) = %v, want WebDAV conflict", err)
+	}
+	if !reflect.DeepEqual(currentGroupReviewModel(t, &m), before) || !bytes.Equal(m.EncodedBytes(), encoded) ||
+		!bytes.Equal(m.baseline, baseline) || m.remoteVersion != version {
+		t.Error("Synchronize(rejected conditional PUT) changed the model, persisted bytes, or saved validator")
+	}
+	if err := m.Save(); !errors.Is(err, webdav.ErrConflict) {
+		t.Fatalf("Save(with different peer bytes after failed sync) = %v, want WebDAV conflict before PUT", err)
+	}
+	if err := m.Save(); err != nil {
+		t.Fatalf("Save(with exact persisted bytes restored) = %v, want success with refreshed If-Match", err)
+	}
+	checkValidatorGroups(t, client, key, "Rehearsal")
+}
+
+func TestFailedPreparedConfiguredSyncIgnoresReopenedBinding(t *testing.T) {
+	db, key := groupReviewDatabase()
+	client := validatorPeer(t, encodeRehearsal(t, db), []validatorStep{
+		{method: http.MethodGet},
+		{method: http.MethodGet, tag: `"bellagio-lookouts"`},
+		{method: http.MethodPut, tag: `"bellagio-lookouts"`, putStatus: http.StatusPreconditionFailed},
+		{method: http.MethodGet},
+		{method: http.MethodPut},
+	})
+	var m Manager
+	if err := m.OpenRemote(client, validatorVaultPath, key); err != nil {
+		t.Fatal(err)
+	}
+	prepared, err := PrepareSynchronization(m.SnapshotForSynchronization())
+	if !errors.Is(err, webdav.ErrConflict) {
+		t.Fatalf("PrepareSynchronization(rejected conditional PUT) = %v, want WebDAV conflict", err)
+	}
+	if m.requireRemoteETag {
+		t.Error("PrepareSynchronization() changed the live binding before applying the result")
+	}
+	if err := m.OpenRemote(client, validatorVaultPath, key); err != nil {
+		t.Fatalf("OpenRemote(reopen untagged binding) = %v, want success", err)
+	}
+	m.ApplyPreparedSynchronization(prepared)
+	if err := m.Save(); err != nil {
+		t.Fatalf("Save(reopened untagged binding) = %v, want legacy save unaffected by the old result", err)
+	}
 }
 
 func TestConfiguredRemoteWriteRejectsUnverifiedRevision(t *testing.T) {
@@ -200,10 +307,11 @@ func checkValidatorGroups(t *testing.T, client webdav.Client, key vault.MasterKe
 }
 
 type validatorStep struct {
-	method string
-	tag    string // GET response ETag or required PUT If-Match
-	putTag string
-	image  []byte // optional peer write before this GET reply
+	method    string
+	tag       string // GET response ETag or required PUT If-Match
+	putTag    string
+	putStatus int    // non-success overrides the normal PUT without replacing the image
+	image     []byte // optional peer write before this GET reply
 }
 
 func validatorPeer(t *testing.T, image []byte, steps []validatorStep) webdav.Client {
@@ -240,6 +348,10 @@ func validatorPeer(t *testing.T, image []byte, steps []validatorStep) webdav.Cli
 		if got := r.Header.Get("If-Match"); got != step.tag {
 			t.Errorf("PUT If-Match = %q, want %q", got, step.tag)
 			w.WriteHeader(http.StatusPreconditionFailed)
+			return
+		}
+		if step.putStatus != 0 {
+			w.WriteHeader(step.putStatus)
 			return
 		}
 		body, err := io.ReadAll(r.Body)

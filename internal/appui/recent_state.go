@@ -1563,6 +1563,8 @@ func (u *ui) runAction(label string, action func() error) {
 	u.showStatusMessage(label + " complete")
 }
 
+// A non-nil apply callback runs for a current result even if prepare failed.
+// On failure it must transfer only observations, not commit prepared changes.
 func (u *ui) runBackgroundAction(label string, prepare func() (func() error, error)) {
 	if strings.TrimSpace(u.loadingMessage) != "" {
 		return
@@ -1594,25 +1596,24 @@ func (u *ui) applyBackgroundResult(result backgroundActionResult) {
 	if errors.Is(result.err, explorer.ErrUserDecline) {
 		return
 	}
-	if result.err != nil {
-		u.state.ErrorMessage = u.describeActionError(result.label, result.err)
+	err := result.err
+	if result.apply != nil {
+		if applyErr := result.apply(); applyErr != nil {
+			if err == nil {
+				err = applyErr
+			} else {
+				err = errors.Join(err, applyErr)
+			}
+		}
+	}
+	if err != nil {
+		u.state.ErrorMessage = u.describeActionError(result.label, err)
 		if strings.HasPrefix(result.label, "open ") {
 			u.requestMasterPassFocus = true
 		}
 		u.state.StatusMessage = ""
 		u.statusExpiresAt = time.Time{}
 		return
-	}
-	if result.apply != nil {
-		if err := result.apply(); err != nil {
-			u.state.ErrorMessage = u.describeActionError(result.label, err)
-			if strings.HasPrefix(result.label, "open ") {
-				u.requestMasterPassFocus = true
-			}
-			u.state.StatusMessage = ""
-			u.statusExpiresAt = time.Time{}
-			return
-		}
 	}
 	u.syncAutofillCache()
 	u.state.ErrorMessage = ""

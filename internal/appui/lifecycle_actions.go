@@ -533,7 +533,12 @@ func (u *ui) startSynchronize(draft *vault.Entry) {
 			prepared, err = session.PrepareSynchronization(manager)
 		}
 		if err != nil {
-			return nil, err
+			return func() error {
+				if u.state.Session == liveManager {
+					liveManager.ApplyPreparedSynchronization(prepared)
+				}
+				return nil
+			}, err
 		}
 		return func() error {
 			if u.state.Session != liveManager {
