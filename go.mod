@@ -2,7 +2,7 @@ module git.julianfamily.org/keepassgo
 
 go 1.26
 
-replace gioui.org => git.julianfamily.org/joejulian/gio-patched.git v0.9.1-0.20261222233518-96ef4a3929a4
+replace gioui.org => git.julianfamily.org/joejulian/gio-patched.git v0.9.1-0.20261223000258-c8c3907677fc
 
 replace gioui.org/cmd => git.julianfamily.org/joejulian/gio-cmd-patched v0.9.1-0.20260417040456-1762d36ddecc
 
