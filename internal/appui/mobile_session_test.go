@@ -97,6 +97,39 @@ func (s *mobileSessionBridgeStub) BiometricPending() (bool, error) {
 	return s.biometricPending, nil
 }
 
+func TestMobileSwitchFromQuickLockKeepsVaultChooserOpen(t *testing.T) {
+	t.Parallel()
+
+	bridge := &mobileSessionBridgeStub{locked: true}
+	u := newUIWithSession("phone", summarySession{hasVault: true, locked: true})
+	u.mobileSession.enabled = true
+	u.mobileSession.bridge = bridge
+	u.mobileSession.token = "outgoing fixture session"
+	u.mobileSession.lastActivity = u.now().Add(-mobileInactivityTimeout)
+	u.mobileSession.biometricPending = true
+	u.securityDialogOpen = true
+	u.settingsCipher.SetText("fixture-staged-cipher")
+	generation := u.vaultSelectionGeneration
+
+	u.switchToLifecycleSelection("local")
+	if u.vaultSelectionGeneration == generation || u.settingsCipher.Text() != "" {
+		t.Fatal("switching from Quick Lock retained the outgoing vault's settings draft")
+	}
+	u.setSelectedVaultPath(filepath.Join(t.TempDir(), "another-fixture.kdbx"))
+	var ops op.Ops
+	u.processMobileSession(layout.Context{Ops: &ops})
+
+	if !bridge.stopped || u.mobileSessionActive() || u.mobileSession.biometricPending {
+		t.Fatal("switching vaults retained the outgoing Android session")
+	}
+	if !u.shouldShowLifecycleSetup() || u.isVaultLocked() || !u.hasSelectedVaultPath() {
+		t.Fatal("outgoing inactivity timer replaced the new vault's open form")
+	}
+	if u.state.ErrorMessage != "" {
+		t.Fatalf("unexpected chooser error: %s", u.state.ErrorMessage)
+	}
+}
+
 func TestMobileSessionLocksAtFiveMinutes(t *testing.T) {
 	t.Parallel()
 

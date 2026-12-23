@@ -238,8 +238,9 @@ These features are product requirements, not “nice to have” ideas.
   `scripts/gitea_release.py`. Release signing fails closed if its required
   secrets are missing. Manually pushed version tags use the same path, and
   rerunning a tagged commit retries release publication.
-- `cosign.pub` at the repo root is the verification key for `checksums.txt.sig`
-  on remediated and future releases: `cosign verify-blob --key cosign.pub --signature checksums.txt.sig checksums.txt`.
+- The release workflow publishes `checksums.txt.sigstore.json` and
+  `checksums.txt.sig`. See [Verify release downloads](docs/release-verification.md)
+  for the trusted key and commands for each format.
 - The private signing key lives outside this repo as the `COSIGN_KEY_B64`
   (base64 of the encrypted `cosign.key`) and `COSIGN_PASSWORD` Gitea Action
   secrets. Rotate by generating a fresh `cosign generate-key-pair`, updating

@@ -750,6 +750,8 @@ func (u *ui) layout(gtx layout.Context) layout.Dimensions {
 		layout.Expanded(u.phoneHeaderMenus),
 		layout.Stacked(u.statusToast),
 	)
+	// Startup focus must not linger if the path editor wasn't laid out.
+	u.requestStartupVaultPathFocus = false
 	// Entry rows and reveal controls also handle clicks while being laid out.
 	if u.entryCopyAwaitingLayout == nil {
 		u.consumeEntrySelectionCopy(gtx, selectionCopy)

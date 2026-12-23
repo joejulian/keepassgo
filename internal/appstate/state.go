@@ -89,6 +89,10 @@ type CreateableSession interface {
 	Create(vault.Model, vault.MasterKey) error
 }
 
+type localVaultCreator interface {
+	CreateLocal(string, vault.MasterKey, vault.SecuritySettings, bool) (string, error)
+}
+
 type OpenableSession interface {
 	CurrentSession
 	Open(string, vault.MasterKey) error
@@ -1384,10 +1388,28 @@ func (s *State) CreateVault(key vault.MasterKey) error {
 		return err
 	}
 
+	s.resetCreatedVaultState()
+	return nil
+}
+
+// CreateLocalVault activates a newly persisted vault and returns its actual path.
+func (s *State) CreateLocalVault(path string, key vault.MasterKey, settings vault.SecuritySettings, useAvailableName bool) (string, error) {
+	session, ok := s.Session.(localVaultCreator)
+	if !ok {
+		return "", fmt.Errorf("session cannot create a local vault")
+	}
+	path, err := session.CreateLocal(path, key, settings, useAvailableName)
+	if err != nil {
+		return "", err
+	}
+	s.resetCreatedVaultState()
+	return path, nil
+}
+
+func (s *State) resetCreatedVaultState() {
 	s.CurrentPath = nil
 	s.SelectedEntryID = ""
 	s.Dirty = false
-	return nil
 }
 
 func (s *State) OpenVault(path string, key vault.MasterKey) error {
