@@ -1390,9 +1390,6 @@ func (u *ui) handleAttachmentAndCopyClicks(gtx layout.Context) {
 	for u.generatePassword.Clicked(gtx) {
 		u.runAction("generate password", u.generatePasswordAction)
 	}
-	for u.restoreHistory.Clicked(gtx) {
-		u.runAction("restore history", u.restoreSelectedHistoryAction)
-	}
 }
 
 func (u *ui) handleGroupClicks(gtx layout.Context) {
@@ -1412,6 +1409,7 @@ func (u *ui) handleGroupClicks(gtx layout.Context) {
 	}
 	for u.toggleHistory.Clicked(gtx) {
 		u.historyHidden = !u.historyHidden
+		u.historyView = nil
 		u.saveUIPreferences()
 	}
 	for u.renameGroup.Clicked(gtx) {
@@ -1487,7 +1485,6 @@ func (u *ui) handleEntryInputUpdates(gtx layout.Context) entrySelectionCopy {
 	var selectionCopy entrySelectionCopy
 	editors := []*widget.Editor{
 		&u.entryID,
-		&u.historyIndex,
 	}
 	editors = append(editors, u.draftSelectionEditors()...)
 	editors = append(editors, u.viewSelectionEditors()...)

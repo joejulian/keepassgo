@@ -5,7 +5,6 @@ import (
 	"maps"
 	"os"
 	"slices"
-	"strconv"
 	"strings"
 
 	"gioui.org/widget"
@@ -206,33 +205,6 @@ func (u *ui) currentCustomFields() (map[string]string, error) {
 		return nil, nil
 	}
 	return fields, nil
-}
-
-func (u *ui) visibleHistory() []vault.Entry {
-	item, ok := u.selectedEntry()
-	if !ok || len(item.History) == 0 {
-		return nil
-	}
-	return append([]vault.Entry(nil), item.History...)
-}
-
-func (u *ui) selectedHistoryEntry() (vault.Entry, bool) {
-	history := u.visibleHistory()
-	if u.selectedHistoryIndex < 0 || u.selectedHistoryIndex >= len(history) {
-		return vault.Entry{}, false
-	}
-	return history[u.selectedHistoryIndex], true
-}
-
-func (u *ui) selectHistoryVersion(index int) error {
-	history := u.visibleHistory()
-	if index < 0 || index >= len(history) {
-		return fmt.Errorf("history index %d out of range", index)
-	}
-
-	u.selectedHistoryIndex = index
-	u.historyIndex.SetText(strconv.Itoa(index))
-	return nil
 }
 
 func (u *ui) saveEntryAction() error {
@@ -448,37 +420,6 @@ func (u *ui) removeAttachmentAction() error {
 	u.loadSelectedEntryIntoEditor()
 	u.filter()
 	return nil
-}
-
-func (u *ui) restoreSelectedHistoryAction() error {
-	if u.hasUnsavedEntryChanges() {
-		return fmt.Errorf("save or cancel the entry draft before restoring a version")
-	}
-	index, err := u.selectedHistoryVersionIndex()
-	if err != nil {
-		return err
-	}
-	if err := u.state.RestoreSelectedEntryVersion(index); err != nil {
-		return err
-	}
-	u.loadSelectedEntryIntoEditor()
-	u.filter()
-	return nil
-}
-
-func (u *ui) selectedHistoryVersionIndex() (int, error) {
-	text := strings.TrimSpace(u.historyIndex.Text())
-	if text != "" {
-		index, err := strconv.Atoi(text)
-		if err != nil {
-			return 0, fmt.Errorf("invalid history index: %w", err)
-		}
-		return index, nil
-	}
-	if u.selectedHistoryIndex >= 0 {
-		return u.selectedHistoryIndex, nil
-	}
-	return 0, fmt.Errorf("no history version selected")
 }
 
 func (u *ui) copySelectedFieldAction(target clipboard.Target) error {

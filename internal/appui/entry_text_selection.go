@@ -22,7 +22,7 @@ type entryEditors struct {
 	entryNotes, entryTags, entryPath, passwordProfile           widget.Editor
 	detailTitle, detailPath, detailUsername, detailURL          widget.Editor
 	detailTags, detailNotes, detailPasswordSelection            widget.Editor
-	historyIndex, attachmentName, attachmentPath                widget.Editor
+	attachmentName, attachmentPath                              widget.Editor
 	exportAttachmentPath                                        widget.Editor
 	detailCustomFields                                          map[string]*widget.Editor
 	customFieldKeys, customFieldValues                          []*widget.Editor
@@ -46,7 +46,6 @@ func newEntryEditors() *entryEditors {
 		detailTags:              widget.Editor{SingleLine: true, ReadOnly: true},
 		detailNotes:             widget.Editor{ReadOnly: true},
 		detailPasswordSelection: widget.Editor{ReadOnly: true},
-		historyIndex:            widget.Editor{SingleLine: true},
 		attachmentName:          widget.Editor{SingleLine: true},
 		attachmentPath:          widget.Editor{SingleLine: true},
 		exportAttachmentPath:    widget.Editor{SingleLine: true},
@@ -68,14 +67,14 @@ func (u *ui) rotateEntryEditors() {
 	for _, editor := range u.viewSelectionEditors() {
 		u.retireEntryEditor(editor)
 	}
-	for _, editor := range []*widget.Editor{&u.entryID, &u.historyIndex, &u.attachmentName, &u.attachmentPath, &u.exportAttachmentPath} {
+	for _, editor := range []*widget.Editor{&u.entryID, &u.attachmentName, &u.attachmentPath, &u.exportAttachmentPath} {
 		u.retireEntryEditor(editor)
 	}
 	u.entryEditors = newEntryEditors()
 	u.passwordProfile.SetText(profile)
 	u.resetPasswordPeek()
 	u.clearGeneratedPasswordDraft()
-	u.selectedHistoryIndex = -1
+	u.historyView = nil
 	u.entryEditorSnapshot = vault.Entry{}
 	u.updateEntrySelectionOptions()
 }

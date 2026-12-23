@@ -4502,11 +4502,17 @@ func TestUIRestoresSelectedEntryHistoryVersion(t *testing.T) {
 	u.filter()
 	u.state.SelectedEntryID = "vault-console"
 	u.loadSelectedEntryIntoEditor()
-	u.historyIndex.SetText("0")
-
-	if err := u.restoreSelectedHistoryAction(); err != nil {
-		t.Fatalf("restoreSelectedHistoryAction() error = %v", err)
+	u.historyHidden = false
+	u.handleHistoryClicks(layout.Context{})
+	u.historyView.versions[0].Click()
+	u.handleHistoryClicks(layout.Context{})
+	u.historyView.selection.restore.Click()
+	u.handleHistoryClicks(layout.Context{})
+	if entry, ok := u.selectedEntry(); !ok || entry.Password != "bellagio-pass-2" || u.state.Dirty {
+		t.Fatal("requesting Version 0 of Vault Console changed the vault before confirmation")
 	}
+	u.historyView.selection.prompt.confirm.Click()
+	u.handleHistoryClicks(layout.Context{})
 	u.filter()
 	if entry, ok := u.selectedEntry(); !ok || entry.Password != "bellagio-pass-1" {
 		t.Fatalf("selectedEntry() = %#v, want restored password bellagio-pass-1", entry)
@@ -4554,7 +4560,9 @@ func TestUISelectingEntryHistoryVersionTracksSelectedVersion(t *testing.T) {
 	u.state.SelectedEntryID = "vault-console"
 	u.loadSelectedEntryIntoEditor()
 
-	history := u.visibleHistory()
+	u.historyHidden = false
+	u.handleHistoryClicks(layout.Context{})
+	history := u.historyView.history
 	if len(history) != 2 {
 		t.Fatalf("len(visibleHistory()) = %d, want 2", len(history))
 	}
@@ -4562,14 +4570,13 @@ func TestUISelectingEntryHistoryVersionTracksSelectedVersion(t *testing.T) {
 		t.Fatalf("visibleHistory()[1].Notes = %q, want %q", history[1].Notes, "oldest token")
 	}
 
-	if err := u.selectHistoryVersion(1); err != nil {
-		t.Fatalf("selectHistoryVersion(1) error = %v", err)
+	u.historyView.versions[1].Click()
+	u.handleHistoryClicks(layout.Context{})
+	selection := u.historyView.selection
+	if selection == nil || selection.index != 1 {
+		t.Fatal("selecting Version 1 did not select the oldest version")
 	}
-
-	selected, ok := u.selectedHistoryEntry()
-	if !ok {
-		t.Fatal("selectedHistoryEntry() ok = false, want true")
-	}
+	selected := history[selection.index]
 	if selected.Password != "bellagio-pass-0" {
 		t.Fatalf("selectedHistoryEntry().Password = %q, want %q", selected.Password, "bellagio-pass-0")
 	}

@@ -34,7 +34,6 @@ const (
 	detailFieldPasswordProfile = editormodel.FieldPasswordProfile
 	detailFieldNotes           = editormodel.FieldNotes
 	detailFieldFields          = editormodel.FieldFields
-	detailFieldHistoryIndex    = editormodel.FieldHistoryIndex
 )
 
 const (
@@ -277,8 +276,6 @@ func (u *ui) detailFieldEditor(name string) *widget.Editor {
 		return &u.passwordProfile
 	case detailFieldNotes:
 		return &u.entryNotes
-	case detailFieldHistoryIndex:
-		return &u.historyIndex
 	default:
 		return nil
 	}

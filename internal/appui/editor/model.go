@@ -15,7 +15,6 @@ const (
 	FieldPasswordProfile Field = "password-profile"
 	FieldNotes           Field = "notes"
 	FieldFields          Field = "fields"
-	FieldHistoryIndex    Field = "history-index"
 )
 
 func Label(field Field) string {
@@ -40,8 +39,6 @@ func Label(field Field) string {
 		return "Notes"
 	case FieldFields:
 		return "Custom Fields"
-	case FieldHistoryIndex:
-		return "History Index"
 	default:
 		return strings.ReplaceAll(string(field), "-", " ")
 	}
@@ -59,6 +56,5 @@ func FocusOrder() []Field {
 		FieldPasswordProfile,
 		FieldNotes,
 		FieldFields,
-		FieldHistoryIndex,
 	}
 }
