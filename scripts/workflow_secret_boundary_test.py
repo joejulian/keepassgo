@@ -373,9 +373,9 @@ def main() -> None:
 
     installer = Path("scripts/install_cosign.sh").read_text(encoding="utf-8")
     required_cosign_pins = {
-        "cosign_version='v2.6.3'",
-        "cosign_linux_amd64_sha256='7c78a7f2efc00088bd788a758db6e0928e79f3e0eb83eb5d3c499ed98da4c4f4'",
-        "cosign_linux_arm64_sha256='b7c23659a50a59fd8eec44b87188e9062157d0c87796cac7b38727e5390c4917'",
+        "cosign_version='v2.6.6'",
+        "cosign_linux_amd64_sha256='5fa3aa8eb78b8bdb29f129ee080a7581b411fa2240e270174f8b0ce18ef78905'",
+        "cosign_linux_arm64_sha256='542d347f063b024a68bdf6f84927f5093b9684c843021a04b0ecdf2fef9e39d7'",
         "--retry-all-errors",
         "--retry 5",
     }
