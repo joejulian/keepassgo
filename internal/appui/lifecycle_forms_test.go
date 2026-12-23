@@ -46,6 +46,23 @@ func TestVaultPathEditorStaysAvailableBetweenKeystrokes(t *testing.T) {
 	}
 }
 
+func TestLocalVaultOpenGuidanceMatchesPlatformPicker(t *testing.T) {
+	for _, tc := range []struct {
+		goos   string
+		picker bool
+		want   string
+	}{
+		{goos: "android", picker: true, want: "pick a .kdbx file"},
+		{goos: "android", picker: false, want: "enter a .kdbx path"},
+		{goos: "linux", picker: true, want: "enter a .kdbx path"},
+	} {
+		msg := localVaultOpenMessage(tc.goos, tc.picker)
+		if !strings.Contains(msg, tc.want) {
+			t.Errorf("open guidance for %s, picker=%t = %q; want %q", tc.goos, tc.picker, msg, tc.want)
+		}
+	}
+}
+
 func TestLabeledMultilineEditorUsesBoundedViewport(t *testing.T) {
 	u := newUIWithSession("phone", &session.Manager{})
 	editor := widget.Editor{SingleLine: false}

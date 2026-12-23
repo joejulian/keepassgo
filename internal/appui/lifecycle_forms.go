@@ -52,8 +52,7 @@ func (u *ui) lifecycleControls(gtx layout.Context) layout.Dimensions {
 		}),
 		layout.Rigid(layout.Spacer{Height: unit.Dp(4)}.Layout),
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-			message := "Choose a recent vault or enter a .kdbx path, then unlock it. Remote sync attaches to that local vault after it opens."
-			lbl := material.Label(u.theme, unit.Sp(14), message)
+			lbl := material.Label(u.theme, unit.Sp(14), localVaultOpenMessage(runtime.GOOS, u.fileExplorer != nil))
 			lbl.Color = accentColor
 			return lbl.Layout(gtx)
 		}),
@@ -150,6 +149,12 @@ func (u *ui) lifecycleImportSharedVaultButton(gtx layout.Context, busy, showLoca
 }
 
 func (u *ui) lifecycleVaultPathSelector(gtx layout.Context, busy bool, selectedLocalPath string) layout.Dimensions {
+	if supportsSharedVaultImport(runtime.GOOS) && u.fileExplorer != nil {
+		if busy || selectedLocalPath != "" {
+			return layout.Dimensions{}
+		}
+		return tonedButton(gtx, u.theme, &u.pickVaultPath, "Choose File")
+	}
 	switch {
 	case busy:
 		return labeledEditorHelp(u.theme, "Vault Path", localVaultPathHelp(), &u.vaultPath, false)(gtx)
@@ -158,6 +163,13 @@ func (u *ui) lifecycleVaultPathSelector(gtx layout.Context, busy bool, selectedL
 	default:
 		return layout.Dimensions{}
 	}
+}
+
+func localVaultOpenMessage(goos string, pickerAvailable bool) string {
+	if supportsSharedVaultImport(goos) && pickerAvailable {
+		return "Choose a recent vault or pick a .kdbx file, then unlock it. Remote sync attaches to that local vault after it opens."
+	}
+	return "Choose a recent vault or enter a .kdbx path, then unlock it. Remote sync attaches to that local vault after it opens."
 }
 
 func (u *ui) lifecycleControlsFooter(gtx layout.Context, busy bool, selectedLocalPath string) layout.Dimensions {
