@@ -2,6 +2,7 @@ package vault
 
 import (
 	"bytes"
+	"reflect"
 	"slices"
 	"testing"
 
@@ -84,6 +85,26 @@ func TestApplySecuritySettingsPreservesRequestedChoicesAcrossSave(t *testing.T) 
 	got := DetectSecuritySettings(reloadedConfig)
 	if got.Cipher != CipherAES256 || got.KDF != KDFAES {
 		t.Fatalf("DetectSecuritySettings() = %#v, want aes256/aes-kdf", got)
+	}
+}
+
+func TestApplyCipherChangeDoesNotResetArgon2id(t *testing.T) {
+	config, err := NewSecurityConfig(SecuritySettings{})
+	if err != nil {
+		t.Fatalf("NewSecurityConfig(Bellagio) error = %v", err)
+	}
+	kdf := config.Header.FileHeaders.KdfParameters
+	kdf.UUID = gokeepasslib.KdfArgon2id
+	kdf.Iterations++
+	kdf.Memory *= 2
+	kdf.Parallelism = 2
+	updated, err := ApplySecuritySettings(config, SecuritySettings{Cipher: CipherAES256, KDF: KDFArgon2})
+	if err != nil {
+		t.Fatalf("ApplySecuritySettings(Bellagio cipher only) error = %v", err)
+	}
+	if got := updated.Header.FileHeaders; !slices.Equal(got.CipherID, gokeepasslib.CipherAES) ||
+		!reflect.DeepEqual(got.KdfParameters, kdf) {
+		t.Error("cipher-only update did not retain the complete Argon2id configuration")
 	}
 }
 

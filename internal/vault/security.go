@@ -34,16 +34,17 @@ func DetectSecuritySettings(config *KDBXConfig) SecuritySettings {
 	if slices.Equal(config.Header.FileHeaders.CipherID, gokeepasslib.CipherAES) {
 		settings.Cipher = CipherAES256
 	}
-	if config.Header.FileHeaders.KdfParameters != nil &&
-		(slices.Equal(config.Header.FileHeaders.KdfParameters.UUID, gokeepasslib.KdfAES3) ||
-			slices.Equal(config.Header.FileHeaders.KdfParameters.UUID, gokeepasslib.KdfAES4)) {
+	if !config.Header.IsKdbx4() ||
+		(config.Header.FileHeaders.KdfParameters != nil &&
+			(slices.Equal(config.Header.FileHeaders.KdfParameters.UUID, gokeepasslib.KdfAES3) ||
+				slices.Equal(config.Header.FileHeaders.KdfParameters.UUID, gokeepasslib.KdfAES4))) {
 		settings.KDF = KDFAES
 	}
 	return settings
 }
 
 func NewSecurityConfig(settings SecuritySettings) (*KDBXConfig, error) {
-	db := gokeepasslib.NewDatabase(gokeepasslib.WithDatabaseKDBXVersion4())
+	db := gokeepasslib.NewDatabase(gokeepasslib.WithDatabaseKDBXVersion40())
 	config := &KDBXConfig{
 		Header:      cloneHeader(db.Header),
 		InnerHeader: cloneInnerHeader(db.Content.InnerHeader),
@@ -56,49 +57,56 @@ func ApplySecuritySettings(config *KDBXConfig, settings SecuritySettings) (*KDBX
 		return NewSecurityConfig(settings)
 	}
 	out := cloneKDBXConfig(config)
-	if out.Header.FileHeaders.KdfParameters == nil {
-		defaults := gokeepasslib.NewDatabase(gokeepasslib.WithDatabaseKDBXVersion4())
-		out.Header.FileHeaders.KdfParameters = cloneHeader(defaults.Header).FileHeaders.KdfParameters
-	}
-	switch settings.Cipher {
-	case "", CipherChaCha20:
-		out.Header.FileHeaders.CipherID = slices.Clone(gokeepasslib.CipherChaCha20)
-		out.Header.FileHeaders.EncryptionIV = randomBytes(12)
-	case CipherAES256:
-		out.Header.FileHeaders.CipherID = slices.Clone(gokeepasslib.CipherAES)
-		out.Header.FileHeaders.EncryptionIV = randomBytes(16)
-	default:
-		return nil, fmt.Errorf("unsupported cipher %q", settings.Cipher)
-	}
-
-	var salt [32]byte
-	copy(salt[:], randomBytes(32))
-	switch settings.KDF {
-	case "", KDFArgon2:
-		defaults := gokeepasslib.NewDatabase(gokeepasslib.WithDatabaseKDBXVersion4())
-		kdf := defaults.Header.FileHeaders.KdfParameters
-		out.Header.FileHeaders.KdfParameters = &gokeepasslib.KdfParameters{
-			UUID:        slices.Clone(gokeepasslib.KdfArgon2),
-			Rounds:      kdf.Rounds,
-			Salt:        salt,
-			Parallelism: kdf.Parallelism,
-			Memory:      kdf.Memory,
-			Iterations:  kdf.Iterations,
-			Version:     kdf.Version,
+	// UI controls describe families, not the full configuration. A matching
+	// selection must not replace an imported variant or its tuning.
+	current := DetectSecuritySettings(config)
+	if settings.Cipher != "" && settings.Cipher != current.Cipher {
+		if err := applyCipher(out.Header.FileHeaders, settings.Cipher); err != nil {
+			return nil, err
 		}
+	}
+	if settings.KDF != "" && settings.KDF != current.KDF {
+		if !out.Header.IsKdbx4() {
+			return nil, fmt.Errorf("changing the KDF requires a KDBX 4 vault")
+		}
+		if err := applyKDF(out.Header.FileHeaders, settings.KDF); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
+func applyCipher(header *gokeepasslib.FileHeaders, cipher string) error {
+	switch cipher {
+	case CipherChaCha20:
+		header.CipherID = slices.Clone(gokeepasslib.CipherChaCha20)
+		header.EncryptionIV = randomBytes(12)
+	case CipherAES256:
+		header.CipherID = slices.Clone(gokeepasslib.CipherAES)
+		header.EncryptionIV = randomBytes(16)
+	default:
+		return fmt.Errorf("unsupported cipher %q", cipher)
+	}
+	return nil
+}
+
+func applyKDF(header *gokeepasslib.FileHeaders, kdf string) error {
+	switch kdf {
+	case KDFArgon2:
+		header.KdfParameters = gokeepasslib.NewKDBX4FileHeaders().KdfParameters
 	case KDFAES:
 		// KeePass uses this AES-KDF UUID in both KDBX3 and KDBX4. The
 		// library's KdfAES4 constant is a challenge-response variant that
 		// KeePass and KeePass2Android do not support as ordinary AES-KDF.
-		out.Header.FileHeaders.KdfParameters = &gokeepasslib.KdfParameters{
+		header.KdfParameters = &gokeepasslib.KdfParameters{
 			UUID:   slices.Clone(gokeepasslib.KdfAES3),
 			Rounds: 6000,
-			Salt:   salt,
+			Salt:   [32]byte(randomBytes(32)),
 		}
 	default:
-		return nil, fmt.Errorf("unsupported KDF %q", settings.KDF)
+		return fmt.Errorf("unsupported KDF %q", kdf)
 	}
-	return out, nil
+	return nil
 }
 
 func normalizeAESKDFForInterop(config *KDBXConfig) {

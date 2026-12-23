@@ -11,11 +11,12 @@ import (
 // group path without trustworthy ordering for the two locations.
 var ErrRemoteEntryLocationConflict = errors.New("local and WebDAV entry locations differ without a newer location stamp; align the entry locations before syncing")
 
-// ErrRemoteProfileConflict means both copies define the same profile ID
-// differently, without a trusted shared baseline.
-var ErrRemoteProfileConflict = errors.New("local and WebDAV settings differ for the same remote profile; reconcile the profile settings before syncing")
+// ErrRemoteProfileConflict means the copies made incompatible changes to the
+// same profile, or disagree without a trusted shared baseline.
+var ErrRemoteProfileConflict = errors.New("vaults disagree on a remote profile; reconcile the profile settings before syncing")
 
-func mergeWebDAVPush(local, remote vault.Model) (vault.Model, error) {
+func mergeWebDAVPush(tree vault.GroupMerge) (vault.Model, error) {
+	local, remote := tree.Local, tree.Peer
 	resolved, err := reconcileWebDAVEntries(local, remote)
 	if err != nil {
 		return vault.Model{}, err
@@ -26,10 +27,16 @@ func mergeWebDAVPush(local, remote vault.Model) (vault.Model, error) {
 	}
 	// Reconciliation has already resolved shared entries and preserved both
 	// histories. The ordinary merge handles groups and recycle transitions.
-	return mergePeerModels(resolved, remote), nil
+	return checkedGroupMerge(mergePeerModels(resolved, remote))
 }
 
 func mergeWebDAVPull(base, local, remote vault.Model) (vault.Model, error) {
+	// The saved local cache can contain changes never published to WebDAV.
+	tree, err := vault.ReconcileGroupTrees(base, local, remote, false)
+	if err != nil {
+		return vault.Model{}, err
+	}
+	base, local, remote = tree.Base, tree.Local, tree.Peer
 	resolved, err := reconcileWebDAVEntries(local, remote)
 	if err != nil {
 		return vault.Model{}, err
@@ -38,7 +45,7 @@ func mergeWebDAVPull(base, local, remote vault.Model) (vault.Model, error) {
 	if err != nil {
 		return vault.Model{}, err
 	}
-	return mergeModels(base, resolved, remote), nil
+	return checkedGroupMerge(mergeModels(base, resolved, remote))
 }
 
 func reconcileWebDAVEntries(local, remote vault.Model) (vault.Model, error) {
@@ -73,18 +80,11 @@ func reconcileWebDAVEntrySet(local, remote []vault.Entry) ([]vault.Entry, error)
 func remoteWithReconciledData(remote, resolved vault.Model) (vault.Model, error) {
 	// The last local save is not the last common WebDAV revision. Only
 	// combine profiles that agree or are present on just one side.
-	remote.RemoteProfiles = slices.Clone(remote.RemoteProfiles)
-	for _, profile := range resolved.RemoteProfiles {
-		existing, err := remote.RemoteProfileByID(profile.ID)
-		switch {
-		case errors.Is(err, vault.ErrRemoteProfileNotFound):
-			remote.RemoteProfiles = append(remote.RemoteProfiles, profile)
-		case err != nil:
-			return vault.Model{}, err
-		case existing != profile:
-			return vault.Model{}, ErrRemoteProfileConflict
-		}
+	profiles, err := mergeRemoteProfiles(nil, resolved.RemoteProfiles, remote.RemoteProfiles, false)
+	if err != nil {
+		return vault.Model{}, err
 	}
+	remote.RemoteProfiles = profiles
 	remote.Entries = copyResolvedEntries(remote.Entries, resolved.Entries)
 	remote.Templates = copyResolvedEntries(remote.Templates, resolved.Templates)
 	remote.RecycleBin = copyResolvedEntries(remote.RecycleBin, resolved.RecycleBin)
@@ -119,9 +119,7 @@ func reconcileWebDAVEntry(local, remote vault.Entry) (vault.Entry, error) {
 	if entryAncestry(remote, local) > entryAncestry(local, remote) {
 		head, peer = remote, local
 	}
-	head = mergeConflictedEntry(head, peer)
-	head.Path, head.LocationChangedAt = location.Path, location.LocationChangedAt
-	return head, nil
+	return mergeConflictedEntry(head, peer).WithLocationFrom(location), nil
 }
 
 type ancestry int

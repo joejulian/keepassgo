@@ -1870,7 +1870,9 @@ func TestDeleteCurrentGroupMovesToParentAndMarksDirty(t *testing.T) {
 	t.Parallel()
 
 	model := testVaultModel()
-	model.CreateGroup([]string{"Root"}, "Finance")
+	if err := model.CreateGroup([]string{"Root"}, "Finance"); err != nil {
+		t.Fatal(err)
+	}
 	sess := &mutableStubSession{model: model}
 	state := State{
 		Session:     sess,
@@ -2023,7 +2025,9 @@ func TestDeleteCurrentGroupRemovesItNavigatesToParentAndMarksDirty(t *testing.T)
 	t.Parallel()
 
 	model := testVaultModel()
-	model.CreateGroup([]string{"Root"}, "Finance")
+	if err := model.CreateGroup([]string{"Root"}, "Finance"); err != nil {
+		t.Fatal(err)
+	}
 	sess := &mutableStubSession{model: model}
 	state := State{
 		Session:     sess,
@@ -2090,7 +2094,9 @@ func TestMoveCurrentGroupMovesHierarchyAndMarksDirty(t *testing.T) {
 			{ID: "vault-console", Title: "Vault Console", Path: []string{"Root", "Internet"}},
 		},
 	}
-	model.CreateGroup([]string{"Root", "Internet"}, "Infrastructure")
+	if err := model.CreateGroup([]string{"Root", "Internet"}, "Infrastructure"); err != nil {
+		t.Fatal(err)
+	}
 
 	session := &mutableStubSession{model: model}
 	state := State{

@@ -3,13 +3,19 @@ package vault
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/tobischo/gokeepasslib/v3"
 )
 
 var ErrEntryNotFound = errors.New("entry not found")
 var ErrGroupNotEmpty = errors.New("group is not empty")
+var ErrGroupAlreadyExists = errors.New("destination group already exists")
+var ErrGroupAnchor = errors.New("cannot move, rename, or delete a vault section root")
+var ErrReservedGroupPath = errors.New("group path belongs to another vault section")
 var ErrRemoteProfileNotFound = errors.New("remote profile not found")
 
 type RemoteBackend string
@@ -39,6 +45,7 @@ type Entry struct {
 	History           []Entry
 	Path              []string
 	LocationChangedAt time.Time
+	kdbxMetadata      *entryKDBXMetadata
 }
 
 type SearchResult struct {
@@ -55,6 +62,12 @@ type Model struct {
 	RootGroupName  string
 	TemplatesPath  []string
 	RecycleBinPath []string
+	// Root-relative group records, copied on write. Identity follows the
+	// record when a group is moved, not the old path or session config.
+	groupRecords map[string]groupRecord
+	// KDBX deletion evidence can rule out independent-folder matching.
+	// It does not authorize a deletion during synchronization.
+	deletedObjects map[gokeepasslib.UUID]time.Time
 }
 
 // Clone returns a deep copy whose entries and collection storage can be
@@ -65,6 +78,10 @@ func (m Model) Clone() Model {
 	clone.Templates = cloneHistory(m.Templates)
 	clone.RecycleBin = cloneHistory(m.RecycleBin)
 	clone.RemoteProfiles = slices.Clone(m.RemoteProfiles)
+	clone.TemplatesPath = slices.Clone(m.TemplatesPath)
+	clone.RecycleBinPath = slices.Clone(m.RecycleBinPath)
+	clone.groupRecords = maps.Clone(m.groupRecords)
+	clone.deletedObjects = maps.Clone(m.deletedObjects)
 	if len(m.Groups) == 0 {
 		clone.Groups = nil
 		return clone
@@ -343,6 +360,7 @@ func (m *Model) UpsertEntry(entry Entry) {
 
 		previous := cloneEntry(m.Entries[i])
 		previous.History = nil
+		entry.kdbxMetadata = keepEntryMetadata(entry, previous)
 		if entry.LocationChangedAt.IsZero() {
 			entry.LocationChangedAt = previous.LocationChangedAt
 		}
@@ -417,6 +435,7 @@ func (m *Model) UpsertTemplate(entry Entry) {
 			continue
 		}
 
+		entry.kdbxMetadata = keepEntryMetadata(entry, m.Templates[i])
 		m.Templates[i] = cloneEntry(entry)
 		return
 	}
@@ -460,6 +479,9 @@ func (m *Model) RestoreEntry(id string) error {
 		}
 
 		entry := cloneEntry(m.RecycleBin[i])
+		if err := m.ValidateEntryPath(entry.Path); err != nil {
+			return err
+		}
 		entry.LocationChangedAt = nextLocationChanged(entry.LocationChangedAt)
 		m.Entries = append(m.Entries, entry)
 		m.RecycleBin = append(m.RecycleBin[:i], m.RecycleBin[i+1:]...)
@@ -476,6 +498,9 @@ func (m *Model) InstantiateTemplate(templateID string, overrides Entry) (Entry, 
 		}
 
 		entry := mergeEntryTemplate(m.Templates[i], overrides)
+		if err := m.ValidateEntryPath(entry.Path); err != nil {
+			return Entry{}, err
+		}
 		m.UpsertEntry(entry)
 		return cloneEntry(entry), nil
 	}
@@ -526,33 +551,55 @@ func (m *Model) RestoreEntryVersion(id string, historyIndex int) error {
 	return ErrEntryNotFound
 }
 
-func (m *Model) CreateGroup(parent []string, name string) {
-	groupPath := append([]string(nil), parent...)
-	for _, part := range splitGroupPath(name) {
+func (m *Model) CreateGroup(parent []string, name string) error {
+	parts := splitGroupPath(name)
+	if len(parts) == 0 {
+		return nil
+	}
+	updated := *m
+	if updated.HasGroupRoot() && len(parent) > 0 {
+		updated.initSpecialPathForEdit(parent[0])
+	}
+	destination := append(clonePath(parent), parts...)
+	if err := updated.validateGroupEditPath(destination, updated.groupEditSection(parent)); err != nil {
+		return err
+	}
+	updated.Groups = slices.Clone(updated.Groups)
+	groupPath := clonePath(updated.groupEditPath(parent))
+	for _, part := range parts {
 		groupPath = append(groupPath, part)
-		if groupPathExists(m.Groups, groupPath) {
+		groupPath = updated.groupEditPath(groupPath)
+		if groupPathExists(updated.Groups, groupPath) {
+			groupPath = clonePath(groupPath)
 			continue
 		}
-		m.Groups = append(m.Groups, append([]string(nil), groupPath...))
+		updated.Groups = append(updated.Groups, clonePath(groupPath))
 	}
+	updated.refreshGroupRecords()
+	*m = updated
+	return nil
 }
 
 func (m *Model) RenameGroup(path []string, newName string) error {
 	if len(path) == 0 {
 		return ErrEntryNotFound
 	}
-
-	newPath := append(append([]string(nil), path[:len(path)-1]...), newName)
-	if !m.repathGroup(path, newPath) {
-		return ErrEntryNotFound
+	if err := m.validateGroupSource(path); err != nil {
+		return err
 	}
-	return nil
+
+	path = m.groupEditPath(path)
+	newPath := append(clonePath(path[:len(path)-1]), newName)
+	return m.repathGroup(path, newPath)
 }
 
 func (m *Model) MoveEntry(id string, path []string) error {
 	for i := range m.Entries {
 		if m.Entries[i].ID != id {
 			continue
+		}
+		if err := m.ValidateEntryPath(path); err != nil {
+			return err
 		}
 		if slices.Equal(m.Entries[i].Path, path) {
 			return nil
@@ -568,47 +615,78 @@ func (m *Model) MoveGroup(path, parent []string) error {
 	if len(path) == 0 {
 		return ErrEntryNotFound
 	}
-	if hasPathPrefix(parent, path) {
-		return ErrEntryNotFound
+	if err := m.validateGroupSource(path); err != nil {
+		return err
 	}
-
+	destination := append(clonePath(parent), path[len(path)-1])
+	if err := m.validateGroupEditPath(destination, m.groupEditSection(path)); err != nil {
+		return err
+	}
+	path, parent = m.groupEditPath(path), m.groupEditPath(parent)
 	groupName := path[len(path)-1]
-	newPath := append(append([]string(nil), parent...), groupName)
-	if !m.repathGroup(path, newPath) {
-		return ErrEntryNotFound
-	}
-	if !groupPathExists(m.Groups, newPath) {
-		m.Groups = append(m.Groups, append([]string(nil), newPath...))
-	}
-	return nil
+	return m.repathGroup(path, append(clonePath(parent), groupName))
 }
 
-func (m *Model) repathGroup(path, newPath []string) bool {
-	changed := !slices.Equal(path, newPath)
-	found := false
-	for _, collection := range [][]Entry{m.Entries, m.Templates} {
-		for i := range collection {
-			entry := &collection[i]
-			if !hasPathPrefix(entry.Path, path) {
-				continue
-			}
-			found = true
-			if changed {
-				entry.Path = append(slices.Clone(newPath), entry.Path[len(path):]...)
-				entry.LocationChangedAt = nextLocationChanged(entry.LocationChangedAt)
-			}
-		}
+func (m *Model) repathGroup(path, newPath []string) error {
+	if m.isGroupAnchor(path) {
+		return ErrGroupAnchor
 	}
+	if m.groupEditSection(path) != m.groupEditSection(newPath) {
+		return fmt.Errorf("cannot move a group between vault sections")
+	}
+	from, to := m.persistedGroupPath(path), m.persistedGroupPath(newPath)
+	if !m.groupPathInUse(from) {
+		return ErrEntryNotFound
+	}
+	if slices.Equal(from, to) {
+		return nil
+	}
+	if hasPathPrefix(to, from) || m.groupPathInUse(to) {
+		return ErrGroupAlreadyExists
+	}
+	if err := m.validateGroupEditPath(newPath, m.groupEditSection(path)); err != nil {
+		return err
+	}
+	m.recordGroupRepath(path, newPath)
+	m.repathGroupEntries(path, newPath)
+	m.Groups = slices.Clone(m.Groups)
 	for i, group := range m.Groups {
-		if !hasPathPrefix(group, path) {
-			continue
-		}
-		found = true
-		if changed {
+		if hasPathPrefix(group, path) {
 			m.Groups[i] = append(slices.Clone(newPath), group[len(path):]...)
 		}
 	}
-	return found
+	if !groupPathExists(m.Groups, newPath) {
+		m.Groups = append(m.Groups, clonePath(newPath))
+	}
+	m.refreshGroupRecords()
+	return nil
+}
+
+func (m *Model) repathGroupEntries(path, newPath []string) {
+	// An entry did not move relative to its parent UUID. Only legacy,
+	// identity-free models have to use entry timestamps for group moves.
+	stampEntries := m.groupRecords == nil
+	switch m.groupEditSection(path) {
+	case groupCollectionTemplates:
+		m.Templates = repathEntries(m.Templates, path, newPath, stampEntries)
+	case groupCollectionRecycleBin:
+		m.repathRecycleEntries(path, newPath)
+	default:
+		m.Entries = repathEntries(m.Entries, path, newPath, stampEntries)
+	}
+}
+
+func repathEntries(entries []Entry, path, newPath []string, stampEntries bool) []Entry {
+	out := slices.Clone(entries)
+	for i, entry := range out {
+		if hasPathPrefix(entry.Path, path) {
+			out[i].Path = append(clonePath(newPath), entry.Path[len(path):]...)
+			if stampEntries {
+				out[i].LocationChangedAt = nextLocationChanged(entry.LocationChangedAt)
+			}
+		}
+	}
+	return out
 }
 
 func (m *Model) MoveTemplate(id string, path []string) error {
@@ -627,20 +705,28 @@ func (m *Model) MoveTemplate(id string, path []string) error {
 }
 
 func (m *Model) DeleteGroup(path []string) error {
-	for _, entry := range m.Entries {
-		if slices.Equal(entry.Path, path) || hasPathPrefix(entry.Path, path) {
-			return ErrGroupNotEmpty
-		}
+	if err := m.validateGroupSource(path); err != nil {
+		return err
 	}
-	for _, entry := range m.Templates {
-		if slices.Equal(entry.Path, path) || hasPathPrefix(entry.Path, path) {
-			return ErrGroupNotEmpty
-		}
+	path = m.groupEditPath(path)
+	physical := m.persistedGroupPath(path)
+	if m.HasGroupRoot() && len(physical) == 1 {
+		return ErrGroupAnchor
+	}
+	if m.groupHasEntries(physical) || m.hasGroupDescendant(physical) {
+		return ErrGroupNotEmpty
 	}
 
 	for i := range m.Groups {
 		if slices.Equal(m.Groups[i], path) {
+			m.Groups = slices.Clone(m.Groups)
 			m.Groups = append(m.Groups[:i], m.Groups[i+1:]...)
+			if m.groupRecords != nil {
+				record := m.groupRecords[logicalGroupKey(physical[1:])]
+				m.deletedObjects = maps.Clone(m.deletedObjects)
+				m.deletedObjects = rememberDeletion(m.deletedObjects, record.uuid, time.Now().UTC().Truncate(time.Second))
+			}
+			m.refreshGroupRecords()
 			return nil
 		}
 	}

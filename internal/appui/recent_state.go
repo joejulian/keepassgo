@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"gioui.org/widget"
+	"gioui.org/x/explorer"
 	"git.julianfamily.org/keepassgo/internal/appstate"
 	"git.julianfamily.org/keepassgo/internal/autofillcache"
 	"git.julianfamily.org/keepassgo/internal/session"
@@ -428,10 +429,10 @@ func (u *ui) restoreStartupLifecycleTarget() {
 	switch {
 	case hasRemote && strings.TrimSpace(remoteRecord.LocalVaultPath) != "" && (localPath == "" || remoteUsedAt.After(localUsedAt)):
 		u.lifecycleMode = "local"
-		u.vaultPath.SetText(strings.TrimSpace(remoteRecord.LocalVaultPath))
+		u.setSelectedVaultPath(strings.TrimSpace(remoteRecord.LocalVaultPath))
 	case localPath != "":
 		u.lifecycleMode = "local"
-		u.vaultPath.SetText(localPath)
+		u.setSelectedVaultPath(localPath)
 	case hasRemote:
 		u.lifecycleMode = "remote"
 		u.applyRecentRemoteRecord(remoteRecord)
@@ -461,8 +462,13 @@ func (u *ui) latestRecentVault() (string, time.Time) {
 	return "", time.Time{}
 }
 
+func (u *ui) setSelectedVaultPath(path string) {
+	u.selectedLocalVaultPath = strings.TrimSpace(path)
+	u.vaultPath.SetText(path)
+}
+
 func (u *ui) hasSelectedVaultPath() bool {
-	return strings.TrimSpace(u.vaultPath.Text()) != ""
+	return u.selectedLocalVaultPath != "" && u.selectedLocalVaultPath == strings.TrimSpace(u.vaultPath.Text())
 }
 
 func (u *ui) showLocalVaultChooser() bool {
@@ -494,14 +500,14 @@ func (u *ui) switchToLifecycleSelection(mode string) {
 	u.search.SetText("")
 	switch mode {
 	case "remote":
-		u.vaultPath.SetText("")
+		u.setSelectedVaultPath("")
 		u.remoteBaseURL.SetText("")
 		u.remotePath.SetText("")
 		u.remoteUsername.SetText("")
 		u.remotePassword.SetText("")
 		u.selectedRemoteConnection = false
 	default:
-		u.vaultPath.SetText("")
+		u.setSelectedVaultPath("")
 		u.remoteBaseURL.SetText("")
 		u.remotePath.SetText("")
 		u.remoteUsername.SetText("")
@@ -537,7 +543,7 @@ func (u *ui) currentRemoteRecord() recentRemoteRecord {
 func (u *ui) applyRecentRemoteRecord(record recentRemoteRecord) {
 	u.remoteBaseURL.SetText(record.BaseURL)
 	u.remotePath.SetText(record.Path)
-	u.vaultPath.SetText(strings.TrimSpace(record.LocalVaultPath))
+	u.setSelectedVaultPath(strings.TrimSpace(record.LocalVaultPath))
 	u.selectedVaultRemoteProfileID = strings.TrimSpace(record.RemoteProfileID)
 	u.selectedVaultRemoteCredentialEntryID = strings.TrimSpace(record.CredentialEntryID)
 	u.selectedVaultRemoteSyncMode = normalizeUISyncMode(appstate.SyncMode(record.SyncMode))
@@ -1162,7 +1168,7 @@ func (u *ui) materializeCurrentRemoteCache() error {
 	if cachePath == "" {
 		return nil
 	}
-	u.vaultPath.SetText(cachePath)
+	u.setSelectedVaultPath(cachePath)
 	if err := u.state.SaveAs(cachePath); err != nil {
 		return err
 	}
@@ -1203,7 +1209,7 @@ func (u *ui) bootstrapSelectedVaultRemoteBinding(key vault.MasterKey) (appstate.
 	if err := u.state.OpenVault(binding.LocalVaultPath, key); err != nil {
 		return appstate.RemoteBinding{}, appstate.ResolvedRemoteBinding{}, false, err
 	}
-	u.vaultPath.SetText(binding.LocalVaultPath)
+	u.setSelectedVaultPath(binding.LocalVaultPath)
 	u.noteRecentVault(binding.LocalVaultPath)
 	u.restoreRecentVaultGroup(binding.LocalVaultPath)
 
@@ -1582,6 +1588,9 @@ func (u *ui) applyBackgroundResult(result backgroundActionResult) {
 	u.activeBackgroundAction = 0
 	u.loadingMessage = ""
 	u.loadingActionLabel = ""
+	if errors.Is(result.err, explorer.ErrUserDecline) {
+		return
+	}
 	if result.err != nil {
 		u.state.ErrorMessage = u.describeActionError(result.label, result.err)
 		if strings.HasPrefix(result.label, "open ") {

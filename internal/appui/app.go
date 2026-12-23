@@ -466,6 +466,7 @@ type ui struct {
 	syncMenuOpen                         bool
 	mainMenuOpen                         bool
 	selectedRemoteConnection             bool
+	selectedLocalVaultPath               string
 	selectedVaultRemoteProfileID         string
 	selectedVaultRemoteCredentialEntryID string
 	selectedVaultRemoteSyncMode          appstate.SyncMode
@@ -600,13 +601,13 @@ func newUIWithState(mode string, sess appstate.CurrentSession, paths statePaths)
 		},
 		vaultPath:                widget.Editor{SingleLine: true, Submit: false},
 		saveAsPath:               widget.Editor{SingleLine: true, Submit: false},
-		remoteBaseURL:            widget.Editor{SingleLine: true, Submit: false},
-		remotePath:               widget.Editor{SingleLine: true, Submit: false},
+		remoteBaseURL:            widget.Editor{SingleLine: true, InputHint: key.HintURL},
+		remotePath:               widget.Editor{SingleLine: true, InputHint: key.HintURL},
 		remoteUsername:           widget.Editor{SingleLine: true, Submit: false},
 		remotePassword:           widget.Editor{SingleLine: true, Submit: false, Mask: '•', InputHint: key.HintPassword},
 		syncLocalPath:            widget.Editor{SingleLine: true, Submit: false},
-		syncRemoteBaseURL:        widget.Editor{SingleLine: true, Submit: false},
-		syncRemotePath:           widget.Editor{SingleLine: true, Submit: false},
+		syncRemoteBaseURL:        widget.Editor{SingleLine: true, InputHint: key.HintURL},
+		syncRemotePath:           widget.Editor{SingleLine: true, InputHint: key.HintURL},
 		syncRemoteUsername:       widget.Editor{SingleLine: true, Submit: false},
 		syncRemotePassword:       widget.Editor{SingleLine: true, Submit: false, Mask: '•', InputHint: key.HintPassword},
 		masterPassword:           widget.Editor{SingleLine: true, Submit: false, InputHint: key.HintPassword},
@@ -1032,6 +1033,9 @@ func (u *ui) selectedEntry() (entry, bool) {
 		if item.ID == u.state.SelectedEntryID {
 			return item, true
 		}
+	}
+	if item, ok := u.state.SelectedEntryInSection(); ok {
+		return item, true
 	}
 	model, err := u.state.Session.Current()
 	if err != nil {

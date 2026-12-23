@@ -587,7 +587,9 @@ func (s *Server) mutateAuthorizedModel(authorize func() error, mutate func(*vaul
 
 func (s *Server) CreateGroup(ctx context.Context, req *keepassgov1.CreateGroupRequest) (*keepassgov1.CreateGroupResponse, error) {
 	if err := s.mutateAuthorizedVisiblePath(ctx, req.GetParentPath(), apitokens.OperationMutateGroup, func(model *vault.Model, parentPath []string) error {
-		model.CreateGroup(parentPath, req.GetName())
+		if err := model.CreateGroup(parentPath, req.GetName()); err != nil {
+			return status.Error(codes.FailedPrecondition, err.Error())
+		}
 		return nil
 	}); err != nil {
 		return nil, err
@@ -600,6 +602,9 @@ func (s *Server) RenameGroup(ctx context.Context, req *keepassgov1.RenameGroupRe
 		if err := model.RenameGroup(groupPath, req.GetNewName()); err != nil {
 			if errors.Is(err, vault.ErrEntryNotFound) {
 				return status.Error(codes.NotFound, err.Error())
+			}
+			if errors.Is(err, vault.ErrReservedGroupPath) || errors.Is(err, vault.ErrGroupAnchor) {
+				return status.Error(codes.FailedPrecondition, err.Error())
 			}
 			return status.Errorf(codes.Internal, "rename group: %v", err)
 		}
@@ -616,7 +621,7 @@ func (s *Server) DeleteGroup(ctx context.Context, req *keepassgov1.DeleteGroupRe
 			switch {
 			case errors.Is(err, vault.ErrEntryNotFound):
 				return status.Error(codes.NotFound, err.Error())
-			case errors.Is(err, vault.ErrGroupNotEmpty):
+			case errors.Is(err, vault.ErrGroupNotEmpty), errors.Is(err, vault.ErrReservedGroupPath), errors.Is(err, vault.ErrGroupAnchor):
 				return status.Error(codes.FailedPrecondition, err.Error())
 			default:
 				return status.Errorf(codes.Internal, "delete group: %v", err)
@@ -643,6 +648,9 @@ func (s *Server) UpsertEntry(ctx context.Context, req *keepassgov1.UpsertEntryRe
 		return nil, err
 	}
 	if err := s.mutateAuthorizedModel(func() error { return nil }, func(model *vault.Model) error {
+		if err := model.ValidateEntryPath(entry.Path); err != nil {
+			return status.Error(codes.FailedPrecondition, err.Error())
+		}
 		model.UpsertEntry(entry)
 		return nil
 	}); err != nil {
@@ -703,6 +711,9 @@ func (s *Server) RestoreEntry(ctx context.Context, req *keepassgov1.RestoreEntry
 	if err := s.model.RestoreEntry(req.GetId()); err != nil {
 		if errors.Is(err, vault.ErrEntryNotFound) {
 			return nil, status.Error(codes.NotFound, err.Error())
+		}
+		if errors.Is(err, vault.ErrReservedGroupPath) {
+			return nil, status.Error(codes.FailedPrecondition, err.Error())
 		}
 		return nil, status.Errorf(codes.Internal, "restore entry: %v", err)
 	}
@@ -1224,8 +1235,9 @@ func visibleModel(model vault.Model) vault.Model {
 		out.Entries = append(out.Entries, entry)
 	}
 	out.Groups = nil
+	tokenPath := model.NormalizeEntryPath(apitokens.EntryPath)
 	for _, path := range model.Groups {
-		if len(path) >= 2 && path[0] == "Root" && path[1] == "API Tokens" {
+		if hasPathPrefix(tokenPath, model.NormalizeEntryPath(path)) {
 			continue
 		}
 		out.Groups = append(out.Groups, path)
@@ -1545,6 +1557,12 @@ func (s *Server) persistApprovalRule(tokenID string, rule apitokens.PolicyRule) 
 func (s *Server) syncMutationLocked() {
 	if lifecycle, ok := s.lifecycle.(modelReplaceableLifecycle); ok {
 		lifecycle.Replace(s.model)
+		// Replacement can assign identities to groups implied by entry
+		// paths. Feed those records into the next API mutation without
+		// guessing identity by path after a deliberate delete or recreate.
+		if normalized, err := lifecycle.Current(); err == nil {
+			s.model = normalized.Clone()
+		}
 	}
 	if s.notify != nil {
 		s.notify()
