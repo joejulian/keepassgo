@@ -49,14 +49,19 @@ func TestManagerPasskeyEnrollmentAndFullUnlock(t *testing.T) {
 	if err := manager.EnrollPasskey(enrollment, prfOutput); err != nil {
 		t.Fatalf("EnrollPasskey() error = %v", err)
 	}
+	worker := manager.SnapshotForSynchronization()
+	workerKey := bytes.Clone(worker.config.PasskeyVaultKey)
 	if err := manager.Lock(); err != nil {
 		t.Fatalf("Lock() error = %v", err)
 	}
 	if !manager.IsLocked() {
 		t.Fatal("IsLocked() = false after Lock()")
 	}
-	if len(manager.config.PasskeyVaultKey) != 0 {
-		t.Fatal("Lock() retained the passkey vault key in memory")
+	if manager.config != nil {
+		t.Error("Lock() retained the decoded vault config in memory")
+	}
+	if !bytes.Equal(worker.config.PasskeyVaultKey, workerKey) {
+		t.Error("locking the live session changed the key of an in-flight snapshot")
 	}
 
 	options, err := manager.PasskeyUnlockOptions()
@@ -1336,7 +1341,7 @@ func TestSavePreservesOpenedKDBXSecuritySettings(t *testing.T) {
 	t.Parallel()
 
 	key := vault.MasterKey{Password: "correct horse battery staple"}
-	db := gokeepasslib.NewDatabase(gokeepasslib.WithDatabaseKDBXVersion4())
+	db := gokeepasslib.NewDatabase(gokeepasslib.WithDatabaseKDBXVersion40())
 	db.Credentials = gokeepasslib.NewPasswordCredentials(key.Password)
 	db.Content.Root.Groups = []gokeepasslib.Group{
 		{
@@ -1699,6 +1704,15 @@ func TestSynchronizeRemotePreservesOverwrittenRemoteVariantInHistory(t *testing.
 	}
 }
 
+// These merge tests exercise different entries in copies of one group tree.
+// They do not depend on the separate compatibility rule for independent trees.
+func shareTestGroupTree(current, other vault.Model) (vault.Model, vault.Model) {
+	current = current.WithGroupRecords()
+	peer := current.Clone()
+	peer.Entries = other.Entries
+	return current, peer
+}
+
 func TestSynchronizeFromLocalMergesOtherVaultIntoCurrentSource(t *testing.T) {
 	t.Parallel()
 
@@ -1731,6 +1745,7 @@ func TestSynchronizeFromLocalMergesOtherVaultIntoCurrentSource(t *testing.T) {
 		},
 	}
 
+	currentModel, otherModel = shareTestGroupTree(currentModel, otherModel)
 	writeKDBXTestFile(t, currentPath, currentModel, key)
 	writeKDBXTestFile(t, otherPath, otherModel, key)
 
@@ -1785,6 +1800,7 @@ func TestSynchronizeFromLocalBytesMergesOtherVaultIntoCurrentSource(t *testing.T
 		}},
 	}
 
+	currentModel, otherModel = shareTestGroupTree(currentModel, otherModel)
 	writeKDBXTestFile(t, currentPath, currentModel, key)
 	var other bytes.Buffer
 	if err := vault.SaveKDBX(&other, otherModel, key.Password); err != nil {
@@ -1847,6 +1863,7 @@ func TestSynchronizeToLocalWritesMergedVaultToTarget(t *testing.T) {
 		},
 	}
 
+	currentModel, otherModel = shareTestGroupTree(currentModel, otherModel)
 	writeKDBXTestFile(t, currentPath, currentModel, key)
 	writeKDBXTestFile(t, otherPath, otherModel, key)
 
@@ -1893,7 +1910,7 @@ func TestSynchronizeFromLocalPreservesCurrentKeePassTreeIdentity(t *testing.T) {
 		Entries: []vault.Entry{{
 			ID:    "charlie-plan",
 			Title: "Charlie Croker's Plan",
-			Path:  []string{"The Italian Job", "Crew"},
+			Path:  []string{"The Italian Job", "Lookouts"},
 		}},
 	}, key)
 
@@ -1975,7 +1992,7 @@ func TestSynchronizeToExistingLocalPreservesEachKeePassTreeIdentity(t *testing.T
 		Entries: []vault.Entry{{
 			ID:    "charlie-plan",
 			Title: "Charlie Croker's Plan",
-			Path:  []string{"The Italian Job", "Crew"},
+			Path:  []string{"The Italian Job", "Lookouts"},
 		}},
 	}, key)
 
@@ -2038,6 +2055,7 @@ func TestSynchronizeToRemoteWritesMergedVaultToTarget(t *testing.T) {
 		},
 	}
 
+	currentModel, remoteModel = shareTestGroupTree(currentModel, remoteModel)
 	writeKDBXTestFile(t, currentPath, currentModel, key)
 
 	var remoteBytes bytes.Buffer
@@ -2205,7 +2223,7 @@ func TestRemoteBindingSynchronizationPropagatesDeletedEntryAfterRestart(t *testi
 		Username: "linuscaldwell",
 		Password: "incorrect-override",
 		Path:     []string{"Root", "Internet"},
-	}}}
+	}}}.WithGroupRecords()
 	config, err := vault.NewSecurityConfig(vault.SecuritySettings{
 		Cipher: vault.CipherAES256,
 		KDF:    vault.KDFAES,
@@ -2539,7 +2557,7 @@ func TestSynchronizeFromRemoteAppliesChangedEntryToLocalCache(t *testing.T) {
 			Password: "other-password",
 			Path:     []string{"Root", "Internet"},
 		},
-	}}
+	}}.WithGroupRecords()
 	currentAPath := filepath.Join(t.TempDir(), "device-a.kdbx")
 	currentBPath := filepath.Join(t.TempDir(), "device-b.kdbx")
 	writeKDBXTestFile(t, currentAPath, initialModel, key)
@@ -2780,7 +2798,7 @@ func duplicateEntryUUIDVaultBytes(t *testing.T, password string) []byte {
 		entry("Bellagio Blueprint"),
 		entry("Vault Escape Route"),
 	}
-	db := gokeepasslib.NewDatabase(gokeepasslib.WithDatabaseKDBXVersion4())
+	db := gokeepasslib.NewDatabase(gokeepasslib.WithDatabaseKDBXVersion40())
 	db.Credentials = gokeepasslib.NewPasswordCredentials(password)
 	var kdfSalt [32]byte
 	copy(kdfSalt[:], []byte("bellagio-aes-kdf-salt"))
@@ -2825,7 +2843,7 @@ func duplicateSerializedEntryUUIDAcrossCollectionsVaultBytes(t *testing.T, passw
 	recycle.Entries = []gokeepasslib.Entry{entry("fifth-avenue-recycle")}
 	root.Groups = []gokeepasslib.Group{recycle}
 
-	db := gokeepasslib.NewDatabase(gokeepasslib.WithDatabaseKDBXVersion4())
+	db := gokeepasslib.NewDatabase(gokeepasslib.WithDatabaseKDBXVersion40())
 	db.Credentials = gokeepasslib.NewPasswordCredentials(password)
 	var kdfSalt [32]byte
 	copy(kdfSalt[:], []byte("fifth-avenue-aes-kdf-salt"))

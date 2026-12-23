@@ -213,9 +213,16 @@ func Find(model vault.Model, id string) (Token, error) {
 	return Token{}, ErrTokenNotFound
 }
 
-func Upsert(model *vault.Model, token Token) {
-	model.UpsertEntry(token.Entry(EntryPath))
-	model.CreateGroup([]string{"Root"}, "API Tokens")
+func Upsert(model *vault.Model, token Token) error {
+	path := model.NormalizeEntryPath(EntryPath)
+	if err := model.ValidateEntryPath(path); err != nil {
+		return err
+	}
+	if err := model.CreateGroup(path[:len(path)-1], path[len(path)-1]); err != nil {
+		return err
+	}
+	model.UpsertEntry(token.Entry(path))
+	return nil
 }
 
 func Delete(model *vault.Model, id string) error {

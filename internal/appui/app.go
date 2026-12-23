@@ -1034,6 +1034,9 @@ func (u *ui) selectedEntry() (entry, bool) {
 			return item, true
 		}
 	}
+	if item, ok := u.state.SelectedEntryInSection(); ok {
+		return item, true
+	}
 	model, err := u.state.Session.Current()
 	if err != nil {
 		return entry{}, false

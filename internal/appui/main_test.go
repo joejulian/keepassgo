@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -20,6 +21,7 @@ import (
 	"gioui.org/op"
 	"gioui.org/unit"
 	"gioui.org/widget"
+	"github.com/tobischo/gokeepasslib/v3"
 
 	"git.julianfamily.org/keepassgo/internal/apiapproval"
 	"git.julianfamily.org/keepassgo/internal/apiaudit"
@@ -1894,6 +1896,74 @@ func TestUISaveSettingsPersistsUIPreferences(t *testing.T) {
 	}
 	if !reloaded.denseLayout {
 		t.Fatal("denseLayout after reload = false, want true")
+	}
+}
+
+func TestUIPreferencesSaveLeavesOpenedKDBX41SecurityUnchanged(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "bellagio.kdbx")
+	key := vault.MasterKey{Password: "bellagio-rehearsal"}
+	header := gokeepasslib.NewKDBX41Header()
+	kdf := header.FileHeaders.KdfParameters
+	kdf.UUID = gokeepasslib.KdfArgon2id
+	kdf.Memory *= 2
+	kdf.Iterations++
+	kdf.Parallelism = 2
+	var original bytes.Buffer
+	config := &vault.KDBXConfig{Header: header}
+	model := vault.Model{RootGroupName: "Bellagio"}
+	if err := vault.SaveKDBXWithConfigAndKey(&original, model, key, config); err != nil {
+		t.Fatalf("SaveKDBXWithConfigAndKey(Bellagio) error = %v", err)
+	}
+	if err := os.WriteFile(path, original.Bytes(), 0o600); err != nil {
+		t.Fatalf("WriteFile(Bellagio) error = %v", err)
+	}
+	manager := &session.Manager{}
+	if err := manager.Open(path, key); err != nil {
+		t.Fatalf("Open(Bellagio) error = %v", err)
+	}
+	u := newUIWithSession("desktop", manager, statePaths{
+		SettingsPath:      filepath.Join(dir, "settings.json"),
+		UIPreferencesPath: filepath.Join(dir, "ui-preferences.json"),
+	})
+	u.loadSecuritySettingsFromSession()
+	u.loadSettingsDraft()
+	u.settingsDenseLayout.Value = true
+	if err := u.saveSecuritySettingsAction(); err != nil {
+		t.Fatalf("saveSecuritySettingsAction(density only) error = %v", err)
+	}
+	if !u.denseLayout {
+		t.Error("saving display density did not apply the preference")
+	}
+	afterPreferences, err := os.ReadFile(path)
+	if err != nil || !bytes.Equal(afterPreferences, original.Bytes()) {
+		t.Fatalf("ReadFile(Bellagio after preference save) error = %v; want an unchanged file", err)
+	}
+
+	current, err := manager.Current()
+	if err != nil {
+		t.Fatalf("Current(Bellagio) error = %v", err)
+	}
+	current.UpsertEntry(vault.Entry{ID: "blueprint", Title: "Bellagio blueprint", Path: []string{"Bellagio"}})
+	manager.Replace(current)
+	if err := manager.Save(); err != nil {
+		t.Fatalf("Save(Bellagio after edit) error = %v", err)
+	}
+	saved, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("ReadFile(Bellagio after edit) error = %v", err)
+	}
+	_, reopened, err := vault.LoadKDBXWithConfig(bytes.NewReader(saved), key)
+	if err != nil {
+		t.Fatalf("LoadKDBXWithConfig(Bellagio after edit) error = %v", err)
+	}
+	if !reopened.Header.IsKdbx41() || !bytes.Equal(reopened.Header.FileHeaders.CipherID, header.FileHeaders.CipherID) {
+		t.Error("format or cipher changed after saving a UI preference and a vault edit")
+	}
+	got, want := *reopened.Header.FileHeaders.KdfParameters, *kdf
+	got.RawData, want.RawData = nil, nil
+	if !reflect.DeepEqual(got, want) {
+		t.Error("Argon2id parameters changed after saving a UI preference and a vault edit")
 	}
 }
 
@@ -3830,7 +3900,9 @@ func TestUIMoveCurrentGroupActionMovesHierarchy(t *testing.T) {
 			{ID: "vault-console", Title: "Vault Console", Path: []string{"Root", "Internet"}},
 		},
 	}
-	model.CreateGroup([]string{"Root", "Internet"}, "Infrastructure")
+	if err := model.CreateGroup([]string{"Root", "Internet"}, "Infrastructure"); err != nil {
+		t.Fatal(err)
+	}
 
 	u := newUIWithModel("desktop", model)
 	u.showEntriesSection()
