@@ -297,6 +297,13 @@ func (u *ui) mainMenu(gtx layout.Context) layout.Dimensions {
 		func(gtx layout.Context) layout.Dimensions {
 			return tonedButton(gtx, u.theme, &u.showEntries, "Entries")
 		},
+	}
+	if u.templatesAvailable() && !u.isVaultLocked() {
+		rows = append(rows, func(gtx layout.Context) layout.Dimensions {
+			return tonedButton(gtx, u.theme, &u.showTemplates, "Templates")
+		})
+	}
+	rows = append(rows,
 		func(gtx layout.Context) layout.Dimensions {
 			return tonedButton(gtx, u.theme, &u.showRecycle, "Recycle Bin")
 		},
@@ -310,7 +317,7 @@ func (u *ui) mainMenu(gtx layout.Context) layout.Dimensions {
 		func(gtx layout.Context) layout.Dimensions {
 			return tonedButton(gtx, u.theme, &u.openSecuritySettings, "Settings")
 		},
-	}
+	)
 	return headerview.MainMenu(gtx, u.theme, rows, compactCard, nil)
 }
 

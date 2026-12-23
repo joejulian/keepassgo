@@ -32,7 +32,7 @@ usability.
 | Vault list and navigation | Verify scrolling, selection, section switching, phone layout reachability | Covered by automated tests for list state/search/section behavior |
 | Entry detail | Verify readability, action placement, tap targets | Covered by automated tests for state transitions and copy/generate actions |
 | Entry editor | Verify field editing usability and save affordance | Covered by automated tests for save/update behavior |
-| Template views | Verify template list/editor reachability and copy | Covered by automated tests |
+| Templates | Verify read-only browsing and Use Template | Covered by frame tests |
 | Recycle bin | Verify deleted-entry browsing/search UX | Covered by automated tests |
 | Attachments UI | Verify list/add/remove affordances visually | Covered by automated tests for attachment summaries and save paths |
 | Search | Verify placeholder, live filtering feel, clear behavior | Covered by automated tests for search semantics |
@@ -64,8 +64,8 @@ usability.
 7. Open an entry and exercise every visible entry action:
    copy username, copy password, copy URL, reveal/hide password, generate
    password, save.
-8. Exercise one template flow:
-   open template list, inspect template detail/editor, save or cancel.
+8. Open Templates from the main menu. Select a template, then choose Use Template.
+   Verify that the draft opens in Entries. Cancel the draft.
 9. Exercise recycle-bin browsing and search.
 10. Open settings and inspect every visible toggle or summary card. Change at
     least one benign toggle and verify it sticks after leaving and returning.
@@ -119,7 +119,7 @@ usability.
 | Group browser and list pane | Verify density, selection clarity, scrolling, split behavior | Covered by automated tests for state/search |
 | Entry detail pane | Verify copy actions, reveal/hide, path context, readability | Covered by automated tests |
 | Entry editor | Verify field order, keyboard flow, save/cancel usability | Covered by automated tests |
-| Templates | Verify templates section is reachable and understandable | Covered by automated tests |
+| Templates | Verify read-only browsing, Use Template, and explicit Copy buttons | Covered by frame tests |
 | Recycle bin | Verify browsing, searching, deletion or recovery UX | Covered by automated tests |
 | Search | Verify keyboard search flow, placeholder correctness, result context | Covered by automated tests |
 | Vault save/save-as/lock | Verify menus, buttons, and shortcuts feel correct | Covered by automated tests and release builds |
@@ -162,6 +162,13 @@ usability.
 13. Record failures with:
     screen, control, expected behavior, actual behavior, and whether it is
     presentation-only or functional.
+
+### Templates and the Local API
+
+The Templates section is available when the local API is off. Start the desktop
+app with `-grpc-addr off` to open Templates from the main menu.
+Use the Copy buttons for fields. To copy part of a note on desktop, select
+the text and choose Copy Selection.
 
 ### Agent Steps Executed
 

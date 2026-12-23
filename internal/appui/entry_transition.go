@@ -37,7 +37,7 @@ func (t entryTransition) pending() bool {
 // would discard an entry draft. Destructive transitions all pass through this
 // method so pointer and keyboard navigation share the same behavior.
 func (u *ui) requestEntryTransition(transition entryTransition) bool {
-	if !transition.pending() {
+	if !transition.pending() || !u.entryTransitionAvailable(transition) {
 		return false
 	}
 	transition.path = slices.Clone(transition.path)
@@ -57,6 +57,16 @@ func (u *ui) requestEntryTransition(transition entryTransition) bool {
 	return u.applyEntryTransition(transition)
 }
 
+func (u *ui) entryTransitionAvailable(transition entryTransition) bool {
+	if u.templatesAvailable() {
+		return true
+	}
+	if transition.kind == entryTransitionSection {
+		return transition.section != appstate.SectionTemplates
+	}
+	return u.state.Section != appstate.SectionTemplates
+}
+
 func (u *ui) entryTransitionChangesState(transition entryTransition) bool {
 	switch transition.kind {
 	case entryTransitionSelect:
@@ -71,6 +81,9 @@ func (u *ui) entryTransitionChangesState(transition entryTransition) bool {
 }
 
 func (u *ui) applyEntryTransition(transition entryTransition) bool {
+	if !u.entryTransitionAvailable(transition) {
+		return false
+	}
 	switch transition.kind {
 	case entryTransitionSelect:
 		if transition.entryID == u.state.SelectedEntryID {
@@ -78,6 +91,11 @@ func (u *ui) applyEntryTransition(transition entryTransition) bool {
 		}
 		if _, ok := u.visibleEntryByID(transition.entryID); !ok {
 			return false
+		}
+		if u.state.Section == appstate.SectionTemplates {
+			if _, ok := u.templateByID(transition.entryID); !ok {
+				return false
+			}
 		}
 		u.state.SelectedEntryID = transition.entryID
 		u.editingEntry = false
@@ -89,6 +107,9 @@ func (u *ui) applyEntryTransition(transition entryTransition) bool {
 		u.loadSelectedEntryIntoEditor()
 		return true
 	case entryTransitionNew:
+		if u.state.Section == appstate.SectionTemplates {
+			return false
+		}
 		u.state.BeginNewEntry()
 		u.loadSelectedEntryIntoEditor()
 		u.entryPath.SetText(strings.Join(u.displayPath(), " / "))
@@ -123,18 +144,17 @@ func (u *ui) beginEntryEdit() {
 
 // saveEntryAndContinue keeps the editor and pending action open if saving fails.
 func (u *ui) saveEntryAndContinue() {
+	if u.state.Section == appstate.SectionTemplates {
+		return
+	}
 	transition := u.pendingEntryTransition
 	if transition.kind == entryTransitionSync {
 		u.startSynchronizeWithDraft()
 		return
 	}
-	save := u.saveEntryAction
-	if u.state.Section == appstate.SectionTemplates {
-		save = u.saveTemplateAction
-	}
 	saved := false
 	u.runAction("save entry", func() error {
-		err := save()
+		err := u.saveEntryAction()
 		saved = err == nil
 		return err
 	})

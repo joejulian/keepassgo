@@ -479,7 +479,7 @@ func (u *ui) listEmptyState() emptyState {
 		case appstate.SectionTemplates:
 			return emptyState{
 				Title: "No matching templates",
-				Body:  fmt.Sprintf("No templates match %q. Clear or refine Search vault.", query),
+				Body:  fmt.Sprintf("No templates match %q. Clear or refine Search templates.", query),
 			}
 		case appstate.SectionRecycleBin:
 			return emptyState{
@@ -511,8 +511,8 @@ func (u *ui) listEmptyState() emptyState {
 		}
 	case appstate.SectionTemplates:
 		return emptyState{
-			Title: "Templates unavailable",
-			Body:  "Templates are not available in this build.",
+			Title: "No templates yet",
+			Body:  "Templates store reusable fields for new entries.",
 		}
 	case appstate.SectionRecycleBin:
 		return emptyState{
@@ -698,6 +698,11 @@ func (u *ui) noteCurrentVaultPath() {
 }
 
 func (u *ui) layout(gtx layout.Context) layout.Dimensions {
+	if u.state.Section == appstate.SectionTemplates && !u.templatesAvailable() {
+		u.clearPendingEntryTransition()
+		u.templateClicks = nil
+		u.applySectionTransition(appstate.SectionEntries)
+	}
 	paint.FillShape(gtx.Ops, bgColor, clip.Rect{Max: gtx.Constraints.Max}.Op())
 	u.processPasskeyResult(gtx)
 	u.processMobileSession(gtx)
@@ -721,6 +726,7 @@ func (u *ui) layout(gtx layout.Context) layout.Dimensions {
 	}
 	selectionCopy := u.handleEntryInputUpdates(gtx)
 	u.handleCustomFieldClicks(gtx)
+	u.templateCopyShortcut = ""
 	u.processShortcuts(gtx)
 	u.clearPendingFocusIfRequested(gtx)
 	u.handleLifecycleClicks(gtx)
@@ -732,6 +738,8 @@ func (u *ui) layout(gtx layout.Context) layout.Dimensions {
 	u.handleVaultAndEntryClicks(gtx)
 	u.handleGroupClicks(gtx)
 	u.handleInputUpdates(gtx)
+	u.handleTemplateClicks(gtx)
+	u.resetTemplateDetailRenderFlags()
 	u.updateViewportLayoutMode(gtx)
 	u.entryCopyAwaitingLayout = selectionCopy.editor
 	u.frameInsetPx = gtx.Dp(unit.Dp(16))
@@ -752,6 +760,9 @@ func (u *ui) layout(gtx layout.Context) layout.Dimensions {
 	// Entry rows and reveal controls also handle clicks while being laid out.
 	if u.entryCopyAwaitingLayout == nil {
 		u.consumeEntrySelectionCopy(gtx, selectionCopy)
+	}
+	if d := u.templateDetailBinding(); d != nil && !d.seen {
+		u.templateClicks.detail = nil
 	}
 	u.entryCopyAwaitingLayout = nil
 	return dims
@@ -1008,7 +1019,10 @@ func (u *ui) handleSectionClicks(gtx layout.Context) {
 	}
 	for u.showTemplates.Clicked(gtx) {
 		u.clearDeleteGroupConfirmation()
-		u.showTemplatesSection()
+		if u.templatesAvailable() && !u.isVaultLocked() {
+			u.mainMenuOpen = false
+			u.showTemplatesSection()
+		}
 	}
 	for u.showRecycle.Clicked(gtx) {
 		u.clearDeleteGroupConfirmation()
@@ -1298,6 +1312,9 @@ func (u *ui) handleVaultAndEntryClicks(gtx layout.Context) {
 
 func (u *ui) handleEntryEditorClicks(gtx layout.Context) {
 	for u.editEntry.Clicked(gtx) {
+		if u.state.Section == appstate.SectionTemplates {
+			continue
+		}
 		u.beginEntryEdit()
 		u.clearPendingEntryTransition()
 		u.loadSelectedEntryIntoEditor()
@@ -1339,6 +1356,9 @@ func (u *ui) handleCustomFieldClicks(gtx layout.Context) {
 }
 
 func (u *ui) handleEntryMutationClicks(gtx layout.Context) {
+	if u.state.Section == appstate.SectionTemplates {
+		return
+	}
 	for u.saveEntry.Clicked(gtx) {
 		u.runAction("save entry", u.saveEntryAction)
 	}
@@ -1350,15 +1370,6 @@ func (u *ui) handleEntryMutationClicks(gtx layout.Context) {
 	}
 	for u.restoreEntry.Clicked(gtx) {
 		u.runAction("restore entry", u.restoreSelectedRecycleEntryAction)
-	}
-	for u.saveTemplate.Clicked(gtx) {
-		u.runAction("save template", u.saveTemplateAction)
-	}
-	for u.deleteTemplate.Clicked(gtx) {
-		u.runAction("delete template", u.deleteSelectedTemplateAction)
-	}
-	for u.instantiateTemplate.Clicked(gtx) {
-		u.runAction("instantiate template", u.instantiateSelectedTemplateAction)
 	}
 }
 

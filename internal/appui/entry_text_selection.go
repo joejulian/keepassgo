@@ -1,9 +1,11 @@
 package appui
 
 import (
+	"io"
 	"slices"
 	"strings"
 
+	gioclipboard "gioui.org/io/clipboard"
 	"gioui.org/io/key"
 	"gioui.org/layout"
 	"gioui.org/op"
@@ -130,6 +132,11 @@ func (u *ui) updateEntrySelectionOptions() {
 
 func (u *ui) configureEntrySelection(editor *widget.Editor) {
 	editor.SelectAllOnTripleClick = true
+	if editor.ReadOnly && u.state.Section == appstate.SectionTemplates {
+		// Route desktop selection copy through the same fresh lookup as
+		// Android instead of letting Gio copy the previously rendered text.
+		editor.ContextSelection = true
+	}
 	if u.nativeEntrySelection {
 		editor.ContextSelection = true
 		editor.Sensitive = true
@@ -138,6 +145,7 @@ func (u *ui) configureEntrySelection(editor *widget.Editor) {
 }
 
 type entrySelectionCopy struct {
+	template   *templateDetailBinding
 	editor     *widget.Editor
 	start, end int
 	session    appstate.CurrentSession
@@ -153,8 +161,16 @@ func (u *ui) captureEntrySelectionCopy(editor *widget.Editor) entrySelectionCopy
 		return entrySelectionCopy{}
 	}
 	start, end := editor.Selection()
+	var template *templateDetailBinding
+	if u.state.Section == appstate.SectionTemplates {
+		template = u.templateDetailBinding()
+		if _, ok := u.templateActionItem(template); !ok {
+			return entrySelectionCopy{}
+		}
+	}
 	return entrySelectionCopy{
-		editor: editor, start: start, end: end, session: sess, revision: u.entrySelectionRevision,
+		template: template,
+		editor:   editor, start: start, end: end, session: sess, revision: u.entrySelectionRevision,
 		entryID: u.state.SelectedEntryID, editing: u.editingEntry, section: u.state.Section,
 	}
 }
@@ -191,7 +207,11 @@ func (r entrySelectionCopy) matchesCurrentSelection(u *ui) bool {
 
 func (u *ui) canCopyEntrySelection() bool {
 	switch u.state.Section {
-	case appstate.SectionEntries, appstate.SectionTemplates, appstate.SectionRecycleBin:
+	case appstate.SectionTemplates:
+		if !u.templatesAvailable() {
+			return false
+		}
+	case appstate.SectionEntries, appstate.SectionRecycleBin:
 	default:
 		return false
 	}
@@ -202,6 +222,11 @@ func (u *ui) canCopyEntrySelection() bool {
 func (u *ui) entrySelectionText(request entrySelectionCopy) string {
 	if !request.matchesCurrentSelection(u) || !u.canCopyEntrySelection() {
 		return ""
+	}
+	if request.section == appstate.SectionTemplates {
+		if _, ok := u.templateActionItem(request.template); !ok {
+			return ""
+		}
 	}
 	sess := u.entrySelectionSession()
 	if sess == nil || sess != request.session {
@@ -253,19 +278,25 @@ func (u *ui) entrySelectionMatchesView(model vault.Model, editor *widget.Editor)
 }
 
 func (u *ui) currentEntryForSelection(model vault.Model) *vault.Entry {
-	id := u.state.SelectedEntryID
-	if id == "" {
-		return nil
-	}
 	var entries []vault.Entry
 	switch u.state.Section {
 	case appstate.SectionEntries:
 		entries = model.Entries
 	case appstate.SectionTemplates:
+		if !u.templatesAvailable() {
+			return nil
+		}
 		entries = model.Templates
 	case appstate.SectionRecycleBin:
 		entries = model.RecycleBin
 	default:
+		return nil
+	}
+	return uniqueEntryByID(entries, u.state.SelectedEntryID)
+}
+
+func uniqueEntryByID(entries []vault.Entry, id string) *vault.Entry {
+	if id == "" {
 		return nil
 	}
 	var item *vault.Entry
@@ -303,7 +334,16 @@ func (u *ui) consumeEntrySelectionCopy(gtx layout.Context, request entrySelectio
 		return
 	}
 	text := u.entrySelectionText(request)
-	if text == "" || u.clipboardWriter == nil {
+	if text == "" {
+		return
+	}
+	if u.clipboardWriter == nil {
+		if request.section == appstate.SectionTemplates {
+			// Desktop normally uses Gio's clipboard for selection shortcuts.
+			gtx.Execute(gioclipboard.WriteCmd{
+				Type: "application/text", Data: io.NopCloser(strings.NewReader(text)), Sensitive: true,
+			})
+		}
 		return
 	}
 	u.runAction("copy text selection", func() error {

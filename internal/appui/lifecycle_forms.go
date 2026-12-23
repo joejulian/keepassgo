@@ -1085,9 +1085,6 @@ func (u *ui) entryEditorSaveBar(gtx layout.Context) layout.Dimensions {
 	}
 	return layout.Flex{}.Layout(gtx,
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-			if u.state.Section == appstate.SectionTemplates {
-				return tonedButton(gtx, u.theme, &u.saveTemplate, "Save Template")
-			}
 			btn := tonedButtonStyle(gtx, u.theme, &u.saveEntry, "Save Entry")
 			if u.usesCompactViewport() {
 				btn.Background = u.theme.ContrastBg

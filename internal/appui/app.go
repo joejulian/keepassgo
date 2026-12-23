@@ -325,9 +325,8 @@ type ui struct {
 	duplicateEntry                       widget.Clickable
 	deleteEntry                          widget.Clickable
 	restoreEntry                         widget.Clickable
-	saveTemplate                         widget.Clickable
-	deleteTemplate                       widget.Clickable
-	instantiateTemplate                  widget.Clickable
+	templateClicks                       *templateClickBindings
+	templateCopyShortcut                 clipboard.Target
 	addAttachment                        widget.Clickable
 	replaceAttachment                    widget.Clickable
 	removeAttachment                     widget.Clickable
@@ -757,6 +756,11 @@ func newUIWithState(mode string, sess appstate.CurrentSession, paths statePaths)
 }
 
 func (u *ui) filter() {
+	if u.state.Section == appstate.SectionTemplates && !u.templatesAvailable() {
+		u.visible = nil
+		u.templateClicks = nil
+		return
+	}
 	u.state.SetSearchQuery(u.search.Text())
 	visible, err := u.state.VisibleEntries()
 	if err != nil {
@@ -796,6 +800,8 @@ func (u *ui) visibleEntrySnapshot() ([]entry, []*widget.Clickable) {
 
 func (u *ui) searchPlaceholder() string {
 	switch u.state.Section {
+	case appstate.SectionTemplates:
+		return "Search templates"
 	case appstate.SectionAPITokens:
 		return "Search API tokens"
 	case appstate.SectionAPIAudit:
@@ -927,6 +933,9 @@ func (u *ui) showAboutSection() {
 }
 
 func (u *ui) applySectionTransition(section appstate.Section) {
+	if section == appstate.SectionTemplates && !u.templatesAvailable() {
+		return
+	}
 	if section == appstate.SectionEntries {
 		u.state.ShowSection(section)
 		u.mainMenuOpen = false
@@ -937,6 +946,10 @@ func (u *ui) applySectionTransition(section appstate.Section) {
 	u.rememberEntriesSectionState()
 	u.editingEntry = false
 	u.state.ShowSection(section)
+	if section == appstate.SectionTemplates {
+		u.adoptStateCurrentPath()
+		u.search.SetText("")
+	}
 	u.loadSelectedEntryIntoEditor()
 	u.mainMenuOpen = false
 	if section == appstate.SectionAPITokens {
@@ -1000,6 +1013,9 @@ func (u *ui) toggleDetailPasswordReveal() {
 }
 
 func (u *ui) childGroups() []string {
+	if u.state.Section == appstate.SectionTemplates && !u.templatesAvailable() {
+		return nil
+	}
 	u.state.SetSearchQuery(u.search.Text())
 	groups, err := u.state.ChildGroups()
 	if err != nil {
@@ -1029,6 +1045,9 @@ func (u *ui) visiblePathContexts() []string {
 }
 
 func (u *ui) selectedEntry() (entry, bool) {
+	if u.state.Section == appstate.SectionTemplates {
+		return u.selectedTemplate()
+	}
 	for _, item := range u.visible {
 		if item.ID == u.state.SelectedEntryID {
 			return item, true
@@ -1046,9 +1065,11 @@ func (u *ui) selectedEntry() (entry, bool) {
 			return item, true
 		}
 	}
-	for _, item := range model.Templates {
-		if item.ID == u.state.SelectedEntryID {
-			return item, true
+	if u.templatesAvailable() {
+		for _, item := range model.Templates {
+			if item.ID == u.state.SelectedEntryID {
+				return item, true
+			}
 		}
 	}
 	for _, item := range model.RecycleBin {
@@ -1851,6 +1872,8 @@ func (u *ui) listPanelPrimaryActionRow(gtx layout.Context) layout.Dimensions {
 		}
 		btn := material.Button(u.theme, &u.addEntry, label)
 		return btn.Layout(gtx)
+	case appstate.SectionTemplates:
+		return material.Label(u.theme, unit.Sp(12), "Templates are read-only. Template management is not available.").Layout(gtx)
 	case appstate.SectionAPITokens:
 		return tonedButton(gtx, u.theme, &u.issueAPIToken, "Issue API Token")
 	default:
@@ -2005,6 +2028,11 @@ func (u *ui) wideListPanelBody(gtx layout.Context) layout.Dimensions {
 }
 
 func (u *ui) navigationHeader(gtx layout.Context) layout.Dimensions {
+	if u.state.Section == appstate.SectionTemplates {
+		lbl := material.Label(u.theme, unit.Sp(18), "Templates")
+		lbl.Color = accentColor
+		return lbl.Layout(gtx)
+	}
 	if u.state.Section != appstate.SectionEntries && u.state.Section != appstate.SectionAbout {
 		return layout.Dimensions{}
 	}
@@ -2027,6 +2055,9 @@ func (u *ui) navigationHeaderLabel() string {
 }
 
 func (u *ui) entryRow(gtx layout.Context, click *widget.Clickable, idx int, item entry) layout.Dimensions {
+	if u.state.Section == appstate.SectionTemplates {
+		return u.templateRow(gtx, idx, item)
+	}
 	for click.Clicked(gtx) {
 		if item.ID == u.state.SelectedEntryID && u.shouldShowDetailPane() {
 			u.requestEntryTransition(entryTransition{kind: entryTransitionDeselect})
@@ -2037,7 +2068,11 @@ func (u *ui) entryRow(gtx layout.Context, click *widget.Clickable, idx int, item
 			u.invalidate()
 		}
 	}
-	return click.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+	return u.layoutEntryRow(gtx, click, idx, item)
+}
+
+func (u *ui) layoutEntryRow(gtx layout.Context, click *widget.Clickable, idx int, item entry) layout.Dimensions {
+	rowLayout := func(gtx layout.Context) layout.Dimensions {
 		selected := item.ID == u.state.SelectedEntryID
 		focused := u.isFocused(listFocusID(idx))
 		rowColors := u.listRowColors(selected, focused, u.state.Section == appstate.SectionRecycleBin)
@@ -2048,7 +2083,11 @@ func (u *ui) entryRow(gtx layout.Context, click *widget.Clickable, idx int, item
 			return u.highlightedEntryRow(gtx, rowColors, row)
 		}
 		return u.standardEntryRow(gtx, row)
-	})
+	}
+	if click == nil {
+		return rowLayout(gtx)
+	}
+	return click.Layout(gtx, rowLayout)
 }
 
 func (u *ui) entryRowContent(gtx layout.Context, item entry, rowColors listRowColors) layout.Dimensions {
@@ -2341,6 +2380,9 @@ func (u *ui) detailViewContent(gtx layout.Context, item entry) layout.Dimensions
 }
 
 func (u *ui) detailViewRows(item entry) []layout.Widget {
+	if u.state.Section == appstate.SectionTemplates {
+		u.bindTemplateDetail(item)
+	}
 	password := u.detailPasswordValue()
 	metrics := u.detailViewMetrics()
 	rows := []layout.Widget{
@@ -2351,7 +2393,11 @@ func (u *ui) detailViewRows(item entry) []layout.Widget {
 	if u.usesCompactViewport() && u.state.Section == appstate.SectionEntries {
 		rows = append(rows, layout.Spacer{Height: metrics.sectionGap}.Layout, u.detailEditButton)
 	}
-	return append(rows,
+	template := u.state.Section == appstate.SectionTemplates
+	if template {
+		rows = append(rows, layout.Spacer{Height: metrics.sectionGap}.Layout, u.templateUseAction(item.ID), layout.Spacer{Height: metrics.cardGap}.Layout)
+	}
+	rows = append(rows,
 		layout.Spacer{Height: u.recycleDetailGap()}.Layout,
 		u.recycleDetailNotice,
 		layout.Spacer{Height: u.recycleDetailCardGap()}.Layout,
@@ -2362,6 +2408,11 @@ func (u *ui) detailViewRows(item entry) []layout.Widget {
 		u.detailNotesCard(item),
 		layout.Spacer{Height: metrics.cardGap}.Layout,
 		u.detailExtraStringsCard,
+	)
+	if template {
+		return rows
+	}
+	return append(rows,
 		layout.Spacer{Height: metrics.cardGap}.Layout,
 		u.attachmentSummaryPanel,
 		layout.Spacer{Height: metrics.cardGap}.Layout,
@@ -2427,11 +2478,11 @@ func (u *ui) detailCompactCopyRow(item entry) layout.Widget {
 		}
 		return layout.Flex{Spacing: layout.SpaceStart}.Layout(gtx,
 			layout.Flexed(0.5, func(gtx layout.Context) layout.Dimensions {
-				return compactTonedButton(gtx, u.theme, &u.copyUser, "Copy Username")
+				return u.detailFieldCopyButton(gtx, &u.copyUser, clipboard.TargetUsername, "Copy Username", true)
 			}),
 			layout.Rigid(layout.Spacer{Width: unit.Dp(6)}.Layout),
 			layout.Flexed(0.5, func(gtx layout.Context) layout.Dimensions {
-				return compactTonedButton(gtx, u.theme, &u.copyPass, "Copy Password")
+				return u.detailFieldCopyButton(gtx, &u.copyPass, clipboard.TargetPassword, "Copy Password", true)
 			}),
 		)
 	}
@@ -2530,21 +2581,34 @@ func (u *ui) detailPasswordCard(password string) layout.Widget {
 
 func (u *ui) detailCopyActionRow(gtx layout.Context) layout.Dimensions {
 	if u.usesCompactViewport() {
-		return compactTonedButton(gtx, u.theme, &u.copyURL, "Copy URL")
+		return u.detailFieldCopyButton(gtx, &u.copyURL, clipboard.TargetURL, "Copy URL", true)
 	}
 	return layout.Flex{Spacing: layout.SpaceStart}.Layout(gtx,
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-			return tonedButton(gtx, u.theme, &u.copyPass, "Copy Password")
+			return u.detailFieldCopyButton(gtx, &u.copyPass, clipboard.TargetPassword, "Copy Password", false)
 		}),
 		layout.Rigid(layout.Spacer{Width: unit.Dp(6)}.Layout),
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-			return tonedButton(gtx, u.theme, &u.copyUser, "Copy Username")
+			return u.detailFieldCopyButton(gtx, &u.copyUser, clipboard.TargetUsername, "Copy Username", false)
 		}),
 		layout.Rigid(layout.Spacer{Width: unit.Dp(6)}.Layout),
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-			return tonedButton(gtx, u.theme, &u.copyURL, "Copy URL")
+			return u.detailFieldCopyButton(gtx, &u.copyURL, clipboard.TargetURL, "Copy URL", false)
 		}),
 	)
+}
+
+func (u *ui) detailFieldCopyButton(gtx layout.Context, click *widget.Clickable, target clipboard.Target, label string, compact bool) layout.Dimensions {
+	if u.state.Section == appstate.SectionTemplates {
+		click = u.templateCopyButton(templateCopyKey{target: target})
+		if click == nil {
+			return layout.Dimensions{}
+		}
+	}
+	if compact {
+		return compactTonedButton(gtx, u.theme, click, label)
+	}
+	return tonedButton(gtx, u.theme, click, label)
 }
 
 func (u *ui) detailNotesCard(item entry) layout.Widget {
@@ -2557,7 +2621,14 @@ func (u *ui) detailNotesCard(item entry) layout.Widget {
 						return layout.Dimensions{}
 					}
 					return layout.Inset{Top: unit.Dp(8)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-						return compactTonedButton(gtx, u.theme, &u.copyNotesSelection, "Copy Selection")
+						click := &u.copyNotesSelection
+						if u.state.Section == appstate.SectionTemplates {
+							click = u.templateCopyButton(templateCopyKey{notes: true})
+							if click == nil {
+								return layout.Dimensions{}
+							}
+						}
+						return compactTonedButton(gtx, u.theme, click, "Copy Selection")
 					})
 				}),
 			)
@@ -2573,7 +2644,7 @@ func (u *ui) detailExtraStringsCard(gtx layout.Context) layout.Dimensions {
 	}
 	toggled := false
 	for i, field := range fields {
-		for u.toggleCustomFields[i].Clicked(gtx) {
+		for u.state.Section != appstate.SectionTemplates && u.toggleCustomFields[i].Clicked(gtx) {
 			u.toggleExtraStringReveal(field.Key)
 			toggled = true
 		}
@@ -2606,7 +2677,7 @@ func (u *ui) detailExtraStringsCard(gtx layout.Context) layout.Dimensions {
 }
 
 func (u *ui) detailExtraStringRow(gtx layout.Context, index int, field extraStringView) layout.Dimensions {
-	for u.copyCustomFields[index].Clicked(gtx) {
+	for u.state.Section != appstate.SectionTemplates && u.copyCustomFields[index].Clicked(gtx) {
 		key := field.Key
 		u.runAction("copy extra string", func() error { return u.copySelectedCustomFieldAction(key) })
 	}
@@ -2627,11 +2698,26 @@ func (u *ui) detailExtraStringRow(gtx layout.Context, index int, field extraStri
 			)
 		}),
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-			return u.inlinePasswordToggle(gtx, &u.toggleCustomFields[index], field.Revealed)
+			click := &u.toggleCustomFields[index]
+			if u.state.Section == appstate.SectionTemplates {
+				click = u.templateCopyButton(templateCopyKey{custom: field.Key, reveal: true})
+				if click == nil {
+					return layout.Dimensions{}
+				}
+			}
+			return u.inlinePasswordToggle(gtx, click, field.Revealed)
 		}),
 		layout.Rigid(layout.Spacer{Width: unit.Dp(4)}.Layout),
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-			btn := material.IconButton(u.theme, &u.copyCustomFields[index], u.copyIcon, "Copy extra string")
+			click, label := &u.copyCustomFields[index], "Copy extra string"
+			if u.state.Section == appstate.SectionTemplates {
+				click = u.templateCopyButton(templateCopyKey{custom: field.Key})
+				if click == nil {
+					return layout.Dimensions{}
+				}
+				label = "Copy extra string: " + field.Key
+			}
+			btn := material.IconButton(u.theme, click, u.copyIcon, label)
 			btn.Background = color.NRGBA{R: 239, G: 236, B: 229, A: 255}
 			btn.Color = accentColor
 			btn.Size = unit.Dp(18)
@@ -2707,20 +2793,6 @@ func (u *ui) detailEditButton(gtx layout.Context) layout.Dimensions {
 
 func (u *ui) detailActionRow(gtx layout.Context) layout.Dimensions {
 	switch u.state.Section {
-	case appstate.SectionTemplates:
-		return layout.Flex{Spacing: layout.SpaceStart}.Layout(gtx,
-			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-				return tonedButton(gtx, u.theme, &u.editEntry, "Edit Template")
-			}),
-			layout.Rigid(layout.Spacer{Width: unit.Dp(8)}.Layout),
-			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-				return tonedButton(gtx, u.theme, &u.instantiateTemplate, "Instantiate")
-			}),
-			layout.Rigid(layout.Spacer{Width: unit.Dp(8)}.Layout),
-			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-				return tonedButton(gtx, u.theme, &u.deleteTemplate, "Delete Template")
-			}),
-		)
 	case appstate.SectionRecycleBin:
 		return tonedButton(gtx, u.theme, &u.restoreEntry, "Restore Entry To Vault")
 	default:
@@ -3329,7 +3401,14 @@ func (u *ui) passwordLine(label, value string) layout.Widget {
 						return lbl.Layout(gtx)
 					}),
 					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-						return u.inlinePasswordToggle(gtx, &u.togglePasswordInline, u.showPassword)
+						click := &u.togglePasswordInline
+						if u.state.Section == appstate.SectionTemplates {
+							click = u.templateCopyButton(templateCopyKey{target: clipboard.TargetPassword, reveal: true})
+							if click == nil {
+								return layout.Dimensions{}
+							}
+						}
+						return u.inlinePasswordToggle(gtx, click, u.showPassword)
 					}),
 				)
 			}),

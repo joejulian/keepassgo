@@ -9780,8 +9780,8 @@ func TestUITemplateSectionEmptyStateStaysProductSpecific(t *testing.T) {
 	u.showTemplatesSection()
 
 	got := u.listEmptyMessage()
-	if got != "Templates are not available in this build." {
-		t.Fatalf("listEmptyMessage() = %q, want templates unavailable copy", got)
+	if got != "Templates store reusable fields for new entries." {
+		t.Fatalf("listEmptyMessage() = %q, want reusable template guidance", got)
 	}
 }
 

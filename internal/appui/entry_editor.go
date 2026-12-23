@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"gioui.org/widget"
+	"git.julianfamily.org/keepassgo/internal/appstate"
 	"git.julianfamily.org/keepassgo/internal/clipboard"
 	"git.julianfamily.org/keepassgo/internal/passwords"
 	"git.julianfamily.org/keepassgo/internal/vault"
@@ -483,11 +484,14 @@ func (u *ui) selectedHistoryVersionIndex() (int, error) {
 }
 
 func (u *ui) copySelectedFieldAction(target clipboard.Target) error {
+	service := clipboard.Service{Writer: u.clipboardWriter}
+	if u.state.Section == appstate.SectionTemplates {
+		return vault.ErrEntryNotFound
+	}
 	model, err := u.state.Session.Current()
 	if err != nil {
 		return err
 	}
-	service := clipboard.Service{Writer: u.clipboardWriter}
 	if u.editingEntry {
 		return service.CopyEntryField(vault.Entry{
 			Username: u.entryUsername.Text(),
@@ -495,20 +499,36 @@ func (u *ui) copySelectedFieldAction(target clipboard.Target) error {
 			URL:      u.entryURL.Text(),
 		}, target)
 	}
+	if !u.templatesAvailable() {
+		model.Templates = nil
+	}
 	return service.Copy(model, u.state.SelectedEntryID, target)
 }
 
 func (u *ui) copySelectedCustomFieldAction(key string) error {
+	service := clipboard.Service{Writer: u.clipboardWriter}
+	if u.state.Section == appstate.SectionTemplates {
+		return vault.ErrEntryNotFound
+	}
 	model, err := u.state.Session.Current()
 	if err != nil {
 		return err
 	}
 
-	service := clipboard.Service{Writer: u.clipboardWriter}
+	if !u.templatesAvailable() {
+		model.Templates = nil
+	}
 	return service.CopyCustomField(model, u.state.SelectedEntryID, key)
 }
 
 func (u *ui) copyDetailNotesSelectionAction() error {
+	if u.state.Section == appstate.SectionTemplates {
+		return vault.ErrEntryNotFound
+	}
+	return u.writeNotesSelection()
+}
+
+func (u *ui) writeNotesSelection() error {
 	text := u.detailNotes.SelectedText()
 	if text == "" {
 		return clipboard.ErrUnsupportedTarget

@@ -57,7 +57,11 @@ func (s Service) CopyCustomField(model vault.Model, entryID, key string) error {
 	if err != nil {
 		return err
 	}
+	return s.CopyEntryCustomField(entry, key)
+}
 
+// CopyEntryCustomField copies a custom string from an already resolved entry.
+func (s Service) CopyEntryCustomField(entry vault.Entry, key string) error {
 	content, ok := entry.Fields[key]
 	if !ok {
 		return ErrUnsupportedTarget

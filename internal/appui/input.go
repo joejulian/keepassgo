@@ -103,12 +103,12 @@ func (u *ui) performShortcut(name string) error {
 		return nil
 	case shortcutSave:
 		if u.editingEntry {
+			if u.state.Section == appstate.SectionTemplates {
+				return nil
+			}
 			if u.pendingEntryTransition.pending() {
 				u.saveEntryAndContinue()
 				return nil
-			}
-			if u.state.Section == appstate.SectionTemplates {
-				return u.saveTemplateAction()
 			}
 			return u.saveEntryAction()
 		}
@@ -119,14 +119,22 @@ func (u *ui) performShortcut(name string) error {
 		u.requestEntryTransition(entryTransition{kind: entryTransitionNew})
 		return nil
 	case shortcutCopyUser:
-		return u.copySelectedFieldAction(clipboard.TargetUsername)
+		return u.copyShortcutField(clipboard.TargetUsername)
 	case shortcutCopyPassword:
-		return u.copySelectedFieldAction(clipboard.TargetPassword)
+		return u.copyShortcutField(clipboard.TargetPassword)
 	case shortcutCopyURL:
-		return u.copySelectedFieldAction(clipboard.TargetURL)
+		return u.copyShortcutField(clipboard.TargetURL)
 	default:
 		return nil
 	}
+}
+
+func (u *ui) copyShortcutField(target clipboard.Target) error {
+	if u.state.Section == appstate.SectionTemplates || u.templateClicks != nil {
+		u.templateCopyShortcut = target
+		return nil
+	}
+	return u.copySelectedFieldAction(target)
 }
 
 func (u *ui) handleKeyPress(name key.Name, modifiers key.Modifiers) bool {
