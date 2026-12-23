@@ -3,6 +3,10 @@ package platform
 import (
 	"slices"
 	"testing"
+
+	"gioui.org/io/input"
+	"gioui.org/layout"
+	"gioui.org/op"
 )
 
 func TestNewPlatformClipboardWriterUsesCommandWriterOnAndroid(t *testing.T) {
@@ -38,5 +42,24 @@ func TestClipboardCommandWriterDrainsQueuedWrites(t *testing.T) {
 	}
 	if got := writer.drain(); got != nil {
 		t.Fatalf("drain() after flush = %v, want nil", got)
+	}
+}
+
+func TestAndroidClipboardWriteUsesSensitiveMetadata(t *testing.T) {
+	const value = "first line\nsecond line"
+	var router input.Router
+	writer := NewClipboardWriter("android", nil)
+	if err := writer.WriteText(value); err != nil {
+		t.Fatalf("WriteText(synthetic Notes) error = %v, want nil", err)
+	}
+	var frame op.Ops
+	ProcessClipboardWrites(layout.Context{Ops: &frame, Source: router.Source()}, writer)
+	router.Frame(&frame)
+	mime, data, ok := router.WriteClipboard()
+	if !ok || mime != "application/text" || string(data) != value {
+		t.Errorf("clipboard write = (%q, %q, %t), want application/text with exact synthetic Notes", mime, data, ok)
+	}
+	if !router.ClipboardSensitive() {
+		t.Error("Android clipboard write lacks sensitive metadata")
 	}
 }
