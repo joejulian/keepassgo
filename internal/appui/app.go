@@ -221,7 +221,7 @@ type ui struct {
 	fileExplorer       *explorer.Explorer
 	logoHorizontal     paint.ImageOp
 	splashSquare       paint.ImageOp
-	search             widget.Editor
+	search             *widget.Editor
 	vaultPath          widget.Editor
 	saveAsPath         widget.Editor
 	remoteBaseURL      widget.Editor
@@ -591,14 +591,11 @@ func newUIWithState(mode string, sess appstate.CurrentSession, paths statePaths)
 
 	mobileBridge := platform.NewMobileSession(runtime.GOOS)
 	u := &ui{
-		mode:           mode,
-		theme:          th,
-		logoHorizontal: paint.NewImageOp(keepassassets.MustPNG("keepassgo-logo-horizontal.png")),
-		splashSquare:   paint.NewImageOp(keepassassets.MustPNG("keepassgo-splash-square.png")),
-		search: widget.Editor{
-			SingleLine:   true,
-			ContextPaste: runtime.GOOS == "android",
-		},
+		mode:                     mode,
+		theme:                    th,
+		logoHorizontal:           paint.NewImageOp(keepassassets.MustPNG("keepassgo-logo-horizontal.png")),
+		splashSquare:             paint.NewImageOp(keepassassets.MustPNG("keepassgo-splash-square.png")),
+		search:                   newSectionSearchEditor(),
 		vaultPath:                widget.Editor{SingleLine: true, Submit: false},
 		saveAsPath:               widget.Editor{SingleLine: true, Submit: false},
 		remoteBaseURL:            widget.Editor{SingleLine: true, InputHint: key.HintURL},
@@ -926,19 +923,41 @@ func (u *ui) showAboutSection() {
 	u.requestEntryTransition(entryTransition{kind: entryTransitionSection, section: appstate.SectionAbout})
 }
 
+func newSectionSearchEditor() *widget.Editor {
+	return &widget.Editor{SingleLine: true, ContextPaste: runtime.GOOS == "android"}
+}
+
+func (u *ui) resetSectionSearch(query string) {
+	if u.pendingFocusEditor == u.search {
+		u.requestFocusClear()
+	}
+	// SetText retains undo history. A new editor also gives queued input
+	// (including Android IME edits) a different target from the new section.
+	u.search = newSectionSearchEditor()
+	if query != "" {
+		u.search.SetText(query)
+	}
+}
+
 func (u *ui) applySectionTransition(section appstate.Section) {
+	u.rememberEntriesSectionState()
+	if section != u.state.Section {
+		query := ""
+		if section == appstate.SectionEntries {
+			query = u.entriesState.SearchQuery
+		}
+		u.resetSectionSearch(query)
+	}
+	u.mainMenuOpen = false
 	if section == appstate.SectionEntries {
 		u.state.ShowSection(section)
-		u.mainMenuOpen = false
 		u.restoreEntriesSectionState()
 		u.filter()
 		return
 	}
-	u.rememberEntriesSectionState()
 	u.editingEntry = false
 	u.state.ShowSection(section)
 	u.loadSelectedEntryIntoEditor()
-	u.mainMenuOpen = false
 	if section == appstate.SectionAPITokens {
 		u.loadSelectedAPITokenIntoEditor()
 	}
@@ -1827,11 +1846,11 @@ func (u *ui) listPanelSearchRow(gtx layout.Context) layout.Dimensions {
 		gtx.Constraints.Min.X = gtx.Constraints.Max.X
 	}
 	return u.outlinedFieldState(gtx, u.isFocused(focusSearch), func(gtx layout.Context) layout.Dimensions {
-		editor := material.Editor(u.theme, &u.search, u.searchPlaceholder())
+		editor := material.Editor(u.theme, u.search, u.searchPlaceholder())
 		editor.Color = u.theme.Fg
 		editor.HintColor = mutedColor
 		dims := layout.UniformInset(unit.Dp(10)).Layout(gtx, editor.Layout)
-		u.requestEditorFocusIfPending(gtx, &u.search)
+		u.requestEditorFocusIfPending(gtx, u.search)
 		return dims
 	})
 }

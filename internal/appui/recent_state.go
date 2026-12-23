@@ -497,7 +497,8 @@ func (u *ui) switchToLifecycleSelection(mode string) {
 	u.syncedPath = nil
 	u.clearMasterPassword()
 	u.keyFilePath.SetText("")
-	u.search.SetText("")
+	u.resetSectionSearch("")
+	u.entriesState = entriesSectionState{}
 	switch mode {
 	case "remote":
 		u.setSelectedVaultPath("")
@@ -1363,7 +1364,6 @@ func (u *ui) rememberEntriesSectionState() {
 }
 
 func (u *ui) restoreEntriesSectionState() {
-	u.search.SetText(u.entriesState.SearchQuery)
 	u.restoreEntriesPath(u.entriesState.Path)
 	u.state.SelectedEntryID = u.entriesState.SelectedEntryID
 	u.editingEntry = u.entriesState.Editing && strings.TrimSpace(u.entriesState.SelectedEntryID) != ""

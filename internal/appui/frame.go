@@ -463,6 +463,12 @@ func (u *ui) listEmptyState() emptyState {
 			Body:  "Unlock the vault to browse entries and groups.",
 		}
 	}
+	if u.state.Section == appstate.SectionAbout {
+		return emptyState{
+			Title: "About KeePassGO",
+			Body:  "Product details, compatibility notes, and platform targets appear in the detail pane.",
+		}
+	}
 	query := strings.TrimSpace(u.search.Text())
 	if query != "" {
 		switch u.state.Section {
@@ -503,11 +509,6 @@ func (u *ui) listEmptyState() emptyState {
 		return emptyState{
 			Title: "No API audit events yet",
 			Body:  "Connect a trusted client, respond to approval prompts, or issue a token to start recording activity.",
-		}
-	case appstate.SectionAbout:
-		return emptyState{
-			Title: "About KeePassGO",
-			Body:  "Product details, compatibility notes, and platform targets appear in the detail pane.",
 		}
 	case appstate.SectionTemplates:
 		return emptyState{
@@ -720,6 +721,11 @@ func (u *ui) layout(gtx layout.Context) layout.Dimensions {
 		gtx = gtx.Disabled()
 	}
 	selectionCopy := u.handleEntryInputUpdates(gtx)
+	// Apply edits to the outgoing search before navigation can replace it.
+	if _, changed := u.search.Update(gtx); changed {
+		u.noteMobileActivity()
+		u.filter()
+	}
 	u.handleCustomFieldClicks(gtx)
 	u.processShortcuts(gtx)
 	u.clearPendingFocusIfRequested(gtx)
@@ -1471,10 +1477,6 @@ func (u *ui) handleInputUpdates(gtx layout.Context) {
 		} else {
 			u.syncRemotePassword.Mask = '•'
 		}
-	}
-	if _, changed := u.search.Update(gtx); changed {
-		u.noteMobileActivity()
-		u.filter()
 	}
 }
 

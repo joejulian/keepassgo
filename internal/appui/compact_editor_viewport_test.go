@@ -128,7 +128,7 @@ func TestCompactEntryEditorWithKeyboardInsets(t *testing.T) {
 	frame(keyboardBottom)
 	tapPhoneViewport(&router, f32.Pt(float32(metric.Dp(70)), float32(primaryTop+metric.Dp(32))))
 	frame(keyboardBottom)
-	if !router.Source().Focused(&u.search) {
+	if !router.Source().Focused(u.search) {
 		t.Error("tap Search(Bellagio editor, keyboard open): browser search is not hittable above the editor")
 	}
 	save := saveButton()
@@ -174,7 +174,7 @@ func TestCompactBrowserSearchWithKeyboardInsets(t *testing.T) {
 	frame(keyboardBottom)
 	tapPhoneViewport(&router, searchPoint)
 	frame(keyboardBottom)
-	if !router.Source().Focused(&u.search) {
+	if !router.Source().Focused(u.search) {
 		t.Error("tap Search(Danny selected, keyboard open): search is not reachable")
 	}
 }

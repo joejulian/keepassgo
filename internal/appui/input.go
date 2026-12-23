@@ -251,7 +251,7 @@ func (u *ui) setKeyboardFocus(id focusID) {
 func (u *ui) editorForFocusID(id focusID) *widget.Editor {
 	switch {
 	case id == focusSearch:
-		return &u.search
+		return u.search
 	case strings.HasPrefix(string(id), "detail:"):
 		return u.detailFieldEditor(strings.TrimPrefix(string(id), "detail:"))
 	default:

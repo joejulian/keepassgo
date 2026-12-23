@@ -963,8 +963,12 @@ func (u *ui) applyPendingSharedLookup() {
 		return
 	}
 	u.pendingSharedLookupQuery = ""
+	if u.state.Section != appstate.SectionEntries {
+		u.resetSectionSearch(query)
+	} else {
+		u.search.SetText(query)
+	}
 	u.state.Section = appstate.SectionEntries
-	u.search.SetText(query)
 	u.filter()
 }
 

@@ -45,8 +45,8 @@ func TestSetKeyboardFocusRequestsTheMatchingEditor(t *testing.T) {
 	}
 
 	u.setKeyboardFocus(focusSearch)
-	if u.pendingFocusEditor != &u.search {
-		t.Fatalf("pendingFocusEditor = %p, want &u.search (%p)", u.pendingFocusEditor, &u.search)
+	if u.pendingFocusEditor != u.search {
+		t.Fatalf("pendingFocusEditor = %p, want u.search (%p)", u.pendingFocusEditor, u.search)
 	}
 }
 
