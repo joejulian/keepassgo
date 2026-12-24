@@ -136,24 +136,23 @@ func (u *ui) clearAPITokenSecret() {
 }
 
 func (u *ui) loadSelectedAPITokenIntoEditor() {
+	token, ok := u.selectedAPIToken()
+	u.loadAPITokenIdentity(tokenIdentityBasis(token))
+	if !ok || u.selectedAPIPolicyIndex >= 0 {
+		u.resetAPIPolicyComposer()
+	}
+}
+
+func (u *ui) loadAPITokenIdentity(basis apiTokenIdentityBasis) {
 	if u.apiTokenButtons != nil {
 		u.apiTokenButtons.retired = true
 	}
 	u.apiTokenIdentity = newAPITokenIdentity()
-	if u.selectedAPIPolicyIndex >= 0 {
-		u.resetAPIPolicyComposer()
-	}
-	token, ok := u.selectedAPIToken()
-	if !ok {
-		u.resetAPIPolicyComposer()
-		return
-	}
-	u.apiTokenName.SetText(token.Name)
-	u.apiTokenClientName.SetText(token.ClientName)
-	if token.ExpiresAt != nil {
-		u.apiTokenExpiresAt.SetText(token.ExpiresAt.UTC().Format(time.RFC3339))
-	}
-	u.apiTokenDisabled.Value = token.Disabled
+	u.apiTokenIdentity.basis = basis
+	u.apiTokenName.SetText(basis.name)
+	u.apiTokenClientName.SetText(basis.clientName)
+	u.apiTokenExpiresAt.SetText(basis.expiry)
+	u.apiTokenDisabled.Value = basis.disabled
 }
 
 func (u *ui) issueAPITokenAction() error {
@@ -185,6 +184,11 @@ func (u *ui) saveAPITokenAction() error {
 	if !ok {
 		return fmt.Errorf("no API token selected")
 	}
+	basis := tokenIdentityBasis(token)
+	if u.apiTokenIdentity.basis != basis {
+		u.loadAPITokenIdentity(basis)
+		return fmt.Errorf("API token changed since editing began; review the refreshed identity and try again")
+	}
 	expiresAt, err := parseAPITokenExpiry(u.apiTokenExpiresAt.Text())
 	if err != nil {
 		return err
@@ -193,7 +197,20 @@ func (u *ui) saveAPITokenAction() error {
 	token.ClientName = strings.TrimSpace(u.apiTokenClientName.Text())
 	token.ExpiresAt = expiresAt
 	token.Disabled = u.apiTokenDisabled.Value
-	return u.state.UpsertAPIToken(token)
+	next := tokenIdentityBasis(token)
+	if next == basis {
+		if u.state.Dirty {
+			return u.state.Save()
+		}
+		return nil
+	}
+	err = u.state.UpsertAPIToken(token)
+	// An autosave error can leave the identity applied in memory. Advance the
+	// basis only if that is what the live model now contains.
+	if current, ok := u.selectedAPIToken(); ok && tokenIdentityBasis(current) == next {
+		u.apiTokenIdentity.basis = next
+	}
+	return err
 }
 
 func (u *ui) rotateAPITokenAction() error {
@@ -237,15 +254,15 @@ func (u *ui) deleteAPITokenAction() error {
 	if id == "" {
 		return fmt.Errorf("no API token selected")
 	}
-	if err := u.state.DeleteAPIToken(id); err != nil {
-		return err
+	applied, err := u.state.DeleteAPIToken(id)
+	if applied {
+		if u.apiTokenSecretID == id {
+			u.clearAPITokenSecret()
+		}
+		u.state.SelectedEntryID = ""
+		u.loadSelectedAPITokenIntoEditor()
 	}
-	if u.apiTokenSecretID == id {
-		u.clearAPITokenSecret()
-	}
-	u.state.SelectedEntryID = ""
-	u.loadSelectedAPITokenIntoEditor()
-	return nil
+	return err
 }
 
 func parseAPITokenExpiry(text string) (*time.Time, error) {

@@ -104,21 +104,24 @@ func TestUIAPITokenIssueAutosaveFailureRetainsSecretAndAudit(t *testing.T) {
 	}
 
 	sess.saveErr = nil
-	if err := u.saveAction(); err != nil {
-		t.Fatalf("Save vault after failed Issue: %v", err)
-	}
+	frame, tap := tokenTestGUI(t, u)
+	tap("Save Token", "Bellagio Console")
+	frame()
 	if len(sess.saves) != 1 || u.state.Dirty || u.selectedAPITokenSecret() != secret {
-		t.Fatal("Save vault retry did not persist once, clear dirty state, and retain the same one-time secret")
+		t.Fatal("Save Token retry did not persist once, clear dirty state, and retain the same one-time secret")
+	}
+	if got := len(sess.replacements); got != 1 {
+		t.Errorf("Save Token retry: got %d model replacements, want only the original issuance", got)
 	}
 	persisted, err := apitokens.Entries(sess.saves[0])
 	if err != nil || len(persisted) != 1 || persisted[0].ID != token.ID {
-		t.Fatal("Save vault retry did not persist exactly the originally issued token")
+		t.Fatal("Save Token retry did not persist exactly the originally issued token")
 	}
 	if _, err := apitokens.Authenticate(persisted, secret, token.CreatedAt); err != nil {
-		t.Error("Save vault retry persisted a token that did not authenticate with the original one-time secret")
+		t.Error("Save Token retry persisted a token that did not authenticate with the original one-time secret")
 	}
 	if got := len(u.state.AuditLog.Events()); got != 1 {
-		t.Errorf("Save vault retry: got %d audit events, want only the original issuance", got)
+		t.Errorf("Save Token retry: got %d audit events, want only the original issuance", got)
 	}
 }
 
@@ -147,6 +150,9 @@ func TestUIAPITokenRotateAutosaveFailureRetainsNewSecret(t *testing.T) {
 	}
 	if len(sess.saves) != 2 || u.state.Dirty || u.selectedAPITokenSecret() != secret {
 		t.Fatal("Save Token after failed Rotate did not persist the rotation once and retain the new secret")
+	}
+	if len(sess.replacements) != 2 || len(u.state.AuditLog.Events()) != 2 {
+		t.Error("Save Token after failed Rotate must not replace the model or record another audit event")
 	}
 	persisted, err := apitokens.Entries(sess.saves[1])
 	if err != nil || len(persisted) != 1 || persisted[0].ID != id {
@@ -187,6 +193,98 @@ func TestUIAPITokenDisableAutosaveFailureRefreshesIdentityForSave(t *testing.T) 
 	persisted, err := apitokens.Entries(sess.saves[1])
 	if err != nil || len(persisted) != 1 || persisted[0].ID != id || !persisted[0].Disabled || persisted[0].Name != token.Name {
 		t.Error("Save Token after failed Disable did not keep the same token disabled with its applied identity")
+	}
+}
+
+func TestUIAPITokenSaveAfterSyncDoesNotApplyStaleIdentity(t *testing.T) {
+	sess := &apiTokenIssueSession{}
+	u := newUIWithState("desktop", sess, statePaths{})
+	id := issueTestAPIToken(t, u, "Bellagio Console")
+	u.apiTokenName.SetText("Mirage Draft")
+	frame, tap := tokenTestGUI(t, u)
+	tap("Save Token", "Bellagio Console")
+
+	// Install the model that synchronization would hand back to the UI.
+	model := sess.model.Clone()
+	token, err := apitokens.Find(model, id)
+	if err != nil {
+		t.Fatalf("find Bellagio token before sync: %v", err)
+	}
+	token.Disabled = true
+	if err := apitokens.Upsert(&model, token); err != nil {
+		t.Fatalf("prepare synchronized Bellagio token: %v", err)
+	}
+	sess.Replace(model)
+	frame()
+	if !u.apiTokenDisabled.Value || u.apiTokenName.Text() != token.Name {
+		t.Error("first frame after sync must replace the stale draft with the disabled Bellagio identity")
+	}
+	tap("Save Token", "Bellagio Console")
+	frame()
+	current, ok := u.selectedAPIToken()
+	if !ok || current.ID != id || !current.Disabled || current.Name != token.Name {
+		t.Fatal("Save Token after sync overwrote the synchronized Bellagio identity")
+	}
+	if len(sess.replacements) != 2 || len(sess.saves) != 1 {
+		t.Error("queued and fresh Save Token clicks after sync must not mutate or save the unchanged Bellagio identity")
+	}
+}
+
+func TestUIAPITokenSaveAutosaveFailureRetriesOnlyPersistence(t *testing.T) {
+	sess := &apiTokenIssueSession{}
+	u := newUIWithState("desktop", sess, statePaths{})
+	u.state.AuditLog = apiaudit.New(10)
+	id := issueTestAPIToken(t, u, "Bellagio Console")
+	u.apiTokenName.SetText("Mirage Console")
+	saveErr := errors.New("Bellagio vault save failed")
+	sess.saveErr = saveErr
+	if err := u.saveAPITokenAction(); !errors.Is(err, saveErr) || !u.state.Dirty {
+		t.Fatal("Save Token with a Mirage draft and failed autosave must report the error and leave the vault dirty")
+	}
+	sess.saveErr = nil
+	if err := u.saveAPITokenAction(); err != nil || u.state.Dirty {
+		t.Fatal("unchanged Save Token retry must persist the applied Mirage draft")
+	}
+	if len(sess.replacements) != 2 || len(sess.saves) != 2 || len(u.state.AuditLog.Events()) != 2 {
+		t.Fatal("Save Token retry must not replace the model or audit the identity edit again")
+	}
+	token, err := apitokens.Find(sess.saves[1], id)
+	if err != nil || token.Name != "Mirage Console" {
+		t.Error("Save Token retry did not persist the edited name under the original token ID")
+	}
+}
+
+func TestUIAPITokenDeleteAutosaveFailureClearsAppliedSelection(t *testing.T) {
+	sess := &apiTokenIssueSession{}
+	u := newUIWithState("desktop", sess, statePaths{})
+	u.state.AuditLog = apiaudit.New(10)
+	id := issueTestAPIToken(t, u, "Bellagio Console")
+	sess.locked = true
+	if err := u.deleteAPITokenAction(); err == nil || u.state.SelectedEntryID != id || u.apiTokenSecret == "" {
+		t.Fatal("Delete rejected by the model must preserve the selected Bellagio token and secret")
+	}
+	sess.locked = false
+
+	saveErr := errors.New("Bellagio vault save failed")
+	sess.saveErr = saveErr
+	if err := u.deleteAPITokenAction(); !errors.Is(err, saveErr) {
+		t.Fatal("applied Delete must return the autosave error")
+	}
+	tokens, err := u.state.APITokens()
+	if err != nil || len(tokens) != 0 || u.state.SelectedEntryID != "" || u.apiTokenSecret != "" ||
+		u.apiTokenSecretID != "" || !u.state.Dirty {
+		t.Fatal("applied Delete must remove the live token, clear selection and retained secret, and leave the vault dirty")
+	}
+	sess.saveErr = nil
+	if err := u.state.Save(); err != nil || len(sess.saves) != 2 || u.state.Dirty {
+		t.Fatal("Save vault after failed Delete must persist once and clear dirty state")
+	}
+	tokens, err = apitokens.Entries(sess.saves[1])
+	if err != nil || len(tokens) != 0 {
+		t.Error("Save vault retry did not persist the deletion")
+	}
+	if events := u.state.AuditLog.Events(); len(events) != 2 || events[0].Type != apiaudit.EventTokenDeleted || events[0].TokenID != id {
+		t.Error("Delete and Save vault retry must record exactly one deletion of the Bellagio token")
 	}
 }
 

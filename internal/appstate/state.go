@@ -308,8 +308,10 @@ func (s *State) RevokeAPIToken(id string, when time.Time) (applied bool, err err
 	return result.applied, err
 }
 
-func (s *State) DeleteAPIToken(id string) error {
-	_, err := s.mutateAPITokens(apiaudit.EventTokenDeleted, "deleted API token", func(model *vault.Model) (tokenMutationResult, error) {
+// DeleteAPIToken reports whether deletion was applied to the live model,
+// even if autosave then failed and returned an error.
+func (s *State) DeleteAPIToken(id string) (applied bool, err error) {
+	result, err := s.mutateAPITokens(apiaudit.EventTokenDeleted, "deleted API token", func(model *vault.Model) (tokenMutationResult, error) {
 		token, err := apitokens.Find(*model, id)
 		if err != nil {
 			return tokenMutationResult{}, err
@@ -319,7 +321,7 @@ func (s *State) DeleteAPIToken(id string) error {
 		}
 		return tokenMutationResult{token: token}, nil
 	})
-	return err
+	return result.applied, err
 }
 
 type tokenMutationResult struct {

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"reflect"
 	"strings"
+	"time"
 
 	"gioui.org/layout"
 	"gioui.org/widget"
@@ -13,10 +14,28 @@ import (
 )
 
 type apiTokenIdentity struct {
+	basis              apiTokenIdentityBasis
 	apiTokenName       widget.Editor
 	apiTokenClientName widget.Editor
 	apiTokenExpiresAt  widget.Editor
 	apiTokenDisabled   widget.Bool
+}
+
+// apiTokenIdentityBasis snapshots the selected token fields that Save Token can
+// overwrite. Policy-only changes don't invalidate an identity draft.
+type apiTokenIdentityBasis struct {
+	id, name, clientName, expiry string
+	disabled                     bool
+}
+
+func tokenIdentityBasis(token apitokens.Token) apiTokenIdentityBasis {
+	basis := apiTokenIdentityBasis{
+		id: token.ID, name: token.Name, clientName: token.ClientName, disabled: token.Disabled,
+	}
+	if token.ExpiresAt != nil {
+		basis.expiry = token.ExpiresAt.UTC().Format(time.RFC3339)
+	}
+	return basis
 }
 
 func newAPITokenIdentity() *apiTokenIdentity {
@@ -81,6 +100,9 @@ func (u *ui) prepareAPITokenButtons() {
 		return
 	}
 	token, _ := u.selectedAPIToken()
+	if basis := tokenIdentityBasis(token); u.apiTokenIdentity.basis != basis {
+		u.loadAPITokenIdentity(basis)
+	}
 	old := u.apiTokenButtons
 	if old.matches(token, u.selectedAPIPolicyIndex) {
 		return

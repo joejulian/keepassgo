@@ -154,8 +154,8 @@ func TestIssueRotateDisableRevokeAndDeleteAPIToken(t *testing.T) {
 		t.Fatalf("APITokens() after revoke = %#v, want disabled revoked token", tokens)
 	}
 
-	if err := state.DeleteAPIToken(issued.ID); err != nil {
-		t.Fatalf("DeleteAPIToken() error = %v", err)
+	if applied, err := state.DeleteAPIToken(issued.ID); err != nil || !applied {
+		t.Fatalf("DeleteAPIToken() applied = %t, error = %v; want true, nil", applied, err)
 	}
 	tokens, err = state.APITokens()
 	if err != nil {
