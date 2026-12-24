@@ -37,7 +37,7 @@ func (u *ui) bannerSurface() uiBanner {
 			Detail:  u.loadingDetailMessage(),
 		}
 	case strings.TrimSpace(u.state.ErrorMessage) != "" &&
-		(!u.securityDialogOpen || u.state.ErrorMessage != u.settingsSaveError):
+		(!u.securityDialogOpen || (u.state.ErrorMessage != u.settingsSaveError && u.state.ErrorMessage != u.uiPreferencesSaveError)):
 		return uiBanner{
 			Kind:        bannerError,
 			Message:     strings.TrimSpace(u.state.ErrorMessage),
@@ -793,8 +793,11 @@ func (u *ui) handleLifecycleClicks(gtx layout.Context) {
 	}
 	for u.toggleLifecycleAdvanced.Clicked(gtx) {
 		if !u.lifecycleBusy() {
-			u.lifecycleAdvancedHidden = !u.lifecycleAdvancedHidden
-			u.saveUIPreferences()
+			prefs := u.currentUIPreferences()
+			prefs.LifecycleAdvancedHidden = !prefs.LifecycleAdvancedHidden
+			if u.writeLiveUIPreferences(prefs) {
+				u.lifecycleAdvancedHidden = prefs.LifecycleAdvancedHidden
+			}
 		}
 	}
 }
@@ -937,16 +940,13 @@ func (u *ui) handleAutofillPreferenceClicks(gtx layout.Context) {
 		u.setAutofillNoticePreference(autofillNoticeSuppressed)
 	}
 	for u.showAutofillApprovalAsk.Clicked(gtx) {
-		u.autofillFirstFillApprovalMode = autofillFirstFillApprovalAsk
-		u.saveUIPreferences()
+		u.setAutofillFirstFillApprovalMode(autofillFirstFillApprovalAsk)
 	}
 	for u.showAutofillApprovalAllow.Clicked(gtx) {
-		u.autofillFirstFillApprovalMode = autofillFirstFillApprovalAllow
-		u.saveUIPreferences()
+		u.setAutofillFirstFillApprovalMode(autofillFirstFillApprovalAllow)
 	}
 	for u.showAutofillApprovalBlock.Clicked(gtx) {
-		u.autofillFirstFillApprovalMode = autofillFirstFillApprovalBlock
-		u.saveUIPreferences()
+		u.setAutofillFirstFillApprovalMode(autofillFirstFillApprovalBlock)
 	}
 }
 
@@ -977,12 +977,19 @@ func (u *ui) handleAccessibilityClicks(gtx layout.Context) {
 		prefs.KeyboardFocus = keyboardFocusProminent
 	}
 	if prefs != u.accessibilityPrefs {
-		if prefs.DisplayDensity != u.accessibilityPrefs.DisplayDensity {
-			// Keep the explicit-save form's density value in step with the live choice.
-			u.settingsDenseLayout.Value = prefs.DisplayDensity == displayDensityDense
+		densityChanged := prefs.DisplayDensity != u.accessibilityPrefs.DisplayDensity
+		next := u.currentUIPreferences()
+		next.DisplayDensity, next.Contrast = prefs.DisplayDensity, prefs.Contrast
+		next.ReducedMotion, next.KeyboardFocus = prefs.ReducedMotion, prefs.KeyboardFocus
+		next.DenseLayout = prefs.DisplayDensity == displayDensityDense
+		if !u.writeLiveUIPreferences(next) {
+			return
 		}
 		u.applyAccessibilityPreferences(prefs)
-		u.saveUIPreferences()
+		if densityChanged {
+			// Keep the explicit-save form's density value in step with the live choice.
+			u.settingsDenseLayout.Value = u.denseLayout
+		}
 	}
 }
 
@@ -1429,12 +1436,18 @@ func (u *ui) handleGroupClicks(gtx layout.Context) {
 		u.filter()
 	}
 	for u.toggleGroupControls.Clicked(gtx) {
-		u.groupControlsHidden = !u.groupControlsHidden
-		u.saveUIPreferences()
+		prefs := u.currentUIPreferences()
+		prefs.GroupControlsHidden = !prefs.GroupControlsHidden
+		if u.writeLiveUIPreferences(prefs) {
+			u.groupControlsHidden = prefs.GroupControlsHidden
+		}
 	}
 	for u.toggleHistory.Clicked(gtx) {
-		u.historyHidden = !u.historyHidden
-		u.saveUIPreferences()
+		prefs := u.currentUIPreferences()
+		prefs.HistoryHidden = !prefs.HistoryHidden
+		if u.writeLiveUIPreferences(prefs) {
+			u.historyHidden = prefs.HistoryHidden
+		}
 	}
 	for u.renameGroup.Clicked(gtx) {
 		u.clearDeleteGroupConfirmation()

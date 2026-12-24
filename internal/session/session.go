@@ -26,7 +26,7 @@ var (
 	ErrNoPath                 = errors.New("no vault path configured")
 	ErrQuickUnlockUnavailable = errors.New("quick unlock is unavailable")
 	ErrQuickUnlockFailed      = errors.New("quick unlock failed; full master key required")
-	// ErrVaultSelectionChanged means a Settings draft no longer targets the active vault.
+	// ErrVaultSelectionChanged means an operation no longer targets the active vault.
 	ErrVaultSelectionChanged = errors.New("vault selection changed")
 )
 
@@ -35,10 +35,12 @@ var (
 type Manager struct {
 	mu              sync.Mutex
 	vaultGeneration uint64
+	attachmentEpoch uint64
+	syncOrigin      vaultAttachment // Set only on synchronization snapshots.
 	managerState
 }
 
-// Keep the mutex and selection generation on the live manager when installing
+// Keep the mutex and selection identity on the live manager when installing
 // a staged state or cloning a snapshot for background work.
 type managerState struct {
 	model          vault.Model
@@ -106,7 +108,14 @@ type PreparedUnlock struct {
 // PreparedSynchronization holds a completed session snapshot that can be
 // transferred back to the UI thread after background synchronization.
 type PreparedSynchronization struct {
-	state managerState
+	origin vaultAttachment
+	state  managerState
+}
+
+// A vault attachment survives lock and unlock, unlike a Settings selection.
+type vaultAttachment struct {
+	manager *Manager
+	epoch   uint64
 }
 
 // VaultSelection identifies the active vault at the time an operation started.
@@ -149,6 +158,15 @@ func (m *Manager) SecuritySettingsSnapshot() (vault.SecuritySettings, VaultSelec
 
 func (m *Manager) vaultSelection() VaultSelection {
 	return VaultSelection{manager: m, generation: m.vaultGeneration}
+}
+
+func (m *Manager) vaultAttachment() vaultAttachment {
+	return vaultAttachment{manager: m, epoch: m.attachmentEpoch}
+}
+
+func (m *Manager) vaultAttachmentChanged() {
+	m.vaultGeneration++
+	m.attachmentEpoch++
 }
 
 // SaveSecuritySettings only applies a draft to the selection it was read from.
@@ -358,8 +376,18 @@ func (m *Manager) Create(model vault.Model, key vault.MasterKey) error {
 	m.lastRemotePush = nil
 	m.locked = false
 	m.warning = ""
-	m.vaultGeneration++
+	m.vaultAttachmentChanged()
 	return nil
+}
+
+// Detach forgets the current vault without replacing the shared Manager.
+func (m *Manager) Detach() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.clearQuickUnlockKey()
+	m.dropDecodedConfig()
+	m.managerState = managerState{}
+	m.vaultAttachmentChanged()
 }
 
 func (m *Manager) HasVault() bool {
@@ -542,7 +570,7 @@ func PrepareSynchronization(current *Manager) (PreparedSynchronization, error) {
 	if err := prepared.Synchronize(); err != nil {
 		return PreparedSynchronization{}, err
 	}
-	return PreparedSynchronization{state: prepared.managerState}, nil
+	return PreparedSynchronization{origin: prepared.syncOrigin, state: prepared.managerState}, nil
 }
 
 // PrepareRemoteBindingSynchronization merges a single WebDAV revision and
@@ -559,7 +587,7 @@ func PrepareRemoteBindingSynchronization(
 	if err := prepared.synchronizeRemoteBinding(client, path); err != nil {
 		return PreparedSynchronization{}, err
 	}
-	return PreparedSynchronization{state: prepared.managerState}, nil
+	return PreparedSynchronization{origin: prepared.syncOrigin, state: prepared.managerState}, nil
 }
 
 func (m *Manager) synchronizeRemoteBinding(client webdav.Client, path string) error {
@@ -617,25 +645,31 @@ func isStrongWebDAVETag(tag string) bool {
 	return true
 }
 
-// ApplyPreparedSynchronization transfers a completed synchronization result
-// to the live session. Callers must invoke it on the UI thread.
-func (m *Manager) ApplyPreparedSynchronization(prepared PreparedSynchronization) {
+// ApplyPreparedSynchronization installs a result only on its original vault
+// attachment. If it is now locked, install only the synchronized image and
+// metadata; do not unlock it or restore any decoded secrets.
+func (m *Manager) ApplyPreparedSynchronization(prepared PreparedSynchronization) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if prepared.origin != m.vaultAttachment() {
+		return ErrVaultSelectionChanged
+	}
 	if m.locked {
 		m.encoded = prepared.state.encoded
 		m.baseline = prepared.state.baseline
 		m.remoteVersion = prepared.state.remoteVersion
 		m.lockedSettings = prepared.state.securitySettings()
-		return
+		return nil
 	}
 	m.managerState = prepared.state
 	m.syncDraftID = ""
 	m.syncTemplate = false
+	return nil
 }
 
 // SnapshotForSynchronization creates an isolated session on which callers
-// can stage edits without changing the live model or its merge baseline.
+// can stage edits without changing the live model or its merge baseline. It
+// captures the original attachment before any staging or background work.
 func (m *Manager) SnapshotForSynchronization() *Manager {
 	return m.cloneForBackground()
 }
@@ -681,7 +715,11 @@ func (m *Manager) checkSynchronizationDraft(merged vault.Model) error {
 func (m *Manager) cloneForBackground() *Manager {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	clone := &Manager{managerState: m.managerState}
+	origin := m.syncOrigin
+	if origin.manager == nil {
+		origin = m.vaultAttachment()
+	}
+	clone := &Manager{managerState: m.managerState, syncOrigin: origin}
 	clone.model = cloneModel(m.model)
 	clone.encoded = slices.Clone(m.encoded)
 	clone.key.KeyFileData = slices.Clone(m.key.KeyFileData)
@@ -839,7 +877,7 @@ func (m *Manager) AdoptRemoteTarget(client webdav.Client, path string) error {
 	m.path = ""
 	m.baseline = pushed.image
 	m.lastRemotePush = nil
-	m.vaultGeneration++
+	m.vaultAttachmentChanged()
 	return nil
 }
 
@@ -852,7 +890,7 @@ func (m *Manager) SaveAs(path string) error {
 
 	if m.path != path {
 		m.path = path
-		m.vaultGeneration++
+		m.vaultAttachmentChanged()
 	}
 	return nil
 }
@@ -1175,7 +1213,7 @@ func (m *Manager) applyPreparedLocalOpen(prepared PreparedLocalOpen) {
 	m.requireRemoteETag = false
 	m.lastRemotePush = nil
 	m.warning = prepared.Warning
-	m.vaultGeneration++
+	m.vaultAttachmentChanged()
 }
 
 func (m *Manager) ApplyPreparedRemoteOpen(prepared PreparedRemoteOpen) {
@@ -1199,7 +1237,7 @@ func (m *Manager) applyPreparedRemoteOpen(prepared PreparedRemoteOpen) {
 	m.lastRemotePush = nil
 	m.path = ""
 	m.warning = prepared.Warning
-	m.vaultGeneration++
+	m.vaultAttachmentChanged()
 }
 
 // PasswordUnlockSnapshot returns an isolated encrypted image along with the
@@ -1271,6 +1309,8 @@ func (m *Manager) ChangeMasterKey(key vault.MasterKey) error {
 	m.encoded = encoded.Bytes()
 	m.baseline = nil // The persisted revision still uses the previous key.
 	m.lastRemotePush = nil
+	// A sync encrypted with the previous key must not be installed.
+	m.attachmentEpoch++
 	if m.locked {
 		m.clearQuickUnlockKey()
 		m.dropDecodedConfig()

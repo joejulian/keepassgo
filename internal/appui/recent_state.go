@@ -246,9 +246,17 @@ func (u *ui) loadUIPreferences() {
 }
 
 func (u *ui) saveUIPreferences() {
-	// Live preferences have historically been best-effort. Explicit Save
-	// uses persistUIPreferences directly and reports any write failure.
-	_ = u.persistUIPreferences(u.currentUIPreferences())
+	// Keep rule edits in their editors on failure so the user can retry.
+	u.writeLiveUIPreferences(u.currentUIPreferences())
+}
+
+func (u *ui) writeLiveUIPreferences(prefs uiPreferences) bool {
+	if err := u.persistUIPreferences(prefs); err != nil {
+		u.uiPreferencesSaveError = fmt.Sprintf("UI preferences not saved; retry the change: %v", err)
+		u.state.ErrorMessage = u.uiPreferencesSaveError
+		return false
+	}
+	return true
 }
 
 func (u *ui) currentUIPreferences() uiPreferences {
@@ -274,12 +282,15 @@ func (u *ui) currentUIPreferences() uiPreferences {
 }
 
 func (u *ui) persistUIPreferences(prefs uiPreferences) error {
-	if strings.TrimSpace(u.uiPreferencesPath) == "" {
-		return nil
+	if strings.TrimSpace(u.uiPreferencesPath) != "" {
+		if err := writePreferencesFile(u.uiPreferencesPath, prefs); err != nil {
+			return fmt.Errorf("write UI preferences: %w", err)
+		}
 	}
-	if err := writePreferencesFile(u.uiPreferencesPath, prefs); err != nil {
-		return fmt.Errorf("write UI preferences: %w", err)
+	if u.state.ErrorMessage == u.uiPreferencesSaveError {
+		u.state.ErrorMessage = ""
 	}
+	u.uiPreferencesSaveError = ""
 	return nil
 }
 
@@ -364,13 +375,29 @@ func (u *ui) autofillFirstFillApprovalSummary() string {
 }
 
 func (u *ui) setStatusBannerTTL(value time.Duration) {
-	u.statusBannerTTL = normalizedStatusBannerTTL(int(value / time.Millisecond))
-	u.saveUIPreferences()
+	prefs := u.currentUIPreferences()
+	value = normalizedStatusBannerTTL(int(value / time.Millisecond))
+	prefs.StatusBannerMillis = int(value / time.Millisecond)
+	if u.writeLiveUIPreferences(prefs) {
+		u.statusBannerTTL = value
+	}
 }
 
 func (u *ui) setAutofillNoticePreference(value autofillNoticeMode) {
-	u.autofillNoticePreference = normalizedAutofillNoticeMode(string(value))
-	u.saveUIPreferences()
+	prefs := u.currentUIPreferences()
+	value = normalizedAutofillNoticeMode(string(value))
+	prefs.AutofillNoticeMode = string(value)
+	if u.writeLiveUIPreferences(prefs) {
+		u.autofillNoticePreference = value
+	}
+}
+
+func (u *ui) setAutofillFirstFillApprovalMode(value autofillFirstFillApprovalMode) {
+	prefs := u.currentUIPreferences()
+	prefs.AutofillPrivacy.FirstFillApprovalMode = string(value)
+	if u.writeLiveUIPreferences(prefs) {
+		u.autofillFirstFillApprovalMode = value
+	}
 }
 
 func (u *ui) noteRecentRemote(baseURL, path string) {
@@ -487,8 +514,13 @@ func (u *ui) switchToLifecycleSelection(mode string) {
 	// The outgoing Android vault's timer and notification belong to its
 	// session. They must not quick-lock the new, empty chooser session.
 	u.stopMobileSession()
+	u.clearPasskeyFlow()
 	u.settingsVaultSelectionChanged()
-	u.state.Session = &session.Manager{}
+	if manager, ok := u.state.Session.(*session.Manager); ok {
+		manager.Detach()
+	} else {
+		u.state.Session = &session.Manager{}
+	}
 	u.state.CurrentPath = nil
 	u.state.SelectedEntryID = ""
 	u.state.Section = appstate.SectionEntries
@@ -500,6 +532,7 @@ func (u *ui) switchToLifecycleSelection(mode string) {
 	u.loadingMessage = ""
 	u.loadingActionLabel = ""
 	u.lastLifecycleAction = ""
+	u.pendingLifecycleOpenIntent = lifecycleOpenIntentNone
 	u.lifecycleMode = mode
 	u.editingEntry = false
 	u.clearPendingEntryTransition()
@@ -508,25 +541,19 @@ func (u *ui) switchToLifecycleSelection(mode string) {
 	u.clearMasterPassword()
 	u.keyFilePath.SetText("")
 	u.search.SetText("")
-	switch mode {
-	case "remote":
-		u.setSelectedVaultPath("")
-		u.remoteBaseURL.SetText("")
-		u.remotePath.SetText("")
-		u.remoteUsername.SetText("")
-		u.remotePassword.SetText("")
-		u.selectedRemoteConnection = false
-	default:
-		u.setSelectedVaultPath("")
-		u.remoteBaseURL.SetText("")
-		u.remotePath.SetText("")
-		u.remoteUsername.SetText("")
-		u.remotePassword.SetText("")
-		u.selectedRemoteConnection = false
-	}
+	u.setSelectedVaultPath("")
+	u.remoteBaseURL.SetText("")
+	u.remotePath.SetText("")
+	u.remoteUsername.SetText("")
+	u.remotePassword.SetText("")
+	u.selectedRemoteConnection = false
+	u.selectedVaultRemoteProfileID = ""
+	u.selectedVaultRemoteCredentialEntryID = ""
+	u.selectedVaultRemoteSyncMode = appstate.SyncModeManual
 	u.requestMasterPassFocus = u.hasSelectedLifecycleTarget()
 	u.filter()
 	u.loadSelectedEntryIntoEditor()
+	u.syncHostedAPI()
 }
 
 func (u *ui) latestRecentRemote() (recentRemoteRecord, bool, time.Time) {
@@ -912,14 +939,24 @@ func (u *ui) selectedVaultRemoteCredentialEntry() (vault.Entry, bool) {
 }
 
 func (u *ui) selectedVaultRemoteBinding() (appstate.RemoteBinding, bool) {
+	return u.selectVaultRemoteBinding(u.state.Session)
+}
+
+func (u *ui) selectVaultRemoteBinding(current appstate.CurrentSession) (appstate.RemoteBinding, bool) {
 	localVaultPath := strings.TrimSpace(u.vaultPath.Text())
 	profileID := strings.TrimSpace(u.selectedVaultRemoteProfileID)
-	if profileID == "" {
-		profileID = u.validRemoteProfileSelection(u.availableRemoteProfiles())
-	}
 	credentialID := strings.TrimSpace(u.selectedVaultRemoteCredentialEntryID)
-	if credentialID == "" {
-		credentialID = u.validRemoteCredentialSelection(u.availableRemoteCredentialEntries())
+	if current != nil && (profileID == "" || credentialID == "") {
+		model, err := current.Current()
+		if err != nil {
+			return appstate.RemoteBinding{}, false
+		}
+		if profileID == "" {
+			profileID = u.validRemoteProfileSelection(model.RemoteProfiles)
+		}
+		if credentialID == "" {
+			credentialID = u.validRemoteCredentialSelection(model.Entries)
+		}
 	}
 	if profileID == "" || credentialID == "" {
 		return appstate.RemoteBinding{}, false
@@ -1240,11 +1277,15 @@ func (u *ui) bootstrapSelectedVaultRemoteBinding(key vault.MasterKey) (appstate.
 }
 
 func (u *ui) resolvedSelectedVaultRemoteBinding() (appstate.RemoteBinding, appstate.ResolvedRemoteBinding, bool, error) {
-	binding, ok := u.selectedVaultRemoteBinding()
+	return u.resolveSelectedVaultRemoteBinding(u.state.Session)
+}
+
+func (u *ui) resolveSelectedVaultRemoteBinding(current appstate.CurrentSession) (appstate.RemoteBinding, appstate.ResolvedRemoteBinding, bool, error) {
+	binding, ok := u.selectVaultRemoteBinding(current)
 	if !ok {
 		return appstate.RemoteBinding{}, appstate.ResolvedRemoteBinding{}, false, nil
 	}
-	model, err := u.state.Session.Current()
+	model, err := current.Current()
 	if err != nil {
 		return appstate.RemoteBinding{}, appstate.ResolvedRemoteBinding{}, false, err
 	}
@@ -1745,8 +1786,8 @@ func (u *ui) currentSessionIsRemote() bool {
 	return ok && session.IsRemote()
 }
 
-func (u *ui) resolvedSelectedVaultRemoteBindingForAutoSync() (appstate.RemoteBinding, appstate.ResolvedRemoteBinding, bool, error) {
-	binding, resolved, ok, err := u.resolvedSelectedVaultRemoteBinding()
+func (u *ui) resolvedSelectedVaultRemoteBindingForAutoSync(current appstate.CurrentSession) (appstate.RemoteBinding, appstate.ResolvedRemoteBinding, bool, error) {
+	binding, resolved, ok, err := u.resolveSelectedVaultRemoteBinding(current)
 	if err == nil || !ok {
 		return binding, resolved, ok, err
 	}
@@ -1764,7 +1805,7 @@ func (u *ui) synchronizeSelectedRemoteBindingOnOpen() error {
 	if u.currentSessionIsRemote() {
 		return nil
 	}
-	binding, resolved, ok, err := u.resolvedSelectedVaultRemoteBindingForAutoSync()
+	binding, resolved, ok, err := u.resolvedSelectedVaultRemoteBindingForAutoSync(u.state.Session)
 	if err != nil || !ok {
 		return err
 	}
@@ -1791,7 +1832,7 @@ func (u *ui) synchronizeSelectedRemoteBindingOnSave() error {
 	if u.currentSessionIsRemote() {
 		return nil
 	}
-	binding, resolved, ok, err := u.resolvedSelectedVaultRemoteBindingForAutoSync()
+	binding, resolved, ok, err := u.resolvedSelectedVaultRemoteBindingForAutoSync(u.state.Session)
 	if err != nil || !ok {
 		return err
 	}
@@ -1820,7 +1861,7 @@ func (u *ui) synchronizeSelectedRemoteBinding() (bool, error) {
 	if u.currentSessionIsRemote() {
 		return false, nil
 	}
-	binding, resolved, ok, err := u.resolvedSelectedVaultRemoteBindingForAutoSync()
+	binding, resolved, ok, err := u.resolvedSelectedVaultRemoteBindingForAutoSync(u.state.Session)
 	if err != nil || !ok {
 		return false, err
 	}

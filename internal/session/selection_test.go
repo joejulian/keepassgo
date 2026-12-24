@@ -1,12 +1,44 @@
 package session
 
 import (
+	"bytes"
 	"errors"
 	"path/filepath"
 	"testing"
 
 	"git.julianfamily.org/keepassgo/internal/vault"
 )
+
+func TestPreparedSynchronizationRejectsSnapshotFromBeforeReopen(t *testing.T) {
+	key := vault.MasterKey{Password: "Bellagio rehearsal"}
+	path := filepath.Join(t.TempDir(), "bellagio.kdbx")
+	settings := vault.SecuritySettings{Cipher: vault.CipherAES256, KDF: vault.KDFAES}
+	var manager Manager
+	if _, err := manager.CreateLocal(path, key, settings, false); err != nil {
+		t.Fatal(err)
+	}
+	snapshot := manager.SnapshotForSynchronization()
+	snapshot.Replace(vault.Model{Entries: []vault.Entry{{ID: "danny", Title: "Danny's blueprint"}}})
+
+	// The worker starts after the live manager has reopened the very same path.
+	if err := manager.Open(path, key); err != nil {
+		t.Fatal(err)
+	}
+	if err := manager.QuickLock(); err != nil {
+		t.Fatal(err)
+	}
+	before := manager.EncodedBytes()
+	prepared, err := PrepareSynchronization(snapshot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := manager.ApplyPreparedSynchronization(prepared); !errors.Is(err, ErrVaultSelectionChanged) {
+		t.Errorf("ApplyPreparedSynchronization after Bellagio reopen = %v, want ErrVaultSelectionChanged", err)
+	}
+	if !manager.QuickUnlockAvailable() || !bytes.Equal(manager.EncodedBytes(), before) {
+		t.Error("stale synchronization changed the reopened Bellagio Quick Lock image")
+	}
+}
 
 func TestVaultSelectionDoesNotSurviveReopeningSamePath(t *testing.T) {
 	key := vault.MasterKey{Password: "Bellagio rehearsal"}

@@ -2302,7 +2302,9 @@ func TestRemoteBindingSynchronizationPropagatesDeletedEntryAfterRestart(t *testi
 	if err != nil {
 		t.Fatalf("PrepareRemoteBindingSynchronization() error = %v", err)
 	}
-	restarted.ApplyPreparedSynchronization(prepared)
+	if err := restarted.ApplyPreparedSynchronization(prepared); err != nil {
+		t.Fatalf("ApplyPreparedSynchronization(Bellagio cache) = %v", err)
+	}
 
 	current, err := restarted.Current()
 	if err != nil {

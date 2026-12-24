@@ -55,7 +55,7 @@ func (m *Manager) createLocal(
 	next.path = path
 	next.setPersistedBytes(next.encoded)
 	m.managerState = next.managerState
-	m.vaultGeneration++
+	m.vaultAttachmentChanged()
 	return path, nil
 }
 

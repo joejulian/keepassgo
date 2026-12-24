@@ -111,6 +111,99 @@ func TestUISettingsLiveChoicesSurviveDismissalWithoutSavingDraft(t *testing.T) {
 	}
 }
 
+func TestUILivePreferenceFailureCanBeRetriedAndSurvivesRestart(t *testing.T) {
+	paths := defaultStatePaths(t.TempDir())
+	if err := os.Mkdir(paths.UIPreferencesPath, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	u := newUIWithState("desktop", &session.Manager{}, paths)
+	gtx := layout.Context{Ops: new(op.Ops)}
+	u.openSecuritySettings.Click()
+	u.handleHeaderAndDialogClicks(gtx)
+	originalDensity, originalDraft := u.accessibilityPrefs.DisplayDensity, u.settingsDenseLayout.Value
+	u.settingsKDF.SetText("Bellagio rehearsal")
+	u.settingsDensityComfortable.Click()
+	u.showAutofillApprovalBlock.Click()
+	u.handleSettingsClicks(gtx)
+	if u.uiPreferencesSaveError == "" || u.state.ErrorMessage != u.uiPreferencesSaveError {
+		t.Error("blocked live preferences write did not expose the error to Settings")
+	}
+	if u.accessibilityPrefs.DisplayDensity != originalDensity || u.settingsDenseLayout.Value != originalDraft ||
+		u.autofillFirstFillApprovalMode != autofillFirstFillApprovalAsk {
+		t.Error("blocked live preferences write changed the runtime choices or density draft")
+	}
+
+	const browserRule = "https://bellagio.example.invalid"
+	u.autofillBrowserAllowlist.SetText(browserRule)
+	u.saveUIPreferences()
+	if u.autofillBrowserAllowlist.Text() != browserRule || u.uiPreferencesSaveError == "" {
+		t.Error("blocked Autofill rule save discarded the editor text or failed to report the error")
+	}
+	restarted := newUIWithState("desktop", &session.Manager{}, paths)
+	if restarted.accessibilityPrefs.DisplayDensity != originalDensity ||
+		restarted.autofillFirstFillApprovalMode != autofillFirstFillApprovalAsk || restarted.autofillBrowserAllowlist.Text() != "" {
+		t.Error("restart after blocked write loaded preferences that were never saved")
+	}
+
+	if err := os.Remove(paths.UIPreferencesPath); err != nil {
+		t.Fatal(err)
+	}
+	u.settingsDensityComfortable.Click()
+	u.showAutofillApprovalBlock.Click()
+	u.handleSettingsClicks(gtx)
+	if u.uiPreferencesSaveError != "" || u.state.ErrorMessage != "" || u.settingsKDF.Text() != "Bellagio rehearsal" {
+		t.Errorf("preference retry: error=%q, KDF draft=%q; want no error and an unchanged KDF draft",
+			u.state.ErrorMessage, u.settingsKDF.Text())
+	}
+	restarted = newUIWithState("desktop", &session.Manager{}, paths)
+	if restarted.accessibilityPrefs.DisplayDensity != displayDensityComfortable ||
+		restarted.autofillFirstFillApprovalMode != autofillFirstFillApprovalBlock || restarted.autofillBrowserAllowlist.Text() != browserRule {
+		t.Errorf("restart after retry: density=%q, approval=%q, rule=%q; want comfortable, block and the Bellagio rule",
+			restarted.accessibilityPrefs.DisplayDensity, restarted.autofillFirstFillApprovalMode, restarted.autofillBrowserAllowlist.Text())
+	}
+}
+
+func TestUIBackgroundSyncRejectsResultAfterSharedManagerOpensAnotherVault(t *testing.T) {
+	dir := t.TempDir()
+	key := vault.MasterKey{Password: "Bellagio rehearsal"}
+	settings := vault.SecuritySettings{Cipher: vault.CipherAES256, KDF: vault.KDFAES}
+	manager := &session.Manager{}
+	bellagio := filepath.Join(dir, "bellagio.kdbx")
+	if _, err := manager.CreateLocal(bellagio, key, settings, false); err != nil {
+		t.Fatal(err)
+	}
+	u := newUIWithState("desktop", manager, statePaths{})
+	u.startSynchronizeAction()
+	result := waitForBackgroundResult(t, u)
+	if result.err != nil {
+		t.Fatal(result.err)
+	}
+
+	// Hosted lifecycle calls open vaults on the same Manager the UI owns.
+	mirage := filepath.Join(dir, "mirage.kdbx")
+	other := &session.Manager{}
+	if _, err := other.CreateLocal(mirage, key, settings, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := manager.Open(mirage, key); err != nil {
+		t.Fatal(err)
+	}
+	manager.Replace(vault.Model{Entries: []vault.Entry{{ID: "linus", Title: "Mirage blueprint"}}})
+	u.state.Dirty = true
+	u.applyBackgroundResult(result)
+
+	model, err := manager.Current()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(model.Entries) != 1 || model.Entries[0].ID != "linus" || !u.state.Dirty {
+		t.Error("late Bellagio sync replaced the Mirage model or cleared its dirty flag")
+	}
+	if !strings.Contains(u.state.ErrorMessage, session.ErrVaultSelectionChanged.Error()) || u.state.StatusMessage != "" {
+		t.Errorf("late Bellagio sync: error=%q, status=%q; want a selection error and no success", u.state.ErrorMessage, u.state.StatusMessage)
+	}
+}
+
 func TestUISettingsSecurityEditsOnlyApplyOnSave(t *testing.T) {
 	dir := t.TempDir()
 	manager := &session.Manager{}

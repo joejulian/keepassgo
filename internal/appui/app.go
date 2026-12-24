@@ -477,6 +477,7 @@ type ui struct {
 	settingsDraftGeneration              uint64
 	settingsDraftSelection               session.VaultSelection
 	settingsSaveError                    string
+	uiPreferencesSaveError               string
 	legacySyncDefaults                   legacySyncPreferences
 	remotePrefsDialogOpen                bool
 	showSyncPassword                     bool
@@ -1454,12 +1455,16 @@ func (u *ui) securityDialogContent(gtx layout.Context) layout.Dimensions {
 }
 
 func (u *ui) settingsErrorNotice(gtx layout.Context) layout.Dimensions {
-	if u.settingsSaveError == "" {
+	message := u.settingsSaveError
+	if u.uiPreferencesSaveError != "" && (message == "" || u.state.ErrorMessage == u.uiPreferencesSaveError) {
+		message = u.uiPreferencesSaveError
+	}
+	if message == "" {
 		return layout.Dimensions{}
 	}
 	// Keep the semantic label in view even when the form is scrolled to Save.
 	return layout.Inset{Bottom: unit.Dp(8)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-		label := material.Label(u.theme, unit.Sp(14), "Settings error: "+u.settingsSaveError)
+		label := material.Label(u.theme, unit.Sp(14), "Settings error: "+message)
 		label.Color = color.NRGBA{R: 130, G: 36, B: 25, A: 255}
 		label.MaxLines = 2
 		return label.Layout(gtx)

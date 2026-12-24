@@ -152,6 +152,7 @@ func TestMobileSwitchIgnoresPendingPasswordUnlock(t *testing.T) {
 			}
 			u.masterPassword.SetText(tc.password)
 			u.startUnlockAction()
+			_, outgoingSelection := bellagio.SecuritySettingsSnapshot()
 			miragePath := filepath.Join(t.TempDir(), "mirage.kdbx")
 			u.clearVaultSelection.Click()
 			u.handleClearSelectionClicks(layout.Context{})
@@ -172,8 +173,12 @@ func TestMobileSwitchIgnoresPendingPasswordUnlock(t *testing.T) {
 			u.now = func() time.Time { return now.Add(mobileInactivityTimeout) }
 			u.processMobileSession(layout.Context{Ops: new(op.Ops)})
 
-			if !bellagio.IsLocked() || u.state.Session != current || !u.shouldShowLifecycleSetup() || u.isVaultLocked() || !u.hasSelectedVaultPath() || u.vaultPath.Text() != miragePath {
-				t.Error("late Bellagio unlock changed the outgoing vault or replaced the Mirage open form")
+			if bellagio.HasVault() || bellagio.QuickUnlockAvailable() || current != bellagio || u.state.Session != bellagio ||
+				!u.shouldShowLifecycleSetup() || u.isVaultLocked() || !u.hasSelectedVaultPath() || u.vaultPath.Text() != miragePath {
+				t.Error("Choose Another Vault or late Bellagio unlock retained the outgoing vault, replaced the shared manager or changed the Mirage form")
+			}
+			if _, err := bellagio.SaveSecuritySettings(outgoingSelection, vault.SecuritySettings{Cipher: vault.CipherChaCha20}, false); !errors.Is(err, session.ErrVaultSelectionChanged) {
+				t.Errorf("SaveSecuritySettings after leaving Bellagio = %v, want ErrVaultSelectionChanged", err)
 			}
 			if !bridge.stopped || len(bridge.startedTokens) != 1 || u.mobileSessionActive() || !u.mobileSession.lastActivity.IsZero() || bridge.autofillUnlockCompletions != 0 {
 				t.Error("late Bellagio unlock rearmed the Android session, timer or Autofill")
@@ -528,7 +533,7 @@ func newMobileSessionTestUI(t *testing.T) (*ui, *session.Manager, *mobileSession
 	); err != nil {
 		t.Fatalf("Create() error = %v", err)
 	}
-	u := newUIWithSession("phone", manager)
+	u := newUIWithState("phone", manager, statePaths{})
 	bridge := &mobileSessionBridgeStub{}
 	u.mobileSession = mobileSessionState{enabled: true, bridge: bridge}
 	u.now = func() time.Time { return time.Date(2026, time.August, 27, 12, 0, 0, 0, time.UTC) }

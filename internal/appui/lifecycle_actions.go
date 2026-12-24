@@ -497,9 +497,9 @@ func (u *ui) startSynchronize(draft *vault.Entry) {
 		resolved   appstate.ResolvedRemoteBinding
 		hasBinding bool
 	)
-	if !u.currentSessionIsRemote() {
+	if !manager.IsRemote() {
 		var err error
-		binding, resolved, hasBinding, err = u.resolvedSelectedVaultRemoteBindingForAutoSync()
+		binding, resolved, hasBinding, err = u.resolvedSelectedVaultRemoteBindingForAutoSync(manager)
 		if err != nil {
 			u.state.ErrorMessage = u.describeActionError("synchronize vault", err)
 			return
@@ -534,9 +534,11 @@ func (u *ui) startSynchronize(draft *vault.Entry) {
 		}
 		return func() error {
 			if u.state.Session != liveManager {
-				return errors.New("vault changed before synchronization finished")
+				return session.ErrVaultSelectionChanged
 			}
-			liveManager.ApplyPreparedSynchronization(prepared)
+			if err := liveManager.ApplyPreparedSynchronization(prepared); err != nil {
+				return fmt.Errorf("cannot install synchronization result: %w", err)
+			}
 			u.state.Dirty = false
 			if liveManager.IsLocked() {
 				return nil
@@ -549,9 +551,8 @@ func (u *ui) startSynchronize(draft *vault.Entry) {
 			u.filter()
 			u.loadSelectedEntryIntoEditor()
 			if hasBinding {
-				if err := u.reapplyResolvedRemoteBinding(binding, resolved); err != nil {
-					return err
-				}
+				// The prepared WebDAV merge already retains the binding profile.
+				u.selectedVaultRemoteSyncMode = binding.SyncMode
 				u.noteRecentRemote(resolved.Profile.BaseURL, resolved.Profile.Path)
 			}
 			u.syncMenuOpen = false
