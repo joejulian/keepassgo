@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"git.julianfamily.org/keepassgo/internal/apiapproval"
 	"git.julianfamily.org/keepassgo/internal/apitokens"
 	"git.julianfamily.org/keepassgo/internal/session"
 	"git.julianfamily.org/keepassgo/internal/vault"
@@ -17,6 +18,66 @@ import (
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 )
+
+func TestPermanentApprovalUsesHostedEditRevision(t *testing.T) {
+	for _, stale := range []bool{false, true} {
+		name := "same revision"
+		if stale {
+			name = "changed while waiting"
+		}
+		t.Run(name, func(t *testing.T) {
+			model := vault.Model{Entries: []vault.Entry{testAPITokenEntry(t)}}
+			manager := new(session.Manager)
+			if err := manager.Create(model, vault.MasterKey{Password: "Bellagio rehearsal"}); err != nil {
+				t.Fatal(err)
+			}
+			s := NewServerWithLifecycle(model, nil, nil, manager)
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			auth := metadata.NewIncomingContext(ctx, metadata.Pairs("authorization", "Bearer "+defaultTestTokenSecret))
+			done := make(chan error, 1)
+			go func() {
+				_, err := s.UpsertEntry(auth, &keepassgov1.UpsertEntryRequest{
+					Entry: &keepassgov1.Entry{Id: "linus-plan", Title: "Linus's blueprint"},
+				})
+				done <- err
+			}()
+			pending := waitForServerPendingApproval(t, s, 1)[0]
+			if stale {
+				model.UpsertEntry(vault.Entry{ID: "rusty-route", Title: "Rusty's escape route"})
+				manager.Replace(model)
+				s.SetSessionState(model, false, true)
+			}
+			if _, _, err := s.ResolveApproval(pending.ID, apiapproval.OutcomeAllowPermanent); err != nil {
+				t.Fatal(err)
+			}
+			want := codes.OK
+			if stale {
+				want = codes.Aborted
+			}
+			select {
+			case err := <-done:
+				if status.Code(err) != want {
+					t.Errorf("Linus edit after permanent approval = %v, want %s", err, want)
+				}
+			case <-ctx.Done():
+				t.Fatal("hosted edit did not finish")
+			}
+			current, err := manager.Current()
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, entryErr := current.EntryByID("linus-plan")
+			tokens, err := apitokens.Entries(current)
+			if err != nil || len(tokens) != 1 {
+				t.Fatalf("Bellagio tokens after approval = %d, %v; want one token", len(tokens), err)
+			}
+			if (entryErr == nil) == stale || (len(tokens[0].Policies) != 0) == stale {
+				t.Errorf("after approval: entry err=%v, policy count=%d, want edit and rule applied=%t", entryErr, len(tokens[0].Policies), !stale)
+			}
+		})
+	}
+}
 
 type pausedHostedCommit struct {
 	*session.Manager

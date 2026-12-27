@@ -1,7 +1,10 @@
 package appstate
 
 import (
+	"bytes"
 	"errors"
+	"io"
+	"net/http"
 	"slices"
 	"testing"
 	"time"
@@ -13,6 +16,75 @@ import (
 	"git.julianfamily.org/keepassgo/internal/vault"
 	"git.julianfamily.org/keepassgo/internal/webdav"
 )
+
+type autosaveRoundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f autosaveRoundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestRemoteEntryAutosaveConflictDoesNotUnlockOrRestore(t *testing.T) {
+	key := vault.MasterKey{Password: "Bellagio rehearsal"}
+	config, err := vault.NewSecurityConfig(vault.SecuritySettings{Cipher: vault.CipherAES256, KDF: vault.KDFAES})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var image bytes.Buffer
+	initial := vault.Model{Entries: []vault.Entry{{ID: "linus", Title: "Linus's blueprint"}}}
+	if err := vault.SaveKDBXWithConfigAndKey(&image, initial, key, config); err != nil {
+		t.Fatal(err)
+	}
+	var manager session.Manager
+	gets := 0
+	client := webdav.Client{BaseURL: "https://bellagio.example.invalid", HTTPClient: &http.Client{
+		Transport: autosaveRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+			if r.Method != http.MethodGet {
+				t.Error("stale Bellagio edit attempted a PUT")
+				return nil, errors.New("unexpected PUT")
+			}
+			headers := make(http.Header)
+			gets++
+			if gets == 2 {
+				locked := make(chan error, 1)
+				go func() { locked <- manager.QuickLock() }()
+				select {
+				case err := <-locked:
+					if err != nil {
+						return nil, err
+					}
+				case <-time.After(5 * time.Second):
+					return nil, errors.New("Bellagio verification blocked Quick Lock")
+				}
+				headers.Set("ETag", `"bellagio-v1"`)
+			}
+			return &http.Response{StatusCode: http.StatusOK, Header: headers, Body: io.NopCloser(bytes.NewReader(image.Bytes()))}, nil
+		}),
+	}}
+	if err := manager.OpenRemote(client, "bellagio.kdbx", key); err != nil {
+		t.Fatal(err)
+	}
+	// A pending cipher change requires verifying the GET-only ETag at save.
+	_, selection := manager.SecuritySettingsSnapshot()
+	if _, err := manager.SaveSecuritySettings(selection, vault.SecuritySettings{Cipher: vault.CipherChaCha20}, false); err != nil {
+		t.Fatal(err)
+	}
+	model, err := manager.Current()
+	if err != nil || len(model.Entries) != 1 {
+		t.Fatalf("initial Bellagio model: entries=%d, err=%v", len(model.Entries), err)
+	}
+	draft := model.Entries[0]
+	draft.Title = "Linus's revised blueprint"
+	state := State{Session: &manager, AutoSaveRemote: true, Dirty: true}
+	if err := state.UpsertEntry(draft); !errors.Is(err, session.ErrVaultSelectionChanged) || !manager.QuickUnlockAvailable() || !state.Dirty {
+		t.Errorf("stale autosave: err=%v, quick-lock=%t, dirty=%t; want selection conflict, locked and dirty",
+			err, manager.QuickUnlockAvailable(), state.Dirty)
+	}
+	if err := manager.QuickUnlock(); err != nil {
+		t.Fatal(err)
+	}
+	model, err = manager.Current()
+	if err != nil || len(model.Entries) != 1 || model.Entries[0].Title != "Linus's blueprint" {
+		t.Errorf("Quick Unlock after rejected autosave did not preserve the original Bellagio entry: %v", err)
+	}
+}
 
 func TestVisibleEntriesFollowsCurrentPathWithoutSearch(t *testing.T) {
 	t.Parallel()

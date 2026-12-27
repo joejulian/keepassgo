@@ -929,8 +929,9 @@ func (m *Manager) SynchronizeToLocal(path string) error {
 func (m *Manager) SynchronizeFromRemote(client webdav.Client, path string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	client = boundedRemoteClient(client)
 	slog.Info("vault synchronization started", "operation", "pull", "source", "webdav")
-	other, config, version, err := loadRemoteSource(client, path, m.key)
+	other, config, version, err := m.readSyncPeer(client, path, loadRemoteSource)
 	if err != nil {
 		return err
 	}
@@ -959,8 +960,9 @@ func (m *Manager) SynchronizeFromRemote(client webdav.Client, path string) error
 func (m *Manager) SynchronizeToRemote(client webdav.Client, path string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	client = boundedRemoteClient(client)
 	slog.Info("vault synchronization started", "operation", "push", "source", "webdav")
-	other, config, version, err := loadRemoteSourceOrEmpty(client, path, m.key)
+	other, config, version, err := m.readSyncPeer(client, path, loadRemoteSourceOrEmpty)
 	if err != nil {
 		return err
 	}
@@ -993,6 +995,26 @@ func (m *Manager) SynchronizeToRemote(client webdav.Client, path string) error {
 	m.syncRevision++
 	logVaultModel("vault synchronization completed", "push", "webdav", merged)
 	return nil
+}
+
+// readSyncPeer returns with m.mu held; the network read must not delay a lock
+// or attachment change. Only a still-current revision may use the result.
+func (m *Manager) readSyncPeer(
+	client webdav.Client, path string,
+	load func(webdav.Client, string, vault.MasterKey) (vault.Model, *vault.KDBXConfig, webdav.Version, error),
+) (vault.Model, *vault.KDBXConfig, webdav.Version, error) {
+	if m.locked {
+		return vault.Model{}, nil, webdav.Version{}, ErrLocked
+	}
+	key, revision := cloneMasterKey(m.key), m.mutationRevision()
+	defer clear(key.KeyFileData)
+	m.mu.Unlock()
+	model, config, version, err := load(client, path, key)
+	m.mu.Lock()
+	if err == nil && revision != m.mutationRevision() {
+		return vault.Model{}, nil, webdav.Version{}, ErrVaultSelectionChanged
+	}
+	return model, config, version, err
 }
 
 // AdoptRemoteTarget binds to the revision actually written by the preceding
@@ -1083,6 +1105,40 @@ func (m *Manager) CommitMutation(revision MutationRevision, model vault.Model) (
 	}
 	m.replace(model)
 	return cloneModel(m.model), m.mutationRevision(), nil
+}
+
+// CommitEdit applies an editor change and any required autosave together.
+// A failed save leaves the current model and lock state untouched.
+func (m *Manager) CommitEdit(revision MutationRevision, model vault.Model, autoSave, autoSaveRemote bool) (saved bool, err error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if revision != m.mutationRevision() || m.locked {
+		return false, ErrVaultSelectionChanged
+	}
+	if !autoSave || !m.hasSaveTarget() || (m.isRemote() && !autoSaveRemote) {
+		m.replace(model)
+		return false, nil
+	}
+	var expected webdav.Version
+	if m.isRemote() {
+		expected, err = m.expectedRemoteWriteVersion(false)
+		if err != nil {
+			return false, err
+		}
+	}
+	next := Manager{managerState: m.managerState}
+	next.replace(model)
+	if next.isRemote() {
+		err = next.writeRemote(expected)
+	} else {
+		err = next.saveToPath(next.path)
+	}
+	if err != nil {
+		return false, err
+	}
+	m.managerState = next.managerState
+	m.syncRevision++
+	return true, nil
 }
 
 func (m *Manager) Current() (vault.Model, error) {
@@ -1883,14 +1939,15 @@ func (m *Manager) persistMergedToCurrentSource(merged vault.Model) error {
 		if err != nil {
 			return err
 		}
-		version, err := m.remoteClient.Save(m.remotePath, bytes.NewReader(encoded), expected)
+		client := boundedRemoteClient(*m.remoteClient)
+		version, err := client.Save(m.remotePath, bytes.NewReader(encoded), expected)
 		if err != nil {
 			return fmt.Errorf("save synchronized remote %s: %w", m.remotePath, err)
 		}
 		if version.ETag == "" {
 			// Some servers only return the revision on GET. Never adopt
 			// a concurrent writer's ETag for our different image.
-			content, fetched, err := m.remoteClient.Open(m.remotePath)
+			content, fetched, err := client.Open(m.remotePath)
 			if err != nil {
 				return fmt.Errorf("reopen synchronized remote %s: %w", m.remotePath, err)
 			}

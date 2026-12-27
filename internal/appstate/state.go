@@ -926,7 +926,7 @@ func (s *State) RepairEntryIDs() error {
 		return nil
 	}
 
-	model, err := session.Current()
+	model, revision, err := snapshotEdit(session)
 	if err != nil {
 		return err
 	}
@@ -941,11 +941,7 @@ func (s *State) RepairEntryIDs() error {
 		return nil
 	}
 
-	session.Replace(model)
-	wasDirty := s.Dirty
-	if err := s.markDirtyAndAutoSave(); err != nil {
-		session.Replace(original)
-		s.Dirty = wasDirty
+	if err := s.commitEdit(session, revision, model, original, true); err != nil {
 		return fmt.Errorf("save repaired entry IDs: %w", err)
 	}
 	return nil
@@ -972,7 +968,7 @@ func (s *State) upsertEntry(entry vault.Entry, autoSave bool) error {
 		return fmt.Errorf("session is not mutable")
 	}
 
-	model, err := session.Current()
+	model, revision, err := snapshotEdit(session)
 	if err != nil {
 		return err
 	}
@@ -988,21 +984,12 @@ func (s *State) upsertEntry(entry vault.Entry, autoSave bool) error {
 	if previous, err := original.EntryByID(entry.ID); err == nil {
 		entry.Attachments = previous.Attachments
 	}
-	wasDirty := s.Dirty
 	entry = vaultview.VaultRoot(model).ToPhysicalEntry(entryForModel(model, entry))
 	if err := model.ValidateEntryPath(entry.Path); err != nil {
 		return err
 	}
 	model.UpsertEntry(entry)
-	session.Replace(model)
-	if !autoSave {
-		s.SelectedEntryID = entry.ID
-		s.Dirty = true
-		return nil
-	}
-	if err := s.markDirtyAndAutoSave(); err != nil {
-		session.Replace(original)
-		s.Dirty = wasDirty
+	if err := s.commitEdit(session, revision, model, original, autoSave); err != nil {
 		return fmt.Errorf("save entry: %w", err)
 	}
 	s.SelectedEntryID = entry.ID
@@ -1024,7 +1011,7 @@ func (s *State) AssociateAndroidApp(entryID, rawTarget string) (string, bool, er
 	if !ok {
 		return "", false, fmt.Errorf("session is not mutable")
 	}
-	model, err := session.Current()
+	model, revision, err := snapshotEdit(session)
 	if err != nil {
 		return "", false, err
 	}
@@ -1056,17 +1043,13 @@ func (s *State) AssociateAndroidApp(entryID, rawTarget string) (string, bool, er
 	}
 
 	original := model.Clone()
-	wasDirty := s.Dirty
 	entry.Fields = maps.Clone(entry.Fields)
 	if entry.Fields == nil {
 		entry.Fields = make(map[string]string)
 	}
 	entry.Fields[field] = target
 	model.UpsertEntry(entry)
-	session.Replace(model)
-	if err := s.markDirtyAndAutoSave(); err != nil {
-		session.Replace(original)
-		s.Dirty = wasDirty
+	if err := s.commitEdit(session, revision, model, original, true); err != nil {
 		return "", false, fmt.Errorf("save Android app association: %w", err)
 	}
 	return field, true, nil
@@ -1120,7 +1103,7 @@ func (s *State) upsertTemplate(entry vault.Entry, autoSave bool) error {
 		return fmt.Errorf("session is not mutable")
 	}
 
-	model, err := session.Current()
+	model, revision, err := snapshotEdit(session)
 	if err != nil {
 		return err
 	}
@@ -1140,17 +1123,8 @@ func (s *State) upsertTemplate(entry vault.Entry, autoSave bool) error {
 			break
 		}
 	}
-	wasDirty := s.Dirty
 	model.UpsertTemplate(vaultview.VaultTemplates(model).ToPhysicalEntry(templateEntryForModel(entry)))
-	session.Replace(model)
-	if !autoSave {
-		s.SelectedEntryID = entry.ID
-		s.Dirty = true
-		return nil
-	}
-	if err := s.markDirtyAndAutoSave(); err != nil {
-		session.Replace(original)
-		s.Dirty = wasDirty
+	if err := s.commitEdit(session, revision, model, original, autoSave); err != nil {
 		return fmt.Errorf("save template: %w", err)
 	}
 	s.SelectedEntryID = entry.ID
@@ -1309,6 +1283,38 @@ func (s *State) Save() error {
 	}
 
 	s.Dirty = false
+	return nil
+}
+
+func snapshotEdit(sess MutableSession) (vault.Model, session.MutationRevision, error) {
+	if manager, ok := sess.(*session.Manager); ok {
+		return manager.MutationSnapshot()
+	}
+	model, err := sess.Current()
+	return model, session.MutationRevision{}, err
+}
+
+func (s *State) commitEdit(sess MutableSession, revision session.MutationRevision, model, original vault.Model, autoSave bool) error {
+	if manager, ok := sess.(*session.Manager); ok {
+		saved, err := manager.CommitEdit(revision, model, autoSave, s.AutoSaveRemote)
+		if err != nil {
+			return err
+		}
+		s.Dirty = !saved
+		return nil
+	}
+
+	wasDirty := s.Dirty
+	sess.Replace(model)
+	if !autoSave {
+		s.Dirty = true
+		return nil
+	}
+	if err := s.markDirtyAndAutoSave(); err != nil {
+		sess.Replace(original)
+		s.Dirty = wasDirty
+		return err
+	}
 	return nil
 }
 

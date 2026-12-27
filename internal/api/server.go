@@ -127,11 +127,16 @@ func (s *Server) setModelLocked(model vault.Model, locked bool) {
 	s.model, s.locked = model, locked
 }
 
-func (s *Server) beginMutation() session.MutationRevision {
+type mutationAuthorizationKey struct{}
+
+func (s *Server) beginMutation(ctx context.Context) (context.Context, *session.MutationRevision) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.setModelLocked(s.model, s.locked)
-	return s.revision
+	// Only this request's own successful policy write may advance the
+	// revision threaded through its sequential authorization checks.
+	revision := s.revision
+	return context.WithValue(ctx, mutationAuthorizationKey{}, &revision), &revision
 }
 
 func (s *Server) GetSessionStatus(ctx context.Context, _ *keepassgov1.GetSessionStatusRequest) (*keepassgov1.GetSessionStatusResponse, error) {
@@ -581,7 +586,7 @@ func (s *Server) ListGroups(ctx context.Context, req *keepassgov1.ListGroupsRequ
 }
 
 func (s *Server) mutateAuthorizedVisiblePath(ctx context.Context, clientPath []string, op apitokens.Operation, mutate func(*vault.Model, []string) error) error {
-	revision := s.beginMutation()
+	ctx, revision := s.beginMutation(ctx)
 	model, locked := s.snapshotModel()
 	if locked {
 		return status.Error(codes.FailedPrecondition, "vault is locked")
@@ -590,7 +595,7 @@ func (s *Server) mutateAuthorizedVisiblePath(ctx context.Context, clientPath []s
 	if _, err := s.authorizePathRequest(ctx, op, internalPath); err != nil {
 		return err
 	}
-	return s.mutateAuthorizedModel(revision, func(model *vault.Model) error {
+	return s.mutateAuthorizedModel(*revision, func(model *vault.Model) error {
 		return mutate(model, internalPath)
 	})
 }
@@ -659,7 +664,7 @@ func (s *Server) UpsertEntry(ctx context.Context, req *keepassgov1.UpsertEntryRe
 		return nil, status.Error(codes.InvalidArgument, "missing entry")
 	}
 
-	revision := s.beginMutation()
+	ctx, revision := s.beginMutation(ctx)
 	model, locked := s.snapshotModel()
 	if locked {
 		return nil, status.Error(codes.FailedPrecondition, "vault is locked")
@@ -668,7 +673,7 @@ func (s *Server) UpsertEntry(ctx context.Context, req *keepassgov1.UpsertEntryRe
 	if _, err := s.authorizeUpsertEntryRequest(ctx, entry); err != nil {
 		return nil, err
 	}
-	if err := s.mutateAuthorizedModel(revision, func(model *vault.Model) error {
+	if err := s.mutateAuthorizedModel(*revision, func(model *vault.Model) error {
 		if err := model.ValidateEntryPath(entry.Path); err != nil {
 			return status.Error(codes.FailedPrecondition, err.Error())
 		}
@@ -682,7 +687,7 @@ func (s *Server) UpsertEntry(ctx context.Context, req *keepassgov1.UpsertEntryRe
 }
 
 func (s *Server) DeleteEntry(ctx context.Context, req *keepassgov1.DeleteEntryRequest) (*keepassgov1.DeleteEntryResponse, error) {
-	revision := s.beginMutation()
+	ctx, revision := s.beginMutation(ctx)
 	model, locked := s.snapshotModel()
 	if locked {
 		return nil, status.Error(codes.FailedPrecondition, "vault is locked")
@@ -704,14 +709,14 @@ func (s *Server) DeleteEntry(ctx context.Context, req *keepassgov1.DeleteEntryRe
 		return nil, status.Errorf(codes.Internal, "delete entry: %v", err)
 	}
 
-	if err := s.syncMutationLocked(revision, next); err != nil {
+	if err := s.syncMutationLocked(*revision, next); err != nil {
 		return nil, err
 	}
 	return &keepassgov1.DeleteEntryResponse{}, nil
 }
 
 func (s *Server) RestoreEntry(ctx context.Context, req *keepassgov1.RestoreEntryRequest) (*keepassgov1.RestoreEntryResponse, error) {
-	revision := s.beginMutation()
+	ctx, revision := s.beginMutation(ctx)
 	model, locked := s.snapshotModel()
 	if locked {
 		return nil, status.Error(codes.FailedPrecondition, "vault is locked")
@@ -744,7 +749,7 @@ func (s *Server) RestoreEntry(ctx context.Context, req *keepassgov1.RestoreEntry
 		return nil, status.Errorf(codes.Internal, "restore entry: %v", err)
 	}
 
-	if err := s.syncMutationLocked(revision, next); err != nil {
+	if err := s.syncMutationLocked(*revision, next); err != nil {
 		return nil, err
 	}
 	return &keepassgov1.RestoreEntryResponse{Entry: entryToProtoWithModel(visibleModel(model), restored)}, nil
@@ -774,7 +779,7 @@ func (s *Server) ListEntryHistory(ctx context.Context, req *keepassgov1.ListEntr
 }
 
 func (s *Server) RestoreEntryHistory(ctx context.Context, req *keepassgov1.RestoreEntryHistoryRequest) (*keepassgov1.RestoreEntryHistoryResponse, error) {
-	revision := s.beginMutation()
+	ctx, revision := s.beginMutation(ctx)
 	model, locked := s.snapshotModel()
 	if locked {
 		return nil, status.Error(codes.FailedPrecondition, "vault is locked")
@@ -801,7 +806,7 @@ func (s *Server) RestoreEntryHistory(ctx context.Context, req *keepassgov1.Resto
 	if err != nil {
 		return nil, status.Error(codes.NotFound, err.Error())
 	}
-	if err := s.syncMutationLocked(revision, next); err != nil {
+	if err := s.syncMutationLocked(*revision, next); err != nil {
 		return nil, err
 	}
 	return &keepassgov1.RestoreEntryHistoryResponse{Entry: entryToProtoWithModel(visibleModel(s.model), entry)}, nil
@@ -829,7 +834,7 @@ func (s *Server) ListTemplates(ctx context.Context, _ *keepassgov1.ListTemplates
 }
 
 func (s *Server) UpsertTemplate(ctx context.Context, req *keepassgov1.UpsertTemplateRequest) (*keepassgov1.UpsertTemplateResponse, error) {
-	revision := s.beginMutation()
+	ctx, revision := s.beginMutation(ctx)
 	if req.GetTemplate() == nil {
 		return nil, status.Error(codes.InvalidArgument, "missing template")
 	}
@@ -847,7 +852,7 @@ func (s *Server) UpsertTemplate(ctx context.Context, req *keepassgov1.UpsertTemp
 
 	entry := entryFromProtoWithModel(visibleModel(next), req.GetTemplate())
 	next.UpsertTemplate(entry)
-	if err := s.syncMutationLocked(revision, next); err != nil {
+	if err := s.syncMutationLocked(*revision, next); err != nil {
 		return nil, err
 	}
 
@@ -855,7 +860,7 @@ func (s *Server) UpsertTemplate(ctx context.Context, req *keepassgov1.UpsertTemp
 }
 
 func (s *Server) DeleteTemplate(ctx context.Context, req *keepassgov1.DeleteTemplateRequest) (*keepassgov1.DeleteTemplateResponse, error) {
-	revision := s.beginMutation()
+	ctx, revision := s.beginMutation(ctx)
 	if _, err := s.authorizeTemplateRequest(ctx, apitokens.OperationMutateTemplate, req.GetId()); err != nil {
 		return nil, err
 	}
@@ -873,7 +878,7 @@ func (s *Server) DeleteTemplate(ctx context.Context, req *keepassgov1.DeleteTemp
 		}
 		return nil, status.Errorf(codes.Internal, "delete template: %v", err)
 	}
-	if err := s.syncMutationLocked(revision, next); err != nil {
+	if err := s.syncMutationLocked(*revision, next); err != nil {
 		return nil, err
 	}
 
@@ -881,7 +886,7 @@ func (s *Server) DeleteTemplate(ctx context.Context, req *keepassgov1.DeleteTemp
 }
 
 func (s *Server) InstantiateTemplate(ctx context.Context, req *keepassgov1.InstantiateTemplateRequest) (*keepassgov1.InstantiateTemplateResponse, error) {
-	revision := s.beginMutation()
+	ctx, revision := s.beginMutation(ctx)
 	if req.GetOverrides() == nil {
 		return nil, status.Error(codes.InvalidArgument, "missing overrides")
 	}
@@ -911,7 +916,7 @@ func (s *Server) InstantiateTemplate(ctx context.Context, req *keepassgov1.Insta
 		return nil, status.Errorf(codes.Internal, "instantiate template: %v", err)
 	}
 
-	if err := s.syncMutationLocked(revision, next); err != nil {
+	if err := s.syncMutationLocked(*revision, next); err != nil {
 		return nil, err
 	}
 	return &keepassgov1.InstantiateTemplateResponse{Entry: entryToProtoWithModel(visibleModel(s.model), entry)}, nil
@@ -941,7 +946,7 @@ func (s *Server) ListAttachments(ctx context.Context, req *keepassgov1.ListAttac
 }
 
 func (s *Server) UploadAttachment(ctx context.Context, req *keepassgov1.UploadAttachmentRequest) (*keepassgov1.UploadAttachmentResponse, error) {
-	revision := s.beginMutation()
+	ctx, revision := s.beginMutation(ctx)
 	model, locked := s.snapshotModel()
 	if locked {
 		return nil, status.Error(codes.FailedPrecondition, "vault is locked")
@@ -967,7 +972,7 @@ func (s *Server) UploadAttachment(ctx context.Context, req *keepassgov1.UploadAt
 	}
 	entry.Attachments[req.GetName()] = append([]byte(nil), req.GetContent()...)
 	next.Entries[index] = entry
-	if err := s.syncMutationLocked(revision, next); err != nil {
+	if err := s.syncMutationLocked(*revision, next); err != nil {
 		return nil, err
 	}
 
@@ -999,7 +1004,7 @@ func (s *Server) DownloadAttachment(ctx context.Context, req *keepassgov1.Downlo
 }
 
 func (s *Server) DeleteAttachment(ctx context.Context, req *keepassgov1.DeleteAttachmentRequest) (*keepassgov1.DeleteAttachmentResponse, error) {
-	revision := s.beginMutation()
+	ctx, revision := s.beginMutation(ctx)
 	model, locked := s.snapshotModel()
 	if locked {
 		return nil, status.Error(codes.FailedPrecondition, "vault is locked")
@@ -1029,7 +1034,7 @@ func (s *Server) DeleteAttachment(ctx context.Context, req *keepassgov1.DeleteAt
 		entry.Attachments = nil
 	}
 	next.Entries[index] = entry
-	if err := s.syncMutationLocked(revision, next); err != nil {
+	if err := s.syncMutationLocked(*revision, next); err != nil {
 		return nil, err
 	}
 
@@ -1434,7 +1439,13 @@ func (s *Server) authorizeResourceRequestWithDetails(
 	resource apitokens.Resource,
 	details apiapproval.Details,
 ) (apitokens.Token, error) {
-	model, _ := s.snapshotModel()
+	s.mu.RLock()
+	model, revision := s.model, s.revision
+	s.mu.RUnlock()
+	mutation, _ := ctx.Value(mutationAuthorizationKey{}).(*session.MutationRevision)
+	if mutation != nil && *mutation != revision {
+		return apitokens.Token{}, mapLifecycleError("authorize hosted edit", session.ErrVaultSelectionChanged)
+	}
 	displayResource := displayAuthorizationResource(model, resource)
 	displayDetails := displayAuthorizationDetails(displayResource, details)
 	switch evaluateAuthorization(model, token, op, resource) {
@@ -1453,8 +1464,12 @@ func (s *Server) authorizeResourceRequestWithDetails(
 		})
 		result, err := s.approvals.RequestWithDetails(ctx, token, op, displayResource, displayDetails)
 		if result.Rule != nil {
-			if persistErr := s.persistApprovalRule(token.ID, *result.Rule); persistErr != nil {
-				return apitokens.Token{}, status.Errorf(codes.Internal, "persist approval decision: %v", persistErr)
+			committed, persistErr := s.persistApprovalRule(revision, token.ID, *result.Rule)
+			if persistErr != nil {
+				return apitokens.Token{}, persistErr
+			}
+			if mutation != nil {
+				*mutation = committed
 			}
 		}
 		switch {
@@ -1580,9 +1595,12 @@ func displayAuthorizationDetails(resource apitokens.Resource, details apiapprova
 	return details
 }
 
-func (s *Server) persistApprovalRule(tokenID string, rule apitokens.PolicyRule) error {
+func (s *Server) persistApprovalRule(revision session.MutationRevision, tokenID string, rule apitokens.PolicyRule) (session.MutationRevision, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if revision != s.revision {
+		return session.MutationRevision{}, mapLifecycleError("persist approval decision", session.ErrVaultSelectionChanged)
+	}
 
 	next := s.model.Clone()
 	for i, entry := range next.Entries {
@@ -1594,9 +1612,12 @@ func (s *Server) persistApprovalRule(tokenID string, rule apitokens.PolicyRule) 
 			token.Policies = append(token.Policies, rule)
 		}
 		next.Entries[i] = token.Entry(entry.Path)
-		return s.syncMutationLocked(s.revision, next)
+		if err := s.syncMutationLocked(revision, next); err != nil {
+			return session.MutationRevision{}, err
+		}
+		return s.revision, nil
 	}
-	return status.Error(codes.NotFound, "api token entry not found")
+	return session.MutationRevision{}, status.Error(codes.NotFound, "api token entry not found")
 }
 
 func (s *Server) syncMutationLocked(revision session.MutationRevision, next vault.Model) error {

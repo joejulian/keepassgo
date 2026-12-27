@@ -19,12 +19,9 @@ type lifecycleRoundTripFunc func(*http.Request) (*http.Response, error)
 func (f lifecycleRoundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 func TestRemoteLifecycleReadDoesNotHoldManagerLock(t *testing.T) {
-	for _, verifySave := range []bool{false, true} {
-		name := "open"
-		if verifySave {
-			name = "save verification"
-		}
+	for _, name := range []string{"open", "save verification", "automatic pull", "automatic push"} {
 		t.Run(name, func(t *testing.T) {
+			verifySave := name == "save verification"
 			key := vault.MasterKey{Password: "Bellagio rehearsal"}
 			cfg, err := vault.NewSecurityConfig(vault.SecuritySettings{Cipher: vault.CipherAES256, KDF: vault.KDFAES})
 			if err != nil {
@@ -61,6 +58,12 @@ func TestRemoteLifecycleReadDoesNotHoldManagerLock(t *testing.T) {
 				do = manager.Save
 			} else if err := manager.Create(vault.Model{}, key); err != nil {
 				t.Fatal(err)
+			}
+			switch name {
+			case "automatic pull":
+				do = func() error { return manager.SynchronizeFromRemote(client, "bellagio.kdbx") }
+			case "automatic push":
+				do = func() error { return manager.SynchronizeToRemote(client, "bellagio.kdbx") }
 			}
 			done := make(chan error, 1)
 			defer close(release)
