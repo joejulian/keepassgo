@@ -409,6 +409,26 @@ func tokenTestGUI(t *testing.T, u *ui) (frame func(), tap func(label, context st
 	return frame, tap
 }
 
+func TestUIAPITokenPanelsWaitForPreparedControlsAfterUnlock(t *testing.T) {
+	sess := &uiSession{locked: true}
+	u := newUIWithState("desktop", sess, statePaths{})
+	u.showAPITokensSection()
+	u.prepareAPITokenButtons()
+	if u.apiTokenButtons != nil {
+		t.Fatal("locked vault prepared token controls")
+	}
+	// A hosted unlock can finish after input preparation but before layout.
+	sess.locked = false
+	gtx := entrySwitchContext(u, image.Pt(1200, 800))
+	u.apiTokenListPanel(gtx)
+	u.apiTokenDetailPanel(gtx)
+	u.issueAPITokenButton(gtx)
+	u.prepareAPITokenButtons()
+	if u.apiTokenButtons == nil {
+		t.Fatal("unlocked vault did not prepare token controls on the next frame")
+	}
+}
+
 func TestUIAPITokenIssueLayoutRequiresSelectionForPolicy(t *testing.T) {
 	const guidance = "Issue or select an API token before adding policy rules."
 	for _, tc := range entrySwitchLayoutCases() {

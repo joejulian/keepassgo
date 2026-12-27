@@ -636,6 +636,9 @@ func (u *ui) apiAuditRow(gtx layout.Context, click *widget.Clickable, idx int, e
 }
 
 func (u *ui) apiTokenListPanel(gtx layout.Context) layout.Dimensions {
+	if u.apiTokenButtons == nil {
+		return layout.Dimensions{}
+	}
 	tokens := u.apiTokens()
 	return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
@@ -832,11 +835,17 @@ func (u *ui) auditQuickFilterButton(gtx layout.Context, click *widget.Clickable,
 }
 
 func (u *ui) issueAPITokenButton(gtx layout.Context) layout.Dimensions {
+	if u.apiTokenButtons == nil {
+		return layout.Dimensions{}
+	}
 	return tonedButton(gtx, u.theme, &u.apiTokenButtons.issueAPIToken, "Issue API Token")
 }
 
 func (u *ui) apiTokenDetailPanel(gtx layout.Context) layout.Dimensions {
 	buttons := u.apiTokenButtons
+	if buttons == nil {
+		return layout.Dimensions{}
+	}
 	token := buttons.token
 	ok := token.ID != ""
 	editClicks, removeClicks := buttons.apiPolicyEdits, buttons.apiPolicyRemoves
