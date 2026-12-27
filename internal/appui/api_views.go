@@ -117,84 +117,43 @@ func apiTokenByID(tokens []apitokens.Token, id string) apitokens.Token {
 }
 
 func (u *ui) resetAPIPolicyComposer() {
-	u.resetAPIPolicyComposerAt(u.displayPath())
-}
-
-func (u *ui) resetAPIPolicyComposerAt(path []string) {
 	u.selectedAPIPolicyIndex = -1
 	u.apiPolicyComposer = newAPIPolicyComposer()
 	u.apiPolicyOperation.SetText(string(apitokens.OperationListEntries))
-	u.apiPolicyPath.SetText(strings.Join(path, " / "))
+	u.apiPolicyPath.SetText(strings.Join(u.displayPath(), " / "))
 	u.apiPolicyGroupScope = true
 }
 
 func (u *ui) selectedAPITokenSecret() string {
-	u.observeAPITokenVaultTransition(u.isVaultLocked())
-	return u.currentAPITokenSecret()
-}
-
-// currentAPITokenSecret runs under the frame or direct Copy gate and does not
-// retire widget tags while laying them out.
-func (u *ui) currentAPITokenSecret() string {
-	if u.hostedVaultTransition || u.apiTokenSecret == "" || u.state.Section != appstate.SectionAPITokens {
-		return ""
+	if u.state.Section == appstate.SectionAPITokens && u.state.SelectedEntryID == u.apiTokenSecretID {
+		return u.apiTokenSecret
 	}
-	token, _ := u.selectedAPIToken()
-	u.clearStaleAPITokenSecret(token)
-	return u.apiTokenSecret
-}
-
-func (u *ui) observeAPITokenVaultTransition(locked bool) {
-	if u.hostedVaultTransition || (locked && (u.apiTokenButtons != nil || u.apiTokenSecret != "")) {
-		u.hostedVaultTransition = false
-		u.retireAPITokenView()
-	}
-}
-
-func (u *ui) retireAPITokenView() {
-	u.clearAPITokenSecret()
-	u.loadAPITokenIdentity(apiTokenIdentityBasis{})
-	u.apiTokenButtons = nil
-	u.resetAPIPolicyComposerAt(nil)
-	if u.state.Section == appstate.SectionAPITokens {
-		u.state.SelectedEntryID = ""
-	}
-}
-
-func (u *ui) clearStaleAPITokenSecret(token apitokens.Token) {
-	if u.apiTokenSecret != "" && (token.ID == "" || token.ID != u.apiTokenSecretID ||
-		token.SecretHash != u.apiTokenSecretVerifier || token.RevokedAt != nil) {
-		u.clearAPITokenSecret()
-	}
-}
-
-func (u *ui) retainAPITokenSecret(token apitokens.Token, secret string) {
-	u.apiTokenSecret, u.apiTokenSecretID, u.apiTokenSecretVerifier = secret, token.ID, token.SecretHash
+	return ""
 }
 
 func (u *ui) clearAPITokenSecret() {
-	u.apiTokenSecret, u.apiTokenSecretID, u.apiTokenSecretVerifier = "", "", ""
+	u.apiTokenSecret, u.apiTokenSecretID = "", ""
 }
 
 func (u *ui) loadSelectedAPITokenIntoEditor() {
-	token, ok := u.selectedAPIToken()
-	u.loadAPITokenIdentity(tokenIdentityBasis(token))
-	if !ok || u.selectedAPIPolicyIndex >= 0 {
-		u.resetAPIPolicyComposer()
-	}
-}
-
-func (u *ui) loadAPITokenIdentity(basis apiTokenIdentityBasis) {
 	if u.apiTokenButtons != nil {
 		u.apiTokenButtons.retired = true
 	}
 	u.apiTokenIdentity = newAPITokenIdentity()
-	u.apiTokenIdentity.basis = basis
-	u.apiTokenName.SetText(basis.name)
-	u.apiTokenClientName.SetText(basis.clientName)
-	u.apiTokenExpiresAt.SetText(basis.expiry)
-	u.apiTokenDisabled.Value = basis.disabled
-	u.apiTokenIdentity.captureLoadedText()
+	if u.selectedAPIPolicyIndex >= 0 {
+		u.resetAPIPolicyComposer()
+	}
+	token, ok := u.selectedAPIToken()
+	if !ok {
+		u.resetAPIPolicyComposer()
+		return
+	}
+	u.apiTokenName.SetText(token.Name)
+	u.apiTokenClientName.SetText(token.ClientName)
+	if token.ExpiresAt != nil {
+		u.apiTokenExpiresAt.SetText(token.ExpiresAt.UTC().Format(time.RFC3339))
+	}
+	u.apiTokenDisabled.Value = token.Disabled
 }
 
 func (u *ui) issueAPITokenAction() error {
@@ -212,11 +171,11 @@ func (u *ui) issueAPITokenAction() error {
 		return err
 	}
 	u.state.SelectedEntryID = token.ID
-	u.retainAPITokenSecret(token, secret)
+	u.apiTokenSecret, u.apiTokenSecretID = secret, token.ID
 	u.resetAPIPolicyComposer()
 	u.loadSelectedAPITokenIntoEditor()
 	if err != nil {
-		return fmt.Errorf("API token issued in memory; use Save Token to retry saving: %w", err)
+		return fmt.Errorf("API token issued in memory; save the vault to persist it without issuing it again: %w", err)
 	}
 	return nil
 }
@@ -226,64 +185,34 @@ func (u *ui) saveAPITokenAction() error {
 	if !ok {
 		return fmt.Errorf("no API token selected")
 	}
-	basis := tokenIdentityBasis(token)
-	if u.apiTokenIdentity.basis != basis {
-		u.loadAPITokenIdentity(basis)
-		return fmt.Errorf("API token changed since editing began; review the refreshed identity and try again")
+	expiresAt, err := parseAPITokenExpiry(u.apiTokenExpiresAt.Text())
+	if err != nil {
+		return err
 	}
-	// Compare the text as loaded before normalizing any edits. An imported
-	// name or client name can have padding that an unchanged retry must keep.
-	if name := u.apiTokenName.Text(); name != u.apiTokenIdentity.loadedName {
-		token.Name = strings.TrimSpace(name)
-	}
-	if client := u.apiTokenClientName.Text(); client != u.apiTokenIdentity.loadedClientName {
-		token.ClientName = strings.TrimSpace(client)
-	}
-	if expiry := u.apiTokenExpiresAt.Text(); expiry != u.apiTokenIdentity.loadedExpiry {
-		expiresAt, err := parseAPITokenExpiry(expiry)
-		if err != nil {
-			return err
-		}
-		token.ExpiresAt = expiresAt
-	}
+	token.Name = strings.TrimSpace(u.apiTokenName.Text())
+	token.ClientName = strings.TrimSpace(u.apiTokenClientName.Text())
+	token.ExpiresAt = expiresAt
 	token.Disabled = u.apiTokenDisabled.Value
-	next := tokenIdentityBasis(token)
-	if next == basis {
-		if u.state.Dirty {
-			return u.state.Save()
-		}
-		return nil
-	}
-	err := u.state.UpsertAPIToken(token)
-	// An autosave error can leave the identity applied in memory. Advance the
-	// basis only if that is what the live model now contains.
-	if current, ok := u.selectedAPIToken(); ok && tokenIdentityBasis(current) == next {
-		u.apiTokenIdentity.basis = next
-		u.apiTokenIdentity.captureLoadedText()
-	}
-	return err
+	return u.state.UpsertAPIToken(token)
 }
 
 func (u *ui) rotateAPITokenAction() error {
 	token, secret, err := u.state.RotateAPIToken(strings.TrimSpace(u.state.SelectedEntryID), u.now())
-	if token.ID == "" {
+	if err != nil {
 		return err
 	}
 	u.state.SelectedEntryID = token.ID
-	u.retainAPITokenSecret(token, secret)
+	u.apiTokenSecret, u.apiTokenSecretID = secret, token.ID
 	u.loadSelectedAPITokenIntoEditor()
-	if err != nil {
-		return fmt.Errorf("API token rotated in memory; use Save Token to retry saving: %w", err)
-	}
 	return nil
 }
 
 func (u *ui) disableAPITokenAction() error {
-	applied, err := u.state.DisableAPIToken(strings.TrimSpace(u.state.SelectedEntryID))
-	if applied {
-		u.loadSelectedAPITokenIntoEditor()
+	if err := u.state.DisableAPIToken(strings.TrimSpace(u.state.SelectedEntryID)); err != nil {
+		return err
 	}
-	return err
+	u.loadSelectedAPITokenIntoEditor()
+	return nil
 }
 
 func (u *ui) revokeAPITokenAction() error {
@@ -305,15 +234,15 @@ func (u *ui) deleteAPITokenAction() error {
 	if id == "" {
 		return fmt.Errorf("no API token selected")
 	}
-	applied, err := u.state.DeleteAPIToken(id)
-	if applied {
-		if u.apiTokenSecretID == id {
-			u.clearAPITokenSecret()
-		}
-		u.state.SelectedEntryID = ""
-		u.loadSelectedAPITokenIntoEditor()
+	if err := u.state.DeleteAPIToken(id); err != nil {
+		return err
 	}
-	return err
+	if u.apiTokenSecretID == id {
+		u.clearAPITokenSecret()
+	}
+	u.state.SelectedEntryID = ""
+	u.loadSelectedAPITokenIntoEditor()
+	return nil
 }
 
 func parseAPITokenExpiry(text string) (*time.Time, error) {
@@ -747,13 +676,12 @@ func (u *ui) apiTokenListPanel(gtx layout.Context) layout.Dimensions {
 		}),
 		layout.Rigid(layout.Spacer{Height: unit.Dp(8)}.Layout),
 		layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
-			buttons := u.apiTokenButtons
-			if buttons == nil || len(tokens) == 0 {
+			if len(tokens) == 0 {
 				return emptyStatePanel(gtx, u.theme, u.listEmptyState())
 			}
 			return material.List(u.theme, &u.list).Layout(gtx, len(tokens), func(gtx layout.Context, i int) layout.Dimensions {
 				token := tokens[i]
-				return u.apiTokenRow(gtx, buttons.rowClick(token.ID), token)
+				return u.apiTokenRow(gtx, u.apiTokenButtons.rowClick(token.ID), token)
 			})
 		}),
 	)
@@ -904,17 +832,11 @@ func (u *ui) auditQuickFilterButton(gtx layout.Context, click *widget.Clickable,
 }
 
 func (u *ui) issueAPITokenButton(gtx layout.Context) layout.Dimensions {
-	if u.apiTokenButtons == nil {
-		return layout.Dimensions{}
-	}
 	return tonedButton(gtx, u.theme, &u.apiTokenButtons.issueAPIToken, "Issue API Token")
 }
 
 func (u *ui) apiTokenDetailPanel(gtx layout.Context) layout.Dimensions {
 	buttons := u.apiTokenButtons
-	if buttons == nil {
-		return layout.Dimensions{}
-	}
 	token := buttons.token
 	ok := token.ID != ""
 	editClicks, removeClicks := buttons.apiPolicyEdits, buttons.apiPolicyRemoves
@@ -1032,7 +954,7 @@ func (u *ui) apiTokenDetailPanel(gtx layout.Context) layout.Dimensions {
 							)
 						}),
 						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-							secret := u.currentAPITokenSecret()
+							secret := u.selectedAPITokenSecret()
 							if strings.TrimSpace(secret) == "" {
 								return layout.Dimensions{}
 							}

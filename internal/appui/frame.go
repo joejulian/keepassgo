@@ -21,7 +21,6 @@ import (
 	"git.julianfamily.org/keepassgo/internal/apitokens"
 	"git.julianfamily.org/keepassgo/internal/appstate"
 	detaillayout "git.julianfamily.org/keepassgo/internal/appui/detail/layout"
-	"git.julianfamily.org/keepassgo/internal/appui/platform"
 	"git.julianfamily.org/keepassgo/internal/clipboard"
 	"git.julianfamily.org/keepassgo/internal/passkey"
 	"git.julianfamily.org/keepassgo/internal/session"
@@ -699,22 +698,6 @@ func (u *ui) noteCurrentVaultPath() {
 }
 
 func (u *ui) layout(gtx layout.Context) layout.Dimensions {
-	// Keep validation, dispatch, and layout on one side of a hosted commit.
-	// Never wait on the UI thread for hosted lifecycle work.
-	if !u.vaultTransitionGate.TryLock() {
-		u.retireAPITokenView()
-		paint.FillShape(gtx.Ops, bgColor, clip.Rect{Max: gtx.Constraints.Max}.Op())
-		return layout.Dimensions{Size: gtx.Constraints.Max}
-	}
-	defer u.vaultTransitionGate.Unlock()
-	u.processBackgroundActions()
-	dims := u.layoutVaultFrame(gtx)
-	platform.ProcessClipboardWrites(gtx, u.clipboardWriter)
-	return dims
-}
-
-func (u *ui) layoutVaultFrame(gtx layout.Context) layout.Dimensions {
-	u.observeAPITokenVaultTransition(u.isVaultLocked())
 	paint.FillShape(gtx.Ops, bgColor, clip.Rect{Max: gtx.Constraints.Max}.Op())
 	u.processPasskeyResult(gtx)
 	u.processMobileSession(gtx)

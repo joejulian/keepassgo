@@ -22,7 +22,6 @@ import (
 	"git.julianfamily.org/keepassgo/internal/passwords"
 	"git.julianfamily.org/keepassgo/internal/session"
 	"git.julianfamily.org/keepassgo/internal/vault"
-	"git.julianfamily.org/keepassgo/internal/webdav"
 )
 
 func Main() {
@@ -73,8 +72,7 @@ func run(w *app.Window, mode string, paths statePaths, grpcAddr string) error {
 	platform.SetMobileSessionInvalidator(w.Invalidate)
 	defer platform.SetMobileSessionInvalidator(nil)
 	ui.clipboardWriter = platform.NewClipboardWriter(runtime.GOOS, w.Invalidate)
-	lifecycle := &hostedVaultLifecycle{Manager: manager, ui: ui}
-	host, err := api.StartHost(grpcAddr, lifecycle, passwords.DefaultProfiles(), ui.clipboardWriter, func() bool { return ui.state.Dirty })
+	host, err := api.StartHost(grpcAddr, manager, passwords.DefaultProfiles(), ui.clipboardWriter, func() bool { return ui.state.Dirty })
 	if err != nil {
 		ui.state.ErrorMessage = fmt.Sprintf("start gRPC API: %v", err)
 	} else if host != nil {
@@ -99,64 +97,12 @@ func run(w *app.Window, mode string, paths statePaths, grpcAddr string) error {
 			return e.Err
 		case app.FrameEvent:
 			gtx := app.NewContext(&ops, e)
+			ui.processBackgroundActions()
 			ui.layout(gtx)
+			platform.ProcessClipboardWrites(gtx, ui.clipboardWriter)
 			e.Frame(gtx.Ops)
 		}
 	}
-}
-
-// hostedVaultLifecycle reports successful API transitions without changing the
-// session type used by the UI or touching UI-owned fields on the RPC thread.
-type hostedVaultLifecycle struct {
-	*session.Manager
-	ui *ui
-}
-
-func (s *hostedVaultLifecycle) Lock() error {
-	return s.commitTransition(s.Manager.Lock)
-}
-
-func (s *hostedVaultLifecycle) Unlock(key vault.MasterKey) error {
-	return s.commitTransition(func() error { return s.Manager.Unlock(key) })
-}
-
-func (s *hostedVaultLifecycle) Open(path string, key vault.MasterKey) error {
-	prepared, err := session.PrepareLocalOpen(path, key)
-	if err != nil {
-		return err
-	}
-	return s.commitTransition(func() error {
-		s.Manager.ApplyPreparedLocalOpen(prepared)
-		return nil
-	})
-}
-
-func (s *hostedVaultLifecycle) OpenRemote(client webdav.Client, path string, key vault.MasterKey) error {
-	prepared, err := session.PrepareRemoteOpen(client, path, key)
-	if err != nil {
-		return err
-	}
-	return s.commitTransition(func() error {
-		s.Manager.ApplyPreparedRemoteOpen(prepared)
-		return nil
-	})
-}
-
-func (s *hostedVaultLifecycle) commitTransition(apply func() error) error {
-	// Wake the UI after releasing the gate, including on failed transitions:
-	// a frame that skipped work while we held it needs a fresh render.
-	defer func() {
-		if s.ui.invalidate != nil {
-			s.ui.invalidate()
-		}
-	}()
-	s.ui.vaultTransitionGate.Lock()
-	defer s.ui.vaultTransitionGate.Unlock()
-	err := apply()
-	if err == nil {
-		s.ui.hostedVaultTransition = true
-	}
-	return err
 }
 
 func ensureBrowserNativeHosts() {

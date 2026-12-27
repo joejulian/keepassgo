@@ -229,15 +229,13 @@ type APITokenIssueOptions struct {
 }
 
 // IssueAPIToken stores a new, enabled token with no policy rules.
-// If autosave fails after issuance, it returns the issued token and secret
-// alongside the save error; retry saving the vault, not issuing the token.
+// If autosave fails after issuance, it returns the applied token and secret with the error.
 func (s *State) IssueAPIToken(name, clientName string, expiresAt *time.Time, now time.Time) (apitokens.Token, string, error) {
 	return s.IssueAPITokenWithOptions(APITokenIssueOptions{Name: name, ClientName: clientName, ExpiresAt: expiresAt}, now)
 }
 
 // IssueAPITokenWithOptions stores a new token with its initial disabled state in a single mutation.
-// If autosave fails after issuance, it returns the issued token and secret
-// alongside the save error; retry saving the vault, not issuing the token.
+// If autosave fails after issuance, it returns the applied token and secret with the error.
 func (s *State) IssueAPITokenWithOptions(options APITokenIssueOptions, now time.Time) (apitokens.Token, string, error) {
 	result, err := s.mutateAPITokens(apiaudit.EventTokenIssued, "issued API token", func(model *vault.Model) (tokenMutationResult, error) {
 		token, secret, err := apitokens.Issue(options.Name, options.ClientName, options.ExpiresAt, now)
@@ -253,8 +251,6 @@ func (s *State) IssueAPITokenWithOptions(options APITokenIssueOptions, now time.
 	return result.token, result.secret, err
 }
 
-// RotateAPIToken returns the rotated token and its new secret even if autosave
-// fails after rotation. In that case, retry saving the vault, not rotating again.
 func (s *State) RotateAPIToken(id string, now time.Time) (apitokens.Token, string, error) {
 	result, err := s.mutateAPITokens(apiaudit.EventTokenRotated, "rotated API token", func(model *vault.Model) (tokenMutationResult, error) {
 		token, err := apitokens.Find(*model, id)
@@ -270,7 +266,10 @@ func (s *State) RotateAPIToken(id string, now time.Time) (apitokens.Token, strin
 		}
 		return tokenMutationResult{token: token, secret: secret}, nil
 	})
-	return result.token, result.secret, err
+	if err != nil {
+		return apitokens.Token{}, "", err
+	}
+	return result.token, result.secret, nil
 }
 
 func (s *State) UpsertAPIToken(token apitokens.Token) error {
@@ -280,10 +279,8 @@ func (s *State) UpsertAPIToken(token apitokens.Token) error {
 	return err
 }
 
-// DisableAPIToken reports whether the change was applied to the live model,
-// even if autosave then failed and returned an error.
-func (s *State) DisableAPIToken(id string) (applied bool, err error) {
-	result, err := s.mutateAPITokens(apiaudit.EventTokenDisabled, "disabled API token", func(model *vault.Model) (tokenMutationResult, error) {
+func (s *State) DisableAPIToken(id string) error {
+	_, err := s.mutateAPITokens(apiaudit.EventTokenDisabled, "disabled API token", func(model *vault.Model) (tokenMutationResult, error) {
 		token, err := apitokens.Find(*model, id)
 		if err != nil {
 			return tokenMutationResult{}, err
@@ -291,7 +288,7 @@ func (s *State) DisableAPIToken(id string) (applied bool, err error) {
 		token = apitokens.Disable(token)
 		return tokenMutationResult{token: token}, apitokens.Upsert(model, token)
 	})
-	return result.applied, err
+	return err
 }
 
 // RevokeAPIToken reports whether revocation was applied to the live model,
@@ -308,10 +305,8 @@ func (s *State) RevokeAPIToken(id string, when time.Time) (applied bool, err err
 	return result.applied, err
 }
 
-// DeleteAPIToken reports whether deletion was applied to the live model,
-// even if autosave then failed and returned an error.
-func (s *State) DeleteAPIToken(id string) (applied bool, err error) {
-	result, err := s.mutateAPITokens(apiaudit.EventTokenDeleted, "deleted API token", func(model *vault.Model) (tokenMutationResult, error) {
+func (s *State) DeleteAPIToken(id string) error {
+	_, err := s.mutateAPITokens(apiaudit.EventTokenDeleted, "deleted API token", func(model *vault.Model) (tokenMutationResult, error) {
 		token, err := apitokens.Find(*model, id)
 		if err != nil {
 			return tokenMutationResult{}, err
@@ -321,7 +316,7 @@ func (s *State) DeleteAPIToken(id string) (applied bool, err error) {
 		}
 		return tokenMutationResult{token: token}, nil
 	})
-	return result.applied, err
+	return err
 }
 
 type tokenMutationResult struct {
@@ -345,9 +340,17 @@ func (s *State) mutateAPITokens(eventType apiaudit.EventType, message string, mu
 	}
 	session.Replace(model)
 	result.applied = true
-	// Audit the live mutation even if its persistence needs to be retried.
+	if err := s.markDirtyAndAutoSave(); err != nil {
+		if eventType == apiaudit.EventTokenIssued {
+			// Issuance already happened in the live vault. Preserve its
+			// one-time result and audit; saving again must not reissue it.
+			s.recordTokenAudit(eventType, result.token, message)
+			return result, err
+		}
+		return tokenMutationResult{applied: true}, err
+	}
 	s.recordTokenAudit(eventType, result.token, message)
-	return result, s.markDirtyAndAutoSave()
+	return result, nil
 }
 
 func (s *State) recordTokenAudit(eventType apiaudit.EventType, token apitokens.Token, message string) {

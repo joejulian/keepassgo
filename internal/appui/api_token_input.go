@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"reflect"
 	"strings"
-	"time"
 
 	"gioui.org/layout"
 	"gioui.org/widget"
@@ -14,37 +13,10 @@ import (
 )
 
 type apiTokenIdentity struct {
-	basis              apiTokenIdentityBasis
-	loadedName         string
-	loadedClientName   string
-	loadedExpiry       string
 	apiTokenName       widget.Editor
 	apiTokenClientName widget.Editor
 	apiTokenExpiresAt  widget.Editor
 	apiTokenDisabled   widget.Bool
-}
-
-func (i *apiTokenIdentity) captureLoadedText() {
-	i.loadedName = i.apiTokenName.Text()
-	i.loadedClientName = i.apiTokenClientName.Text()
-	i.loadedExpiry = i.apiTokenExpiresAt.Text()
-}
-
-// apiTokenIdentityBasis snapshots the selected token fields that Save Token can
-// overwrite. Policy-only changes don't invalidate an identity draft.
-type apiTokenIdentityBasis struct {
-	id, name, clientName, expiry string
-	disabled                     bool
-}
-
-func tokenIdentityBasis(token apitokens.Token) apiTokenIdentityBasis {
-	basis := apiTokenIdentityBasis{
-		id: token.ID, name: token.Name, clientName: token.ClientName, disabled: token.Disabled,
-	}
-	if token.ExpiresAt != nil {
-		basis.expiry = token.ExpiresAt.UTC().Format(time.RFC3339)
-	}
-	return basis
 }
 
 func newAPITokenIdentity() *apiTokenIdentity {
@@ -104,17 +76,11 @@ func (b *apiTokenButtons) matches(token apitokens.Token, editIndex int) bool {
 }
 
 func (u *ui) prepareAPITokenButtons() {
-	locked := u.isVaultLocked()
-	u.observeAPITokenVaultTransition(locked)
-	if u.state.Section != appstate.SectionAPITokens || locked {
+	if u.state.Section != appstate.SectionAPITokens || u.isVaultLocked() {
 		u.apiTokenButtons = nil
 		return
 	}
 	token, _ := u.selectedAPIToken()
-	u.clearStaleAPITokenSecret(token)
-	if basis := tokenIdentityBasis(token); u.apiTokenIdentity.basis != basis {
-		u.loadAPITokenIdentity(basis)
-	}
 	old := u.apiTokenButtons
 	if old.matches(token, u.selectedAPIPolicyIndex) {
 		return
@@ -142,10 +108,8 @@ func (b *apiTokenButtons) rowClick(id string) *widget.Clickable {
 }
 
 func (u *ui) handleAPITokenClicks(gtx layout.Context) {
-	locked := u.isVaultLocked()
-	u.observeAPITokenVaultTransition(locked)
 	b := u.apiTokenButtons
-	if b == nil || u.state.Section != appstate.SectionAPITokens || locked {
+	if b == nil || u.state.Section != appstate.SectionAPITokens || u.isVaultLocked() {
 		return
 	}
 	tokens, err := u.state.APITokens()
@@ -164,10 +128,6 @@ func (u *ui) handleAPITokenClicks(gtx layout.Context) {
 	}
 	u.updateAPITokenInputs(gtx)
 	if action, ok := u.queuedAPITokenAction(gtx, b); ok {
-		u.observeAPITokenVaultTransition(u.isVaultLocked())
-		if u.apiTokenButtons != b {
-			return
-		}
 		// Only one command may consume this view. The next command must come
 		// from the resulting render, including after errors or cancellation.
 		b.retired = true
@@ -189,7 +149,7 @@ func (u *ui) queuedAPITokenAction(gtx layout.Context, b *apiTokenButtons) (apiTo
 		{&b.disableAPIToken, "disable API token", u.disableAPITokenAction},
 		{&b.revokeAPIToken, "revoke API token", u.revokeAPITokenAction},
 		{&b.deleteAPIToken, "delete API token", u.deleteAPITokenAction},
-		{&b.copyAPITokenSecret, "copy API token secret", u.copyAPITokenSecret},
+		{&b.copyAPITokenSecret, "copy API token secret", u.copyAPITokenSecretAction},
 		{&b.addAPIPolicyRule, "add API policy rule", u.addAPIPolicyRuleAction},
 		{&b.saveAPIPolicyRule, "save API policy rule", u.saveAPIPolicyRuleAction},
 		{&b.cancelAPIPolicyEdit, "cancel API policy edit", u.cancelAPIPolicyEditAction},
@@ -233,15 +193,6 @@ func (u *ui) updateAPITokenInputs(gtx layout.Context) {
 }
 
 func (u *ui) copyAPITokenSecretAction() error {
-	if !u.vaultTransitionGate.TryLock() {
-		u.retireAPITokenView()
-		return fmt.Errorf("no API token secret to copy")
-	}
-	defer u.vaultTransitionGate.Unlock()
-	return u.copyAPITokenSecret()
-}
-
-func (u *ui) copyAPITokenSecret() error {
 	secret := u.selectedAPITokenSecret()
 	if strings.TrimSpace(secret) == "" {
 		return fmt.Errorf("no API token secret to copy")

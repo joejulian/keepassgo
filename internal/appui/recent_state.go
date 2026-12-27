@@ -480,7 +480,6 @@ func (u *ui) showRemoteConnectionChooser() bool {
 }
 
 func (u *ui) switchToLifecycleSelection(mode string) {
-	u.retireAPITokenView()
 	// The outgoing Android vault's timer and notification belong to its
 	// session. They must not quick-lock the new, empty chooser session.
 	u.stopMobileSession()
@@ -1710,6 +1709,9 @@ func (u *ui) describeActionError(label string, err error) string {
 		return ""
 	}
 	if errors.Is(err, webdav.ErrConflict) || strings.Contains(err.Error(), webdav.ErrConflict.Error()) {
+		if label == "issue API token" {
+			return "API token issued in memory, but the remote vault changed. Resolve the conflict without discarding the current vault before saving. Do not issue the token again."
+		}
 		return "Save conflict: the remote vault changed. Reopen it and retry the save."
 	}
 	if label == "open remote vault" {
