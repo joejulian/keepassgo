@@ -22,6 +22,7 @@ import (
 	"git.julianfamily.org/keepassgo/internal/passwords"
 	"git.julianfamily.org/keepassgo/internal/session"
 	"git.julianfamily.org/keepassgo/internal/vault"
+	"git.julianfamily.org/keepassgo/internal/webdav"
 )
 
 func Main() {
@@ -72,7 +73,7 @@ func run(w *app.Window, mode string, paths statePaths, grpcAddr string) error {
 	platform.SetMobileSessionInvalidator(w.Invalidate)
 	defer platform.SetMobileSessionInvalidator(nil)
 	ui.clipboardWriter = platform.NewClipboardWriter(runtime.GOOS, w.Invalidate)
-	lifecycle := &hostedVaultLifecycle{Manager: manager, onLock: ui.noteHostedVaultLock}
+	lifecycle := &hostedVaultLifecycle{Manager: manager, onTransition: ui.noteHostedVaultTransition}
 	host, err := api.StartHost(grpcAddr, lifecycle, passwords.DefaultProfiles(), ui.clipboardWriter, func() bool { return ui.state.Dirty })
 	if err != nil {
 		ui.state.ErrorMessage = fmt.Sprintf("start gRPC API: %v", err)
@@ -106,19 +107,34 @@ func run(w *app.Window, mode string, paths statePaths, grpcAddr string) error {
 	}
 }
 
-// hostedVaultLifecycle reports successful API locks without changing the
+// hostedVaultLifecycle reports successful API transitions without changing the
 // session type used by the UI or touching UI-owned fields on the RPC thread.
 type hostedVaultLifecycle struct {
 	*session.Manager
-	onLock func()
+	onTransition func()
 }
 
 func (s *hostedVaultLifecycle) Lock() error {
-	if err := s.Manager.Lock(); err != nil {
-		return err
+	return s.completeTransition(s.Manager.Lock())
+}
+
+func (s *hostedVaultLifecycle) Unlock(key vault.MasterKey) error {
+	return s.completeTransition(s.Manager.Unlock(key))
+}
+
+func (s *hostedVaultLifecycle) Open(path string, key vault.MasterKey) error {
+	return s.completeTransition(s.Manager.Open(path, key))
+}
+
+func (s *hostedVaultLifecycle) OpenRemote(client webdav.Client, path string, key vault.MasterKey) error {
+	return s.completeTransition(s.Manager.OpenRemote(client, path, key))
+}
+
+func (s *hostedVaultLifecycle) completeTransition(err error) error {
+	if err == nil {
+		s.onTransition()
 	}
-	s.onLock()
-	return nil
+	return err
 }
 
 func ensureBrowserNativeHosts() {

@@ -15,10 +15,19 @@ import (
 
 type apiTokenIdentity struct {
 	basis              apiTokenIdentityBasis
+	loadedName         string
+	loadedClientName   string
+	loadedExpiry       string
 	apiTokenName       widget.Editor
 	apiTokenClientName widget.Editor
 	apiTokenExpiresAt  widget.Editor
 	apiTokenDisabled   widget.Bool
+}
+
+func (i *apiTokenIdentity) captureLoadedText() {
+	i.loadedName = i.apiTokenName.Text()
+	i.loadedClientName = i.apiTokenClientName.Text()
+	i.loadedExpiry = i.apiTokenExpiresAt.Text()
 }
 
 // apiTokenIdentityBasis snapshots the selected token fields that Save Token can
@@ -96,7 +105,7 @@ func (b *apiTokenButtons) matches(token apitokens.Token, editIndex int) bool {
 
 func (u *ui) prepareAPITokenButtons() {
 	locked := u.isVaultLocked()
-	u.retireAPITokenSecretAfterLock(locked)
+	u.observeAPITokenVaultTransition(locked)
 	if u.state.Section != appstate.SectionAPITokens || locked {
 		u.apiTokenButtons = nil
 		return
@@ -133,13 +142,10 @@ func (b *apiTokenButtons) rowClick(id string) *widget.Clickable {
 }
 
 func (u *ui) handleAPITokenClicks(gtx layout.Context) {
-	b := u.apiTokenButtons
-	if b == nil || u.state.Section != appstate.SectionAPITokens {
-		return
-	}
 	locked := u.isVaultLocked()
-	u.retireAPITokenSecretAfterLock(locked)
-	if locked {
+	u.observeAPITokenVaultTransition(locked)
+	b := u.apiTokenButtons
+	if b == nil || u.state.Section != appstate.SectionAPITokens || locked {
 		return
 	}
 	tokens, err := u.state.APITokens()
@@ -158,6 +164,10 @@ func (u *ui) handleAPITokenClicks(gtx layout.Context) {
 	}
 	u.updateAPITokenInputs(gtx)
 	if action, ok := u.queuedAPITokenAction(gtx, b); ok {
+		u.observeAPITokenVaultTransition(u.isVaultLocked())
+		if u.apiTokenButtons != b {
+			return
+		}
 		// Only one command may consume this view. The next command must come
 		// from the resulting render, including after errors or cancellation.
 		b.retired = true

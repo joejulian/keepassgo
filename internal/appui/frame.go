@@ -698,6 +698,7 @@ func (u *ui) noteCurrentVaultPath() {
 }
 
 func (u *ui) layout(gtx layout.Context) layout.Dimensions {
+	u.observeAPITokenVaultTransition(u.isVaultLocked())
 	paint.FillShape(gtx.Ops, bgColor, clip.Rect{Max: gtx.Constraints.Max}.Op())
 	u.processPasskeyResult(gtx)
 	u.processMobileSession(gtx)

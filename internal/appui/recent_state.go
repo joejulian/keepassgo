@@ -480,7 +480,7 @@ func (u *ui) showRemoteConnectionChooser() bool {
 }
 
 func (u *ui) switchToLifecycleSelection(mode string) {
-	u.clearAPITokenSecret()
+	u.retireAPITokenView()
 	// The outgoing Android vault's timer and notification belong to its
 	// session. They must not quick-lock the new, empty chooser session.
 	u.stopMobileSession()

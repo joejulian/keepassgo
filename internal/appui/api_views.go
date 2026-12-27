@@ -125,26 +125,45 @@ func (u *ui) resetAPIPolicyComposer() {
 }
 
 func (u *ui) selectedAPITokenSecret() string {
-	u.retireAPITokenSecretAfterLock(u.isVaultLocked())
-	if u.apiTokenSecret == "" || u.state.Section != appstate.SectionAPITokens {
+	u.observeAPITokenVaultTransition(u.isVaultLocked())
+	return u.currentAPITokenSecret()
+}
+
+// currentAPITokenSecret can run during layout, when widget tags cannot be
+// retired mid-render. A pending transition still hides the secret immediately.
+func (u *ui) currentAPITokenSecret() string {
+	if u.hostedVaultTransition.Load() || u.apiTokenSecret == "" || u.state.Section != appstate.SectionAPITokens {
 		return ""
 	}
 	token, _ := u.selectedAPIToken()
 	u.clearStaleAPITokenSecret(token)
+	if u.hostedVaultTransition.Load() {
+		return ""
+	}
 	return u.apiTokenSecret
 }
 
-func (u *ui) noteHostedVaultLock() {
-	// Latch the event even if Unlock runs before the next frame.
-	u.hostedVaultLocked.Store(true)
+func (u *ui) noteHostedVaultTransition() {
+	// Latch the event even if the next frame sees an identical token model.
+	u.hostedVaultTransition.Store(true)
 	if u.invalidate != nil {
 		u.invalidate()
 	}
 }
 
-func (u *ui) retireAPITokenSecretAfterLock(locked bool) {
-	if u.hostedVaultLocked.Swap(false) || locked {
-		u.clearAPITokenSecret()
+func (u *ui) observeAPITokenVaultTransition(locked bool) {
+	if u.hostedVaultTransition.Swap(false) || (locked && (u.apiTokenButtons != nil || u.apiTokenSecret != "")) {
+		u.retireAPITokenView()
+	}
+}
+
+func (u *ui) retireAPITokenView() {
+	u.clearAPITokenSecret()
+	u.loadAPITokenIdentity(apiTokenIdentityBasis{})
+	u.apiTokenButtons = nil
+	u.resetAPIPolicyComposer()
+	if u.state.Section == appstate.SectionAPITokens {
+		u.state.SelectedEntryID = ""
 	}
 }
 
@@ -181,6 +200,7 @@ func (u *ui) loadAPITokenIdentity(basis apiTokenIdentityBasis) {
 	u.apiTokenClientName.SetText(basis.clientName)
 	u.apiTokenExpiresAt.SetText(basis.expiry)
 	u.apiTokenDisabled.Value = basis.disabled
+	u.apiTokenIdentity.captureLoadedText()
 }
 
 func (u *ui) issueAPITokenAction() error {
@@ -219,13 +239,13 @@ func (u *ui) saveAPITokenAction() error {
 	}
 	// Compare the text as loaded before normalizing any edits. An imported
 	// name or client name can have padding that an unchanged retry must keep.
-	if name := u.apiTokenName.Text(); name != basis.name {
+	if name := u.apiTokenName.Text(); name != u.apiTokenIdentity.loadedName {
 		token.Name = strings.TrimSpace(name)
 	}
-	if client := u.apiTokenClientName.Text(); client != basis.clientName {
+	if client := u.apiTokenClientName.Text(); client != u.apiTokenIdentity.loadedClientName {
 		token.ClientName = strings.TrimSpace(client)
 	}
-	if expiry := u.apiTokenExpiresAt.Text(); expiry != basis.expiry {
+	if expiry := u.apiTokenExpiresAt.Text(); expiry != u.apiTokenIdentity.loadedExpiry {
 		expiresAt, err := parseAPITokenExpiry(expiry)
 		if err != nil {
 			return err
@@ -245,6 +265,7 @@ func (u *ui) saveAPITokenAction() error {
 	// basis only if that is what the live model now contains.
 	if current, ok := u.selectedAPIToken(); ok && tokenIdentityBasis(current) == next {
 		u.apiTokenIdentity.basis = next
+		u.apiTokenIdentity.captureLoadedText()
 	}
 	return err
 }
@@ -1010,7 +1031,7 @@ func (u *ui) apiTokenDetailPanel(gtx layout.Context) layout.Dimensions {
 							)
 						}),
 						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-							secret := u.selectedAPITokenSecret()
+							secret := u.currentAPITokenSecret()
 							if strings.TrimSpace(secret) == "" {
 								return layout.Dimensions{}
 							}

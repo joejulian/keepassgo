@@ -500,7 +500,7 @@ type ui struct {
 	apiTokenSecret                       string
 	apiTokenSecretID                     string
 	apiTokenSecretVerifier               string
-	hostedVaultLocked                    atomic.Bool
+	hostedVaultTransition                atomic.Bool
 	phoneSyncMenuOrigin                  image.Point
 	phoneMainMenuOrigin                  image.Point
 	phoneSyncMenuSize                    image.Point

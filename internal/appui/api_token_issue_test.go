@@ -3,6 +3,7 @@ package appui
 import (
 	"errors"
 	"image"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -127,7 +128,7 @@ func TestUIAPITokenIssueAutosaveFailureRetainsSecretAndAudit(t *testing.T) {
 }
 
 func TestUIAPITokenRotateAutosaveFailureRetainsNewSecret(t *testing.T) {
-	const name, clientName = " Bellagio Console ", " Rusty's Crew "
+	const name, clientName = " Bellagio\nConsole ", " Rusty's\nCrew "
 	imported, original, err := apitokens.Issue(name, clientName, nil, time.Now())
 	if err != nil {
 		t.Fatalf("prepare imported Bellagio token: %v", err)
@@ -152,6 +153,9 @@ func TestUIAPITokenRotateAutosaveFailureRetainsNewSecret(t *testing.T) {
 	if err := u.rotateAPITokenAction(); !errors.Is(err, saveErr) {
 		t.Fatal("Rotate with failed autosave did not report the save error")
 	}
+	if u.apiTokenName.Text() == name || u.apiTokenClientName.Text() == clientName {
+		t.Fatal("fixture must exercise Gio's normalization of imported newlines")
+	}
 	secret := u.selectedAPITokenSecret()
 	if secret == "" || secret == original || u.state.SelectedEntryID != id || !u.state.Dirty {
 		t.Fatal("Rotate with failed autosave did not retain the new secret for the same token and leave the vault dirty")
@@ -175,7 +179,7 @@ func TestUIAPITokenRotateAutosaveFailureRetainsNewSecret(t *testing.T) {
 		t.Fatal("Save Token after failed Rotate did not persist the same token")
 	}
 	if persisted[0].Name != name || persisted[0].ClientName != clientName {
-		t.Error("Save Token after failed Rotate must preserve the imported padding")
+		t.Error("Save Token after failed Rotate must preserve the imported padding and newlines")
 	}
 	if len(sess.saves[1].Entries[0].History) != 1 {
 		t.Error("Save Token after failed Rotate must preserve only the rotation history entry")
@@ -404,25 +408,64 @@ func TestUIAPITokenObservedSharedLockClearsRetainedSecret(t *testing.T) {
 
 func TestUIAPITokenHostedLockAndUnlockBetweenFramesClearsRetainedSecret(t *testing.T) {
 	u, manager, _ := newMobileSessionTestUI(t)
-	issueTestAPIToken(t, u, "Bellagio Console")
+	u.mode = "desktop"
+	id := issueTestAPIToken(t, u, "Bellagio Console")
+	before, _ := u.selectedAPIToken()
 	if u.apiTokenSecret == "" {
 		t.Fatal("setup did not retain the issued Bellagio secret")
 	}
+	frame, tap := tokenTestGUI(t, u)
+	buttons, identity := u.apiTokenButtons, u.apiTokenIdentity
+	tap("Rotate", "Bellagio Console")
 	redraws := 0
 	u.invalidate = func() { redraws++ }
-	lifecycle := &hostedVaultLifecycle{Manager: manager, onLock: u.noteHostedVaultLock}
+	lifecycle := &hostedVaultLifecycle{Manager: manager, onTransition: u.noteHostedVaultTransition}
 	if err := lifecycle.Lock(); err != nil {
 		t.Fatalf("lock the Bellagio session through the hosted lifecycle: %v", err)
 	}
 	if err := lifecycle.Unlock(vault.MasterKey{Password: "danny-ocean-bellagio"}); err != nil {
 		t.Fatalf("unlock the Bellagio session through the hosted lifecycle: %v", err)
 	}
-	if redraws != 1 {
-		t.Errorf("hosted lock requested %d redraws, want 1", redraws)
+	if redraws != 2 {
+		t.Errorf("hosted lock and unlock requested %d redraws, want 2", redraws)
 	}
-	u.prepareAPITokenButtons()
+	frame()
+	frame()
+	if u.apiTokenButtons == buttons || u.apiTokenIdentity == identity || u.state.SelectedEntryID != "" {
+		t.Error("hosted lock and unlock must retire the old controls, identity editor, and selection")
+	}
+	tokens, err := u.state.APITokens()
+	if err != nil || len(tokens) != 1 || tokens[0].ID != id || tokens[0].SecretHash != before.SecretHash {
+		t.Error("the pre-lock Rotate gesture must not mutate the reopened Bellagio token")
+	}
 	if u.apiTokenSecret != "" || u.apiTokenSecretID != "" || u.apiTokenSecretVerifier != "" {
 		t.Error("a hosted lock and unlock between frames must discard the retained secret and its binding")
+	}
+}
+
+func TestUIAPITokenHostedSameVaultOpenRetiresViewBeforeDirectCopy(t *testing.T) {
+	u, manager, _ := newMobileSessionTestUI(t)
+	id := issueTestAPIToken(t, u, "Bellagio Console")
+	path := filepath.Join(t.TempDir(), "bellagio.kdbx")
+	if err := manager.SaveAs(path); err != nil {
+		t.Fatalf("save synthetic Bellagio vault: %v", err)
+	}
+	u.prepareAPITokenButtons()
+	buttons, identity := u.apiTokenButtons, u.apiTokenIdentity
+	writer := &memoryClipboardWriter{}
+	u.clipboardWriter = writer
+	lifecycle := &hostedVaultLifecycle{Manager: manager, onTransition: u.noteHostedVaultTransition}
+	if err := lifecycle.Open(path, vault.MasterKey{Password: "danny-ocean-bellagio"}); err != nil {
+		t.Fatalf("hosted Open of the same Bellagio vault: %v", err)
+	}
+	if token, ok := u.selectedAPIToken(); !ok || token.ID != id {
+		t.Fatal("hosted Open fixture must preserve the selected token ID before the UI observes it")
+	}
+	if err := u.copyAPITokenSecretAction(); err == nil || writer.content != "" {
+		t.Error("direct Copy Secret before a render must fail closed after hosted Open")
+	}
+	if !buttons.retired || u.apiTokenButtons != nil || u.apiTokenIdentity == identity || u.apiTokenSecret != "" {
+		t.Error("direct Copy Secret must retire the whole pre-open token view")
 	}
 }
 
