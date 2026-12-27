@@ -9,6 +9,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"gioui.org/gesture"
@@ -538,6 +539,7 @@ type ui struct {
 	statusExpiresAt                      time.Time
 	now                                  func() time.Time
 	apiHost                              *api.Host
+	hostedChangePending                  atomic.Bool
 	auditLog                             *apiaudit.Log
 	grpcAddress                          string
 	backgroundResults                    chan backgroundActionResult

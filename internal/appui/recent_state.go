@@ -1716,6 +1716,9 @@ func (u *ui) canRetryLifecycleOpen() bool {
 }
 
 func (u *ui) processBackgroundActions() {
+	// Apply any successful sync's clean state before acknowledging hosted
+	// edits that arrived after its snapshot, including during completion.
+	defer u.consumeHostedChange()
 	for {
 		select {
 		case result := <-u.backgroundResults:

@@ -30,6 +30,8 @@ var (
 	ErrQuickUnlockFailed      = errors.New("quick unlock failed; full master key required")
 	// ErrVaultSelectionChanged means an operation no longer targets the active vault.
 	ErrVaultSelectionChanged = errors.New("vault selection changed")
+	// ErrVaultFileChanged means the file no longer matches the observed image.
+	ErrVaultFileChanged = errors.New("vault file changed")
 )
 
 // Manager owns the active vault shared by UI and hosted lifecycle calls.
@@ -60,6 +62,9 @@ type managerState struct {
 	remoteClient  *webdav.Client
 	remotePath    string
 	remoteVersion webdav.Version
+	// The security choices before the first unsaved remote Settings edit.
+	// Only the changed choices should override the remote config during sync.
+	remoteSecurityBase *vault.SecuritySettings
 	// An adopted push uses conditional writes even if the server only
 	// supplies an ETag on GET.
 	requireRemoteETag bool
@@ -209,8 +214,17 @@ func (m *Manager) ConfigureSecurity(settings vault.SecuritySettings) error {
 }
 
 func (m *Manager) configureSecurityLocked(settings vault.SecuritySettings) error {
+	before := m.securitySettings()
 	if err := m.configureSecurity(settings); err != nil {
 		return err
+	}
+	if m.isRemote() {
+		if m.remoteSecurityBase == nil && m.securitySettings() != before {
+			m.remoteSecurityBase = &before
+		}
+		if m.remoteSecurityBase != nil && m.securitySettings() == *m.remoteSecurityBase {
+			m.remoteSecurityBase = nil
+		}
 	}
 	m.syncRevision++
 	return nil
@@ -238,13 +252,18 @@ func (m *Manager) ConfigureSecurityAndSave(settings vault.SecuritySettings) erro
 
 func (m *Manager) configureSecurityAndSave(settings vault.SecuritySettings) error {
 	next := Manager{managerState: m.managerState}
-	if err := next.configureSecurity(settings); err != nil {
+	if err := next.configureSecurityLocked(settings); err != nil {
 		return err
 	}
 	if next.isRemote() {
+		// A Settings write must never fall back to an unconditional PUT,
+		// even when it reverts the last pending security choice.
+		requireRemoteETag := next.requireRemoteETag
+		next.requireRemoteETag = true
 		if err := next.saveRemote(); err != nil {
 			return err
 		}
+		next.requireRemoteETag = requireRemoteETag
 	} else if err := next.saveLocalSecuritySettings(); err != nil {
 		return err
 	}
@@ -256,6 +275,9 @@ func (m *Manager) configureSecurityAndSave(settings vault.SecuritySettings) erro
 func (m *Manager) saveLocalSecuritySettings() error {
 	if m.path == "" {
 		return ErrNoPath
+	}
+	if len(m.baseline) == 0 {
+		return fmt.Errorf("no saved vault revision; reopen the vault before changing security settings")
 	}
 	// Preserve the existing symlink, if any, as for local synchronization.
 	path, err := filepath.EvalSymlinks(m.path)
@@ -282,7 +304,20 @@ func (m *Manager) saveLocalSecuritySettings() error {
 	if err != nil {
 		return err
 	}
-	if err := replaceFileAtomically(path, encoded); err != nil {
+	checkRevision := func() error {
+		target, err := filepath.EvalSymlinks(m.path)
+		if err != nil {
+			return fmt.Errorf("resolve vault before replacing security settings: %w", err)
+		}
+		if target != path {
+			return ErrVaultFileChanged
+		}
+		return checkVaultFileRevision(path, m.baseline)
+	}
+	if err := replaceFileAtomicallyChecked(path, encoded, checkRevision); err != nil {
+		if errors.Is(err, ErrVaultFileChanged) {
+			return fmt.Errorf("reopen the vault before saving security settings: %w", err)
+		}
 		return fmt.Errorf("save vault security settings: %w", err)
 	}
 	m.setPersistedBytes(encoded)
@@ -543,7 +578,7 @@ func (m *Manager) saveRemote() error {
 }
 
 func (m *Manager) expectedRemoteWriteVersion() (webdav.Version, error) {
-	if !m.requireRemoteETag || isStrongWebDAVETag(m.remoteVersion.ETag) {
+	if (!m.requireRemoteETag && m.remoteSecurityBase == nil) || isStrongWebDAVETag(m.remoteVersion.ETag) {
 		return m.remoteVersion, nil
 	}
 	// A GET-only ETag is safe to use for a direct save only if the
@@ -605,21 +640,42 @@ func PrepareRemoteBindingSynchronization(
 }
 
 func (m *Manager) prepareRemoteBindingSynchronization(client webdav.Client, path string) (func() error, error) {
+	localPath, checkCache, err := m.prepareRemoteBindingCacheCheck()
+	if err != nil {
+		return nil, err
+	}
+	return m.prepareRemoteBindingWrite(client, path, localPath, checkCache)
+}
+
+func (m *Manager) prepareRemoteBindingCacheCheck() (string, func() error, error) {
 	if m.path == "" {
-		return nil, ErrNoPath
+		return "", nil, ErrNoPath
 	}
 	// The local save path may be a symlink. Replace its target, not the link.
 	localPath, err := filepath.EvalSymlinks(m.path)
 	if err != nil {
-		return nil, fmt.Errorf("resolve local vault before WebDAV sync: %w", err)
+		return "", nil, fmt.Errorf("resolve local vault before WebDAV sync: %w", err)
 	}
 	cache, err := os.ReadFile(localPath)
 	if err != nil {
-		return nil, fmt.Errorf("read local cache before WebDAV sync: %w", err)
+		return "", nil, fmt.Errorf("read local cache before WebDAV sync: %w", err)
 	}
 	if len(m.baseline) > 0 && !bytes.Equal(cache, m.baseline) {
-		return nil, fmt.Errorf("local cache changed before WebDAV sync: %w", ErrVaultSelectionChanged)
+		return "", nil, fmt.Errorf("local cache changed before WebDAV sync: %w", ErrVaultSelectionChanged)
 	}
+	return localPath, func() error {
+		target, err := filepath.EvalSymlinks(m.path)
+		if err != nil {
+			return fmt.Errorf("resolve local vault before cache update: %w", err)
+		}
+		if target != localPath {
+			return ErrVaultSelectionChanged
+		}
+		return checkVaultFileRevision(localPath, cache)
+	}, nil
+}
+
+func (m *Manager) prepareRemoteBindingWrite(client webdav.Client, path, localPath string, checkCache func() error) (func() error, error) {
 	remote, config, version, err := loadRemoteSource(client, path, m.key)
 	if err != nil {
 		return nil, err
@@ -649,26 +705,13 @@ func (m *Manager) prepareRemoteBindingSynchronization(client webdav.Client, path
 	}
 	client = boundedSynchronizationClient(client)
 	return func() error {
-		checkCache := func() error {
-			target, err := filepath.EvalSymlinks(m.path)
-			if err != nil {
-				return fmt.Errorf("resolve local vault before cache update: %w", err)
-			}
-			if target != localPath {
-				return ErrVaultSelectionChanged
-			}
-			return checkVaultFileRevision(localPath, cache)
-		}
 		if err := checkCache(); err != nil {
 			return err
 		}
 		if _, err := client.Save(path, bytes.NewReader(encodedRemote), version); err != nil {
 			return fmt.Errorf("save synchronized remote %s: %w", path, err)
 		}
-		if err := checkCache(); err != nil {
-			return fmt.Errorf("remote sync succeeded but the local cache changed: %w", err)
-		}
-		if err := replaceFileAtomically(localPath, encodedLocal); err != nil {
+		if err := replaceFileAtomicallyChecked(localPath, encodedLocal, checkCache); err != nil {
 			return fmt.Errorf("remote sync succeeded but updating the local cache failed: %w", err)
 		}
 		m.model, m.locked = local, false
@@ -707,6 +750,7 @@ func (m *Manager) ApplyPreparedSynchronization(prepared PreparedSynchronization)
 		m.encoded = state.encoded
 		m.baseline = state.baseline
 		m.remoteVersion = state.remoteVersion
+		m.remoteSecurityBase = state.remoteSecurityBase
 		m.lockedSettings = state.securitySettings()
 		return nil
 	}
@@ -1450,6 +1494,7 @@ func (m *Manager) saveToPath(path string) error {
 
 func (m *Manager) setPersistedBytes(encoded []byte) {
 	m.encoded, m.baseline = encoded, encoded
+	m.remoteSecurityBase = nil
 	m.syncRevision++
 }
 
@@ -1542,13 +1587,27 @@ func (m *Manager) prepareRemoteSynchronization() (func() error, error) {
 	if err != nil {
 		return nil, fmt.Errorf("open remote %s for synchronize: %w", m.remotePath, err)
 	}
-	if (m.requireRemoteETag || m.syncOrigin.manager != nil) && !isStrongWebDAVETag(version.ETag) {
+	if (m.requireRemoteETag || m.syncOrigin.manager != nil || m.remoteSecurityBase != nil) && !isStrongWebDAVETag(version.ETag) {
 		return nil, fmt.Errorf("cannot synchronize remote %s without a strong ETag: %w", m.remotePath, webdav.ErrConflict)
 	}
 
 	latest, config, err := vault.LoadKDBXWithConfig(bytes.NewReader(content), m.key)
 	if err != nil {
 		return nil, fmt.Errorf("decode remote %s for synchronize: %w", m.remotePath, err)
+	}
+	if m.remoteSecurityBase != nil {
+		base, wanted := *m.remoteSecurityBase, m.securitySettings()
+		var changes vault.SecuritySettings
+		if wanted.Cipher != base.Cipher {
+			changes.Cipher = wanted.Cipher
+		}
+		if wanted.KDF != base.KDF {
+			changes.KDF = wanted.KDF
+		}
+		config, err = vault.ApplySecuritySettings(config, changes)
+		if err != nil {
+			return nil, fmt.Errorf("apply pending security settings to remote revision: %w", err)
+		}
 	}
 	latest = normalizeUnderRoot(latest, m.vaultRoot)
 
@@ -1616,7 +1675,7 @@ func checkVaultFileRevision(path string, expected []byte) error {
 		return fmt.Errorf("check vault file %s: %w", path, err)
 	}
 	if err != nil || expected == nil || !bytes.Equal(actual, expected) {
-		return fmt.Errorf("vault file %s changed: %w", path, ErrVaultSelectionChanged)
+		return fmt.Errorf("check %s: %w", path, ErrVaultFileChanged)
 	}
 	return nil
 }
@@ -2215,7 +2274,11 @@ func migrationDeferredWarning(err error) string {
 	return fmt.Sprintf("Opened a vault that needs KeePass compatibility repair, but the automatic repair could not be saved: %v. The vault remains open; save again to retry.", err)
 }
 
-func replaceFileAtomically(path string, content []byte) (returnErr error) {
+func replaceFileAtomically(path string, content []byte) error {
+	return replaceFileAtomicallyChecked(path, content, nil)
+}
+
+func replaceFileAtomicallyChecked(path string, content []byte, check func() error) (returnErr error) {
 	temporaryPath, err := stageVaultFile(path, content)
 	if err != nil {
 		return err
@@ -2225,6 +2288,11 @@ func replaceFileAtomically(path string, content []byte) (returnErr error) {
 			returnErr = fmt.Errorf("remove temporary vault file: %w", err)
 		}
 	}()
+	if check != nil {
+		if err := check(); err != nil {
+			return err
+		}
+	}
 	if err := os.Rename(temporaryPath, path); err != nil {
 		return fmt.Errorf("replace vault file: %w", err)
 	}

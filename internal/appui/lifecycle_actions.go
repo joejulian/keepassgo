@@ -490,6 +490,7 @@ func (u *ui) startSynchronize(draft *vault.Entry) {
 		u.runAction("synchronize vault", u.synchronizeAction)
 		return
 	}
+	u.consumeHostedChange()
 	manager := liveManager.SnapshotForSynchronization()
 
 	var (

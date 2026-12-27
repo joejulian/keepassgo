@@ -204,6 +204,25 @@ func TestUIBackgroundSyncRejectsResultAfterSharedManagerOpensAnotherVault(t *tes
 	}
 }
 
+func TestUIHostedEditDuringSyncCompletionStaysDirty(t *testing.T) {
+	u := newUIWithState("desktop", &session.Manager{}, statePaths{})
+	u.state.Dirty = true
+	u.backgroundResults <- backgroundActionResult{label: "synchronize vault", apply: func() error {
+		// Deliver the hosted notification between the completion's revision
+		// check and its Dirty clear, then let the frame consume the event.
+		u.noteHostedChange()
+		u.state.Dirty = false
+		return nil
+	}}
+	u.processBackgroundActions()
+	if !u.state.Dirty {
+		t.Error("Bellagio sync completion cleared the newer hosted edit's Dirty flag")
+	}
+	if u.hostedChangePending.Load() {
+		t.Error("Bellagio frame left the hosted edit notification undelivered")
+	}
+}
+
 func TestUISettingsSecurityEditsOnlyApplyOnSave(t *testing.T) {
 	dir := t.TempDir()
 	manager := &session.Manager{}
