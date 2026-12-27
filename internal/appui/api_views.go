@@ -125,14 +125,27 @@ func (u *ui) resetAPIPolicyComposer() {
 }
 
 func (u *ui) selectedAPITokenSecret() string {
-	if u.state.Section == appstate.SectionAPITokens && u.state.SelectedEntryID == u.apiTokenSecretID {
-		return u.apiTokenSecret
+	if u.apiTokenSecret == "" || u.state.Section != appstate.SectionAPITokens {
+		return ""
 	}
-	return ""
+	token, _ := u.selectedAPIToken()
+	u.clearStaleAPITokenSecret(token)
+	return u.apiTokenSecret
+}
+
+func (u *ui) clearStaleAPITokenSecret(token apitokens.Token) {
+	if u.apiTokenSecret != "" && (token.ID == "" || token.ID != u.apiTokenSecretID ||
+		token.SecretHash != u.apiTokenSecretVerifier || token.RevokedAt != nil) {
+		u.clearAPITokenSecret()
+	}
+}
+
+func (u *ui) retainAPITokenSecret(token apitokens.Token, secret string) {
+	u.apiTokenSecret, u.apiTokenSecretID, u.apiTokenSecretVerifier = secret, token.ID, token.SecretHash
 }
 
 func (u *ui) clearAPITokenSecret() {
-	u.apiTokenSecret, u.apiTokenSecretID = "", ""
+	u.apiTokenSecret, u.apiTokenSecretID, u.apiTokenSecretVerifier = "", "", ""
 }
 
 func (u *ui) loadSelectedAPITokenIntoEditor() {
@@ -170,7 +183,7 @@ func (u *ui) issueAPITokenAction() error {
 		return err
 	}
 	u.state.SelectedEntryID = token.ID
-	u.apiTokenSecret, u.apiTokenSecretID = secret, token.ID
+	u.retainAPITokenSecret(token, secret)
 	u.resetAPIPolicyComposer()
 	u.loadSelectedAPITokenIntoEditor()
 	if err != nil {
@@ -219,7 +232,7 @@ func (u *ui) rotateAPITokenAction() error {
 		return err
 	}
 	u.state.SelectedEntryID = token.ID
-	u.apiTokenSecret, u.apiTokenSecretID = secret, token.ID
+	u.retainAPITokenSecret(token, secret)
 	u.loadSelectedAPITokenIntoEditor()
 	if err != nil {
 		return fmt.Errorf("API token rotated in memory; use Save Token to retry saving: %w", err)

@@ -25,6 +25,7 @@ var pendingSharedLookupURLPattern = regexp.MustCompile(`https?://[^\s<>"']+`)
 // repair any empty or duplicate entry ID from an imported or older vault, and
 // refresh the visible entry list.
 func (u *ui) finishOpeningVault() error {
+	u.clearAPITokenSecret()
 	u.editingEntry = false
 	u.clearPendingEntryTransition()
 	u.rotateEntryEditors()

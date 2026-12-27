@@ -100,6 +100,7 @@ func (u *ui) prepareAPITokenButtons() {
 		return
 	}
 	token, _ := u.selectedAPIToken()
+	u.clearStaleAPITokenSecret(token)
 	if basis := tokenIdentityBasis(token); u.apiTokenIdentity.basis != basis {
 		u.loadAPITokenIdentity(basis)
 	}

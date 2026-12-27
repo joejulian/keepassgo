@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"gioui.org/f32"
 	"gioui.org/io/input"
@@ -285,6 +286,83 @@ func TestUIAPITokenDeleteAutosaveFailureClearsAppliedSelection(t *testing.T) {
 	}
 	if events := u.state.AuditLog.Events(); len(events) != 2 || events[0].Type != apiaudit.EventTokenDeleted || events[0].TokenID != id {
 		t.Error("Delete and Save vault retry must record exactly one deletion of the Bellagio token")
+	}
+}
+
+func TestUIAPITokenSyncInvalidatesRetainedSecret(t *testing.T) {
+	for _, change := range []string{"rotate", "revoke"} {
+		t.Run(change, func(t *testing.T) {
+			sess := &apiTokenIssueSession{}
+			u := newUIWithState("desktop", sess, statePaths{})
+			id := issueTestAPIToken(t, u, "Bellagio Console")
+			writer := &memoryClipboardWriter{}
+			u.clipboardWriter = writer
+			if err := u.copyAPITokenSecretAction(); err != nil || writer.content == "" {
+				t.Fatal("Copy Secret before sync must copy the newly issued Bellagio secret")
+			}
+			writer.content = ""
+
+			// Apply the model that synchronization would install, keeping the
+			// selected ID and changing the token outside the editor's actions.
+			model := sess.model.Clone()
+			token, err := apitokens.Find(model, id)
+			if err != nil {
+				t.Fatalf("find Bellagio token before sync: %v", err)
+			}
+			switch change {
+			case "rotate":
+				token, _, err = apitokens.Rotate(token, token.CreatedAt.Add(time.Hour))
+				if err != nil {
+					t.Fatalf("prepare Bellagio rotation: %v", err)
+				}
+			case "revoke":
+				token = apitokens.Revoke(token, token.CreatedAt.Add(time.Hour))
+			}
+			if err := apitokens.Upsert(&model, token); err != nil {
+				t.Fatalf("prepare synchronized Bellagio token: %v", err)
+			}
+			sess.Replace(model)
+
+			if change == "revoke" {
+				u.prepareAPITokenButtons()
+				if u.apiTokenSecret != "" {
+					t.Error("preparing the synchronized revoked token must discard the secret before the detail card renders")
+				}
+			}
+			if err := u.copyAPITokenSecretAction(); err == nil || writer.content != "" {
+				t.Error("Copy Secret must reject the stale Bellagio secret after sync")
+			}
+			if u.selectedAPITokenSecret() != "" || u.apiTokenSecret != "" || u.apiTokenSecretID != "" || u.apiTokenSecretVerifier != "" {
+				t.Error("sync must hide and discard the stale secret and its binding")
+			}
+			if u.state.SelectedEntryID != id {
+				t.Error("invalidating the stale Bellagio secret must not change the selected token")
+			}
+		})
+	}
+}
+
+func TestUIAPITokenLockClearsRetainedSecret(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		lock func(*ui) error
+	}{
+		{name: "full", lock: (*ui).lockAction},
+		{name: "quick", lock: (*ui).quickLockAction},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			u, manager, _ := newMobileSessionTestUI(t)
+			issueTestAPIToken(t, u, "Bellagio Console")
+			if u.selectedAPITokenSecret() == "" {
+				t.Fatal("issuing the Bellagio token must retain its one-time secret before locking")
+			}
+			if err := tc.lock(u); err != nil || !manager.IsLocked() {
+				t.Fatalf("%s lock error = %v, locked = %t; want nil, true", tc.name, err, manager.IsLocked())
+			}
+			if u.apiTokenSecret != "" || u.apiTokenSecretID != "" || u.apiTokenSecretVerifier != "" {
+				t.Errorf("%s lock retained Bellagio secret state; want all retained fields cleared immediately", tc.name)
+			}
+		})
 	}
 }
 

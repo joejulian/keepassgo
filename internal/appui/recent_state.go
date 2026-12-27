@@ -480,6 +480,7 @@ func (u *ui) showRemoteConnectionChooser() bool {
 }
 
 func (u *ui) switchToLifecycleSelection(mode string) {
+	u.clearAPITokenSecret()
 	u.state.Session = &session.Manager{}
 	u.state.CurrentPath = nil
 	u.state.SelectedEntryID = ""

@@ -498,6 +498,7 @@ type ui struct {
 	selectedAPIPolicyIndex               int
 	apiTokenSecret                       string
 	apiTokenSecretID                     string
+	apiTokenSecretVerifier               string
 	phoneSyncMenuOrigin                  image.Point
 	phoneMainMenuOrigin                  image.Point
 	phoneSyncMenuSize                    image.Point
