@@ -189,7 +189,7 @@ func (u *ui) queuedAPITokenAction(gtx layout.Context, b *apiTokenButtons) (apiTo
 		{&b.disableAPIToken, "disable API token", u.disableAPITokenAction},
 		{&b.revokeAPIToken, "revoke API token", u.revokeAPITokenAction},
 		{&b.deleteAPIToken, "delete API token", u.deleteAPITokenAction},
-		{&b.copyAPITokenSecret, "copy API token secret", u.copyAPITokenSecretAction},
+		{&b.copyAPITokenSecret, "copy API token secret", u.copyAPITokenSecret},
 		{&b.addAPIPolicyRule, "add API policy rule", u.addAPIPolicyRuleAction},
 		{&b.saveAPIPolicyRule, "save API policy rule", u.saveAPIPolicyRuleAction},
 		{&b.cancelAPIPolicyEdit, "cancel API policy edit", u.cancelAPIPolicyEditAction},
@@ -233,6 +233,15 @@ func (u *ui) updateAPITokenInputs(gtx layout.Context) {
 }
 
 func (u *ui) copyAPITokenSecretAction() error {
+	if !u.vaultTransitionGate.TryLock() {
+		u.retireAPITokenView()
+		return fmt.Errorf("no API token secret to copy")
+	}
+	defer u.vaultTransitionGate.Unlock()
+	return u.copyAPITokenSecret()
+}
+
+func (u *ui) copyAPITokenSecret() error {
 	secret := u.selectedAPITokenSecret()
 	if strings.TrimSpace(secret) == "" {
 		return fmt.Errorf("no API token secret to copy")

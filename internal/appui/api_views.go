@@ -117,10 +117,14 @@ func apiTokenByID(tokens []apitokens.Token, id string) apitokens.Token {
 }
 
 func (u *ui) resetAPIPolicyComposer() {
+	u.resetAPIPolicyComposerAt(u.displayPath())
+}
+
+func (u *ui) resetAPIPolicyComposerAt(path []string) {
 	u.selectedAPIPolicyIndex = -1
 	u.apiPolicyComposer = newAPIPolicyComposer()
 	u.apiPolicyOperation.SetText(string(apitokens.OperationListEntries))
-	u.apiPolicyPath.SetText(strings.Join(u.displayPath(), " / "))
+	u.apiPolicyPath.SetText(strings.Join(path, " / "))
 	u.apiPolicyGroupScope = true
 }
 
@@ -129,30 +133,20 @@ func (u *ui) selectedAPITokenSecret() string {
 	return u.currentAPITokenSecret()
 }
 
-// currentAPITokenSecret can run during layout, when widget tags cannot be
-// retired mid-render. A pending transition still hides the secret immediately.
+// currentAPITokenSecret runs under the frame or direct Copy gate and does not
+// retire widget tags while laying them out.
 func (u *ui) currentAPITokenSecret() string {
-	if u.hostedVaultTransition.Load() || u.apiTokenSecret == "" || u.state.Section != appstate.SectionAPITokens {
+	if u.hostedVaultTransition || u.apiTokenSecret == "" || u.state.Section != appstate.SectionAPITokens {
 		return ""
 	}
 	token, _ := u.selectedAPIToken()
 	u.clearStaleAPITokenSecret(token)
-	if u.hostedVaultTransition.Load() {
-		return ""
-	}
 	return u.apiTokenSecret
 }
 
-func (u *ui) noteHostedVaultTransition() {
-	// Latch the event even if the next frame sees an identical token model.
-	u.hostedVaultTransition.Store(true)
-	if u.invalidate != nil {
-		u.invalidate()
-	}
-}
-
 func (u *ui) observeAPITokenVaultTransition(locked bool) {
-	if u.hostedVaultTransition.Swap(false) || (locked && (u.apiTokenButtons != nil || u.apiTokenSecret != "")) {
+	if u.hostedVaultTransition || (locked && (u.apiTokenButtons != nil || u.apiTokenSecret != "")) {
+		u.hostedVaultTransition = false
 		u.retireAPITokenView()
 	}
 }
@@ -161,7 +155,7 @@ func (u *ui) retireAPITokenView() {
 	u.clearAPITokenSecret()
 	u.loadAPITokenIdentity(apiTokenIdentityBasis{})
 	u.apiTokenButtons = nil
-	u.resetAPIPolicyComposer()
+	u.resetAPIPolicyComposerAt(nil)
 	if u.state.Section == appstate.SectionAPITokens {
 		u.state.SelectedEntryID = ""
 	}
@@ -753,12 +747,13 @@ func (u *ui) apiTokenListPanel(gtx layout.Context) layout.Dimensions {
 		}),
 		layout.Rigid(layout.Spacer{Height: unit.Dp(8)}.Layout),
 		layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
-			if len(tokens) == 0 {
+			buttons := u.apiTokenButtons
+			if buttons == nil || len(tokens) == 0 {
 				return emptyStatePanel(gtx, u.theme, u.listEmptyState())
 			}
 			return material.List(u.theme, &u.list).Layout(gtx, len(tokens), func(gtx layout.Context, i int) layout.Dimensions {
 				token := tokens[i]
-				return u.apiTokenRow(gtx, u.apiTokenButtons.rowClick(token.ID), token)
+				return u.apiTokenRow(gtx, buttons.rowClick(token.ID), token)
 			})
 		}),
 	)
@@ -909,11 +904,17 @@ func (u *ui) auditQuickFilterButton(gtx layout.Context, click *widget.Clickable,
 }
 
 func (u *ui) issueAPITokenButton(gtx layout.Context) layout.Dimensions {
+	if u.apiTokenButtons == nil {
+		return layout.Dimensions{}
+	}
 	return tonedButton(gtx, u.theme, &u.apiTokenButtons.issueAPIToken, "Issue API Token")
 }
 
 func (u *ui) apiTokenDetailPanel(gtx layout.Context) layout.Dimensions {
 	buttons := u.apiTokenButtons
+	if buttons == nil {
+		return layout.Dimensions{}
+	}
 	token := buttons.token
 	ok := token.ID != ""
 	editClicks, removeClicks := buttons.apiPolicyEdits, buttons.apiPolicyRemoves

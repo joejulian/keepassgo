@@ -73,7 +73,7 @@ func run(w *app.Window, mode string, paths statePaths, grpcAddr string) error {
 	platform.SetMobileSessionInvalidator(w.Invalidate)
 	defer platform.SetMobileSessionInvalidator(nil)
 	ui.clipboardWriter = platform.NewClipboardWriter(runtime.GOOS, w.Invalidate)
-	lifecycle := &hostedVaultLifecycle{Manager: manager, onTransition: ui.noteHostedVaultTransition}
+	lifecycle := &hostedVaultLifecycle{Manager: manager, ui: ui}
 	host, err := api.StartHost(grpcAddr, lifecycle, passwords.DefaultProfiles(), ui.clipboardWriter, func() bool { return ui.state.Dirty })
 	if err != nil {
 		ui.state.ErrorMessage = fmt.Sprintf("start gRPC API: %v", err)
@@ -99,9 +99,7 @@ func run(w *app.Window, mode string, paths statePaths, grpcAddr string) error {
 			return e.Err
 		case app.FrameEvent:
 			gtx := app.NewContext(&ops, e)
-			ui.processBackgroundActions()
 			ui.layout(gtx)
-			platform.ProcessClipboardWrites(gtx, ui.clipboardWriter)
 			e.Frame(gtx.Ops)
 		}
 	}
@@ -111,28 +109,52 @@ func run(w *app.Window, mode string, paths statePaths, grpcAddr string) error {
 // session type used by the UI or touching UI-owned fields on the RPC thread.
 type hostedVaultLifecycle struct {
 	*session.Manager
-	onTransition func()
+	ui *ui
 }
 
 func (s *hostedVaultLifecycle) Lock() error {
-	return s.completeTransition(s.Manager.Lock())
+	return s.commitTransition(s.Manager.Lock)
 }
 
 func (s *hostedVaultLifecycle) Unlock(key vault.MasterKey) error {
-	return s.completeTransition(s.Manager.Unlock(key))
+	return s.commitTransition(func() error { return s.Manager.Unlock(key) })
 }
 
 func (s *hostedVaultLifecycle) Open(path string, key vault.MasterKey) error {
-	return s.completeTransition(s.Manager.Open(path, key))
+	prepared, err := session.PrepareLocalOpen(path, key)
+	if err != nil {
+		return err
+	}
+	return s.commitTransition(func() error {
+		s.Manager.ApplyPreparedLocalOpen(prepared)
+		return nil
+	})
 }
 
 func (s *hostedVaultLifecycle) OpenRemote(client webdav.Client, path string, key vault.MasterKey) error {
-	return s.completeTransition(s.Manager.OpenRemote(client, path, key))
+	prepared, err := session.PrepareRemoteOpen(client, path, key)
+	if err != nil {
+		return err
+	}
+	return s.commitTransition(func() error {
+		s.Manager.ApplyPreparedRemoteOpen(prepared)
+		return nil
+	})
 }
 
-func (s *hostedVaultLifecycle) completeTransition(err error) error {
+func (s *hostedVaultLifecycle) commitTransition(apply func() error) error {
+	// Wake the UI after releasing the gate, including on failed transitions:
+	// a frame that skipped work while we held it needs a fresh render.
+	defer func() {
+		if s.ui.invalidate != nil {
+			s.ui.invalidate()
+		}
+	}()
+	s.ui.vaultTransitionGate.Lock()
+	defer s.ui.vaultTransitionGate.Unlock()
+	err := apply()
 	if err == nil {
-		s.onTransition()
+		s.ui.hostedVaultTransition = true
 	}
 	return err
 }

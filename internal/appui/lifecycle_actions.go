@@ -250,6 +250,7 @@ func (u *ui) openRemoteAction() error {
 	if err := u.state.OpenRemoteVault(client, strings.TrimSpace(u.remotePath.Text()), key); err != nil {
 		return err
 	}
+	u.retireAPITokenView()
 	if err := u.materializeCurrentRemoteCache(); err != nil {
 		return err
 	}
@@ -308,8 +309,7 @@ func (u *ui) startOpenRemoteAction() {
 				u.setSelectedVaultPath(binding.LocalVaultPath)
 				u.noteRecentVault(binding.LocalVaultPath)
 				u.restoreRecentVaultGroup(binding.LocalVaultPath)
-				manager.ApplyPreparedRemoteOpen(preparedRemote)
-				u.consumeSessionWarning()
+				u.applyPreparedRemoteVault(manager, preparedRemote)
 				u.remoteBaseURL.SetText(resolved.Profile.BaseURL)
 				u.remotePath.SetText(resolved.Profile.Path)
 				u.noteRecentRemote(resolved.Profile.BaseURL, resolved.Profile.Path)
@@ -338,9 +338,7 @@ func (u *ui) startOpenRemoteAction() {
 			return nil, err
 		}
 		return func() error {
-			manager.ApplyPreparedRemoteOpen(prepared)
-			u.consumeSessionWarning()
-			if err := u.materializeCurrentRemoteCache(); err != nil {
+			if err := u.applyPreparedRemoteVaultAndCache(manager, prepared); err != nil {
 				return err
 			}
 			u.noteRecentRemote(
@@ -356,6 +354,17 @@ func (u *ui) startOpenRemoteAction() {
 			return nil
 		}, nil
 	})
+}
+
+func (u *ui) applyPreparedRemoteVault(manager *session.Manager, prepared session.PreparedRemoteOpen) {
+	manager.ApplyPreparedRemoteOpen(prepared)
+	u.retireAPITokenView()
+	u.consumeSessionWarning()
+}
+
+func (u *ui) applyPreparedRemoteVaultAndCache(manager *session.Manager, prepared session.PreparedRemoteOpen) error {
+	u.applyPreparedRemoteVault(manager, prepared)
+	return u.materializeCurrentRemoteCache()
 }
 
 func (u *ui) lockAction() error {

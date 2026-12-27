@@ -17,6 +17,7 @@ import (
 	"git.julianfamily.org/keepassgo/internal/apiaudit"
 	"git.julianfamily.org/keepassgo/internal/apitokens"
 	"git.julianfamily.org/keepassgo/internal/appstate"
+	"git.julianfamily.org/keepassgo/internal/session"
 	"git.julianfamily.org/keepassgo/internal/vault"
 )
 
@@ -419,7 +420,7 @@ func TestUIAPITokenHostedLockAndUnlockBetweenFramesClearsRetainedSecret(t *testi
 	tap("Rotate", "Bellagio Console")
 	redraws := 0
 	u.invalidate = func() { redraws++ }
-	lifecycle := &hostedVaultLifecycle{Manager: manager, onTransition: u.noteHostedVaultTransition}
+	lifecycle := &hostedVaultLifecycle{Manager: manager, ui: u}
 	if err := lifecycle.Lock(); err != nil {
 		t.Fatalf("lock the Bellagio session through the hosted lifecycle: %v", err)
 	}
@@ -454,7 +455,7 @@ func TestUIAPITokenHostedSameVaultOpenRetiresViewBeforeDirectCopy(t *testing.T) 
 	buttons, identity := u.apiTokenButtons, u.apiTokenIdentity
 	writer := &memoryClipboardWriter{}
 	u.clipboardWriter = writer
-	lifecycle := &hostedVaultLifecycle{Manager: manager, onTransition: u.noteHostedVaultTransition}
+	lifecycle := &hostedVaultLifecycle{Manager: manager, ui: u}
 	if err := lifecycle.Open(path, vault.MasterKey{Password: "danny-ocean-bellagio"}); err != nil {
 		t.Fatalf("hosted Open of the same Bellagio vault: %v", err)
 	}
@@ -466,6 +467,78 @@ func TestUIAPITokenHostedSameVaultOpenRetiresViewBeforeDirectCopy(t *testing.T) 
 	}
 	if !buttons.retired || u.apiTokenButtons != nil || u.apiTokenIdentity == identity || u.apiTokenSecret != "" {
 		t.Error("direct Copy Secret must retire the whole pre-open token view")
+	}
+}
+
+func TestUIAPITokenBusyTransitionDropsQueuedAction(t *testing.T) {
+	sess := &apiTokenIssueSession{}
+	u := newUIWithState("desktop", sess, statePaths{})
+	id := issueTestAPIToken(t, u, "Bellagio Console")
+	frame, tap := tokenTestGUI(t, u)
+	buttons := u.apiTokenButtons
+	tap("Delete", "Bellagio Console")
+
+	lifecycle := &hostedVaultLifecycle{ui: u}
+	// Run a frame while a hosted commit owns the gate, without timing or
+	// goroutine scheduling. The frame must return without consuming Delete.
+	if err := lifecycle.commitTransition(func() error {
+		frame()
+		if !buttons.retired || u.apiTokenButtons != nil {
+			t.Error("frame during a hosted commit must retire the old token controls")
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("complete hosted Bellagio transition: %v", err)
+	}
+	frame()
+	frame()
+	if _, err := apitokens.Find(sess.model, id); err != nil || len(sess.replacements) != 1 {
+		t.Fatal("queued Delete must not run after a frame skipped a hosted transition")
+	}
+}
+
+func TestUIAPITokenQueuedMutationHoldsTransitionGate(t *testing.T) {
+	sess := &apiTokenIssueSession{}
+	u := newUIWithState("desktop", sess, statePaths{})
+	id := issueTestAPIToken(t, u, "Bellagio Console")
+	checked := false
+	sess.onReplace = func() {
+		checked = true
+		if u.vaultTransitionGate.TryLock() {
+			u.vaultTransitionGate.Unlock()
+			t.Error("hosted transition gate was free during the queued Disable mutation")
+		}
+	}
+	frame, tap := tokenTestGUI(t, u)
+	tap("Disable", "Bellagio Console")
+	frame()
+	token, err := apitokens.Find(sess.model, id)
+	if !checked || err != nil || !token.Disabled {
+		t.Fatal("queued Disable did not apply to the Bellagio token under the transition gate")
+	}
+}
+
+func TestUIAPITokenPreparedRemoteOpenRetiresViewBeforeCacheFailure(t *testing.T) {
+	u, manager, _ := newMobileSessionTestUI(t)
+	issueTestAPIToken(t, u, "Bellagio Console")
+	u.prepareAPITokenButtons()
+	buttons := u.apiTokenButtons
+	model, err := manager.Current()
+	if err != nil {
+		t.Fatalf("read Bellagio fixture: %v", err)
+	}
+	// A directory cannot be replaced by the encrypted cache file.
+	u.vaultPath.SetText(t.TempDir())
+	prepared := session.PreparedRemoteOpen{
+		Model: model.Clone(),
+		Key:   vault.MasterKey{Password: "danny-ocean-bellagio"},
+		Path:  "/bellagio.kdbx",
+	}
+	if err := u.applyPreparedRemoteVaultAndCache(manager, prepared); err == nil || !manager.IsRemote() {
+		t.Fatalf("prepared Bellagio remote open did not install its session and report the cache failure")
+	}
+	if !buttons.retired || u.apiTokenButtons != nil || u.state.SelectedEntryID != "" || u.apiTokenSecret != "" {
+		t.Error("a cache failure after remote apply must leave the old token view and secret retired")
 	}
 }
 
@@ -861,9 +934,13 @@ type apiTokenIssueSession struct {
 	replacements []vault.Model
 	saves        []vault.Model
 	saveErr      error
+	onReplace    func()
 }
 
 func (s *apiTokenIssueSession) Replace(model vault.Model) {
+	if s.onReplace != nil {
+		s.onReplace()
+	}
 	s.replacements = append(s.replacements, model)
 	s.uiSession.Replace(model)
 }
