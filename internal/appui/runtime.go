@@ -72,7 +72,8 @@ func run(w *app.Window, mode string, paths statePaths, grpcAddr string) error {
 	platform.SetMobileSessionInvalidator(w.Invalidate)
 	defer platform.SetMobileSessionInvalidator(nil)
 	ui.clipboardWriter = platform.NewClipboardWriter(runtime.GOOS, w.Invalidate)
-	host, err := api.StartHost(grpcAddr, manager, passwords.DefaultProfiles(), ui.clipboardWriter, func() bool { return ui.state.Dirty })
+	lifecycle := &hostedVaultLifecycle{Manager: manager, onLock: ui.noteHostedVaultLock}
+	host, err := api.StartHost(grpcAddr, lifecycle, passwords.DefaultProfiles(), ui.clipboardWriter, func() bool { return ui.state.Dirty })
 	if err != nil {
 		ui.state.ErrorMessage = fmt.Sprintf("start gRPC API: %v", err)
 	} else if host != nil {
@@ -103,6 +104,21 @@ func run(w *app.Window, mode string, paths statePaths, grpcAddr string) error {
 			e.Frame(gtx.Ops)
 		}
 	}
+}
+
+// hostedVaultLifecycle reports successful API locks without changing the
+// session type used by the UI or touching UI-owned fields on the RPC thread.
+type hostedVaultLifecycle struct {
+	*session.Manager
+	onLock func()
+}
+
+func (s *hostedVaultLifecycle) Lock() error {
+	if err := s.Manager.Lock(); err != nil {
+		return err
+	}
+	s.onLock()
+	return nil
 }
 
 func ensureBrowserNativeHosts() {

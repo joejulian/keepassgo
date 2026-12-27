@@ -125,12 +125,27 @@ func (u *ui) resetAPIPolicyComposer() {
 }
 
 func (u *ui) selectedAPITokenSecret() string {
+	u.retireAPITokenSecretAfterLock(u.isVaultLocked())
 	if u.apiTokenSecret == "" || u.state.Section != appstate.SectionAPITokens {
 		return ""
 	}
 	token, _ := u.selectedAPIToken()
 	u.clearStaleAPITokenSecret(token)
 	return u.apiTokenSecret
+}
+
+func (u *ui) noteHostedVaultLock() {
+	// Latch the event even if Unlock runs before the next frame.
+	u.hostedVaultLocked.Store(true)
+	if u.invalidate != nil {
+		u.invalidate()
+	}
+}
+
+func (u *ui) retireAPITokenSecretAfterLock(locked bool) {
+	if u.hostedVaultLocked.Swap(false) || locked {
+		u.clearAPITokenSecret()
+	}
 }
 
 func (u *ui) clearStaleAPITokenSecret(token apitokens.Token) {
@@ -202,13 +217,21 @@ func (u *ui) saveAPITokenAction() error {
 		u.loadAPITokenIdentity(basis)
 		return fmt.Errorf("API token changed since editing began; review the refreshed identity and try again")
 	}
-	expiresAt, err := parseAPITokenExpiry(u.apiTokenExpiresAt.Text())
-	if err != nil {
-		return err
+	// Compare the text as loaded before normalizing any edits. An imported
+	// name or client name can have padding that an unchanged retry must keep.
+	if name := u.apiTokenName.Text(); name != basis.name {
+		token.Name = strings.TrimSpace(name)
 	}
-	token.Name = strings.TrimSpace(u.apiTokenName.Text())
-	token.ClientName = strings.TrimSpace(u.apiTokenClientName.Text())
-	token.ExpiresAt = expiresAt
+	if client := u.apiTokenClientName.Text(); client != basis.clientName {
+		token.ClientName = strings.TrimSpace(client)
+	}
+	if expiry := u.apiTokenExpiresAt.Text(); expiry != basis.expiry {
+		expiresAt, err := parseAPITokenExpiry(expiry)
+		if err != nil {
+			return err
+		}
+		token.ExpiresAt = expiresAt
+	}
 	token.Disabled = u.apiTokenDisabled.Value
 	next := tokenIdentityBasis(token)
 	if next == basis {
@@ -217,7 +240,7 @@ func (u *ui) saveAPITokenAction() error {
 		}
 		return nil
 	}
-	err = u.state.UpsertAPIToken(token)
+	err := u.state.UpsertAPIToken(token)
 	// An autosave error can leave the identity applied in memory. Advance the
 	// basis only if that is what the live model now contains.
 	if current, ok := u.selectedAPIToken(); ok && tokenIdentityBasis(current) == next {

@@ -9,6 +9,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"gioui.org/gesture"
@@ -499,6 +500,7 @@ type ui struct {
 	apiTokenSecret                       string
 	apiTokenSecretID                     string
 	apiTokenSecretVerifier               string
+	hostedVaultLocked                    atomic.Bool
 	phoneSyncMenuOrigin                  image.Point
 	phoneMainMenuOrigin                  image.Point
 	phoneSyncMenuSize                    image.Point

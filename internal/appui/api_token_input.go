@@ -95,7 +95,9 @@ func (b *apiTokenButtons) matches(token apitokens.Token, editIndex int) bool {
 }
 
 func (u *ui) prepareAPITokenButtons() {
-	if u.state.Section != appstate.SectionAPITokens || u.isVaultLocked() {
+	locked := u.isVaultLocked()
+	u.retireAPITokenSecretAfterLock(locked)
+	if u.state.Section != appstate.SectionAPITokens || locked {
 		u.apiTokenButtons = nil
 		return
 	}
@@ -132,7 +134,12 @@ func (b *apiTokenButtons) rowClick(id string) *widget.Clickable {
 
 func (u *ui) handleAPITokenClicks(gtx layout.Context) {
 	b := u.apiTokenButtons
-	if b == nil || u.state.Section != appstate.SectionAPITokens || u.isVaultLocked() {
+	if b == nil || u.state.Section != appstate.SectionAPITokens {
+		return
+	}
+	locked := u.isVaultLocked()
+	u.retireAPITokenSecretAfterLock(locked)
+	if locked {
 		return
 	}
 	tokens, err := u.state.APITokens()

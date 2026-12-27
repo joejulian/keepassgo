@@ -127,11 +127,26 @@ func TestUIAPITokenIssueAutosaveFailureRetainsSecretAndAudit(t *testing.T) {
 }
 
 func TestUIAPITokenRotateAutosaveFailureRetainsNewSecret(t *testing.T) {
-	sess := &apiTokenIssueSession{}
+	const name, clientName = " Bellagio Console ", " Rusty's Crew "
+	imported, original, err := apitokens.Issue(name, clientName, nil, time.Now())
+	if err != nil {
+		t.Fatalf("prepare imported Bellagio token: %v", err)
+	}
+	imported.Name, imported.ClientName = name, clientName
+	var model vault.Model
+	if err := apitokens.Upsert(&model, imported); err != nil {
+		t.Fatalf("seed imported Bellagio token: %v", err)
+	}
+	sess := &apiTokenIssueSession{
+		uiSession: uiSession{model: model},
+		saves:     []vault.Model{model.Clone()},
+	}
 	u := newUIWithState("desktop", sess, statePaths{})
 	u.state.AuditLog = apiaudit.New(10)
-	id := issueTestAPIToken(t, u, "Bellagio Console")
-	original := u.selectedAPITokenSecret()
+	u.showAPITokensSection()
+	id := imported.ID
+	u.state.SelectedEntryID = id
+	u.loadSelectedAPITokenIntoEditor()
 	saveErr := errors.New("Bellagio vault save failed")
 	sess.saveErr = saveErr
 	if err := u.rotateAPITokenAction(); !errors.Is(err, saveErr) {
@@ -141,23 +156,29 @@ func TestUIAPITokenRotateAutosaveFailureRetainsNewSecret(t *testing.T) {
 	if secret == "" || secret == original || u.state.SelectedEntryID != id || !u.state.Dirty {
 		t.Fatal("Rotate with failed autosave did not retain the new secret for the same token and leave the vault dirty")
 	}
-	if events := u.state.AuditLog.Events(); len(events) != 2 || events[0].Type != apiaudit.EventTokenRotated || events[0].TokenID != id {
+	if events := u.state.AuditLog.Events(); len(events) != 1 || events[0].Type != apiaudit.EventTokenRotated || events[0].TokenID != id {
 		t.Error("Rotate with failed autosave must audit the applied rotation exactly once")
 	}
 
 	sess.saveErr = nil
-	if err := u.saveAPITokenAction(); err != nil {
-		t.Fatalf("Save Token after failed Rotate: %v", err)
-	}
+	frame, tap := tokenTestGUI(t, u)
+	tap("Save Token", "Bellagio Console")
+	frame()
 	if len(sess.saves) != 2 || u.state.Dirty || u.selectedAPITokenSecret() != secret {
 		t.Fatal("Save Token after failed Rotate did not persist the rotation once and retain the new secret")
 	}
-	if len(sess.replacements) != 2 || len(u.state.AuditLog.Events()) != 2 {
+	if len(sess.replacements) != 1 || len(u.state.AuditLog.Events()) != 1 {
 		t.Error("Save Token after failed Rotate must not replace the model or record another audit event")
 	}
 	persisted, err := apitokens.Entries(sess.saves[1])
 	if err != nil || len(persisted) != 1 || persisted[0].ID != id {
 		t.Fatal("Save Token after failed Rotate did not persist the same token")
+	}
+	if persisted[0].Name != name || persisted[0].ClientName != clientName {
+		t.Error("Save Token after failed Rotate must preserve the imported padding")
+	}
+	if len(sess.saves[1].Entries[0].History) != 1 {
+		t.Error("Save Token after failed Rotate must preserve only the rotation history entry")
 	}
 	if _, err := apitokens.Authenticate(persisted, secret, persisted[0].CreatedAt); err != nil {
 		t.Error("Save Token after failed Rotate persisted a token that did not authenticate with the new secret")
@@ -363,6 +384,45 @@ func TestUIAPITokenLockClearsRetainedSecret(t *testing.T) {
 				t.Errorf("%s lock retained Bellagio secret state; want all retained fields cleared immediately", tc.name)
 			}
 		})
+	}
+}
+
+func TestUIAPITokenObservedSharedLockClearsRetainedSecret(t *testing.T) {
+	u, manager, _ := newMobileSessionTestUI(t)
+	issueTestAPIToken(t, u, "Bellagio Console")
+	if u.apiTokenSecret == "" {
+		t.Fatal("setup did not retain the issued Bellagio secret")
+	}
+	if err := manager.Lock(); err != nil {
+		t.Fatalf("lock the shared Bellagio session outside the UI: %v", err)
+	}
+	u.prepareAPITokenButtons()
+	if u.apiTokenSecret != "" || u.apiTokenSecretID != "" || u.apiTokenSecretVerifier != "" {
+		t.Error("observing a locked shared session must discard the retained secret and its binding")
+	}
+}
+
+func TestUIAPITokenHostedLockAndUnlockBetweenFramesClearsRetainedSecret(t *testing.T) {
+	u, manager, _ := newMobileSessionTestUI(t)
+	issueTestAPIToken(t, u, "Bellagio Console")
+	if u.apiTokenSecret == "" {
+		t.Fatal("setup did not retain the issued Bellagio secret")
+	}
+	redraws := 0
+	u.invalidate = func() { redraws++ }
+	lifecycle := &hostedVaultLifecycle{Manager: manager, onLock: u.noteHostedVaultLock}
+	if err := lifecycle.Lock(); err != nil {
+		t.Fatalf("lock the Bellagio session through the hosted lifecycle: %v", err)
+	}
+	if err := lifecycle.Unlock(vault.MasterKey{Password: "danny-ocean-bellagio"}); err != nil {
+		t.Fatalf("unlock the Bellagio session through the hosted lifecycle: %v", err)
+	}
+	if redraws != 1 {
+		t.Errorf("hosted lock requested %d redraws, want 1", redraws)
+	}
+	u.prepareAPITokenButtons()
+	if u.apiTokenSecret != "" || u.apiTokenSecretID != "" || u.apiTokenSecretVerifier != "" {
+		t.Error("a hosted lock and unlock between frames must discard the retained secret and its binding")
 	}
 }
 
