@@ -36,7 +36,7 @@ func TestCanceledAndroidPickerDoesNotReportCompletion(t *testing.T) {
 	}
 }
 
-func TestVaultPathEditorStaysAvailableBetweenKeystrokes(t *testing.T) {
+func TestFreshStartupTypesIntoVaultPathWithoutClick(t *testing.T) {
 	var router input.Router
 	u := newUIWithState("desktop", &session.Manager{}, statePaths{})
 	u.invalidate = func() {}
@@ -53,7 +53,7 @@ func TestVaultPathEditorStaysAvailableBetweenKeystrokes(t *testing.T) {
 	}
 
 	frame()
-	gtx.Execute(key.FocusCmd{Tag: &u.vaultPath})
+	router.Queue(key.FocusEvent{Focus: true})
 	const path = "/tmp/bellagio.kdbx"
 	for i, r := range path {
 		router.Queue(key.EditEvent{Range: key.Range{Start: i, End: i}, Text: string(r)})
@@ -65,6 +65,17 @@ func TestVaultPathEditorStaysAvailableBetweenKeystrokes(t *testing.T) {
 	}
 	if !u.showLocalVaultChooser() {
 		t.Error("typing text in the path editor hid the chooser")
+	}
+
+	// An explicit focus move, followed by window reactivation, must not
+	// reapply startup focus.
+	router.Source().Execute(key.FocusCmd{Tag: &u.masterPassword})
+	frame()
+	router.Queue(key.FocusEvent{Focus: false}, key.FocusEvent{Focus: true})
+	router.Queue(key.EditEvent{Text: "Ocean"})
+	frame()
+	if got := u.masterPassword.Text(); got != "Ocean" {
+		t.Errorf("lifecycle editor text after moving focus and reactivating = %q, want Ocean", got)
 	}
 }
 

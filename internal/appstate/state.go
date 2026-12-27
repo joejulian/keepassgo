@@ -1189,7 +1189,7 @@ func (s *State) DeleteTemplate(id string) error {
 	return s.markDirtyAndAutoSave()
 }
 
-func (s *State) DuplicateSelectedEntry(duplicateID string) (vault.Entry, error) {
+func (s *State) DuplicateSelectedEntry() (vault.Entry, error) {
 	session, ok := s.Session.(MutableSession)
 	if !ok {
 		return vault.Entry{}, fmt.Errorf("session is not mutable")
@@ -1200,7 +1200,7 @@ func (s *State) DuplicateSelectedEntry(duplicateID string) (vault.Entry, error) 
 		return vault.Entry{}, err
 	}
 
-	duplicate, err := model.DuplicateEntry(s.SelectedEntryID, duplicateID)
+	duplicate, err := model.DuplicateEntry(s.SelectedEntryID)
 	if err != nil {
 		return vault.Entry{}, err
 	}

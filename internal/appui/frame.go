@@ -751,6 +751,8 @@ func (u *ui) layout(gtx layout.Context) layout.Dimensions {
 		layout.Expanded(u.phoneHeaderMenus),
 		layout.Stacked(u.statusToast),
 	)
+	// Startup focus must not linger if the path editor wasn't laid out.
+	u.requestStartupVaultPathFocus = false
 	// Entry rows and reveal controls also handle clicks while being laid out.
 	if u.entryCopyAwaitingLayout == nil {
 		u.consumeEntrySelectionCopy(gtx, selectionCopy)
@@ -1480,6 +1482,10 @@ func (u *ui) primaryContent(gtx layout.Context) layout.Dimensions {
 	case u.shouldShowLifecycleSetup():
 		return u.lifecycleScreen(gtx)
 	case u.shouldUseLockedSinglePane():
+		return u.detailPanel(gtx)
+	case u.usesCompactViewport() && u.state.Section == appstate.SectionAbout:
+		u.phoneSpan = 0
+		gtx.Constraints.Min = gtx.Constraints.Max
 		return u.detailPanel(gtx)
 	case !u.shouldShowDetailPane():
 		if u.usesCompactViewport() {
