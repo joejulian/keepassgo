@@ -408,7 +408,7 @@ func (u *ui) startUnlockAction() {
 			return nil, err
 		}
 		return func() error {
-			if u.state.Session != manager || !manager.ApplyPreparedPasswordUnlock(selection, encoded, prepared) {
+			if u.state.Session != manager || !manager.ApplyPreparedLockedUnlock(selection, encoded, prepared) {
 				return errors.New("the selected vault changed during password unlock")
 			}
 			u.settingsVaultSelectionChanged()
@@ -532,12 +532,12 @@ func (u *ui) startSynchronize(draft *vault.Entry) {
 		if err != nil {
 			return nil, err
 		}
+		if err := liveManager.ApplyPreparedSynchronization(prepared); err != nil {
+			return nil, fmt.Errorf("cannot commit synchronization: %w", err)
+		}
 		return func() error {
-			if u.state.Session != liveManager {
+			if u.state.Session != liveManager || !liveManager.SynchronizationIsCurrent(prepared) {
 				return session.ErrVaultSelectionChanged
-			}
-			if err := liveManager.ApplyPreparedSynchronization(prepared); err != nil {
-				return fmt.Errorf("cannot install synchronization result: %w", err)
 			}
 			u.state.Dirty = false
 			if liveManager.IsLocked() {

@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -180,12 +181,20 @@ func TestPrepareLocalPasskeyOpenReadsOptionsAndUnlocksSavedVault(t *testing.T) {
 	if len(options) != 1 || options[0].Label != enrollment.Label {
 		t.Fatalf("LocalPasskeyUnlockOptions() = %#v, want Linus's phone", options)
 	}
+	var reopened Manager
+	_, selection := reopened.PasswordUnlockSnapshot()
 	prepared, err := PrepareLocalPasskeyOpen(path, enrollment.CredentialID, prfOutput)
 	if err != nil {
 		t.Fatalf("PrepareLocalPasskeyOpen() error = %v", err)
 	}
-	var reopened Manager
-	reopened.ApplyPreparedLocalOpen(prepared)
+	reopened.Detach()
+	if err := reopened.ApplyPreparedLocalPasskeyOpen(selection, prepared); !errors.Is(err, ErrVaultSelectionChanged) {
+		t.Errorf("ApplyPreparedLocalPasskeyOpen after selecting a different vault = %v, want ErrVaultSelectionChanged", err)
+	}
+	_, selection = reopened.PasswordUnlockSnapshot()
+	if err := reopened.ApplyPreparedLocalPasskeyOpen(selection, prepared); err != nil {
+		t.Fatalf("ApplyPreparedLocalPasskeyOpen() = %v", err)
+	}
 	got, err := reopened.Current()
 	if err != nil {
 		t.Fatalf("Current() error = %v", err)
@@ -2244,6 +2253,7 @@ func TestRemoteBindingSynchronizationPropagatesDeletedEntryAfterRestart(t *testi
 	if err := vault.SaveKDBXWithConfigAndKey(&remoteBytes, initialModel, key, config); err != nil {
 		t.Fatalf("SaveKDBXWithConfigAndKey(initial remote) error = %v", err)
 	}
+	var putSeen atomic.Bool
 	etag := `"v1"`
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method {
@@ -2251,6 +2261,7 @@ func TestRemoteBindingSynchronizationPropagatesDeletedEntryAfterRestart(t *testi
 			w.Header().Set("ETag", etag)
 			_, _ = w.Write(remoteBytes.Bytes())
 		case http.MethodPut:
+			putSeen.Store(true)
 			if got := r.Header.Get("If-Match"); got != etag {
 				t.Errorf("PUT If-Match = %q, want %q", got, etag)
 				w.WriteHeader(http.StatusPreconditionFailed)
@@ -2294,6 +2305,7 @@ func TestRemoteBindingSynchronizationPropagatesDeletedEntryAfterRestart(t *testi
 	if err := restarted.Open(localPath, key); err != nil {
 		t.Fatalf("Open(local cache after restart) error = %v", err)
 	}
+	cacheBefore := restarted.EncodedBytes()
 	prepared, err := PrepareRemoteBindingSynchronization(
 		&restarted,
 		webdav.Client{BaseURL: server.URL},
@@ -2301,6 +2313,28 @@ func TestRemoteBindingSynchronizationPropagatesDeletedEntryAfterRestart(t *testi
 	)
 	if err != nil {
 		t.Fatalf("PrepareRemoteBindingSynchronization() error = %v", err)
+	}
+	if cached, err := os.ReadFile(localPath); err != nil || !bytes.Equal(cached, cacheBefore) {
+		t.Errorf("prepare Bellagio sync left cache unchanged=%t, err=%v; want no cache write", bytes.Equal(cached, cacheBefore), err)
+	}
+	if putSeen.Load() {
+		t.Error("prepare Bellagio sync issued a WebDAV PUT")
+	}
+	// A same-vault edit invalidates the already prepared remote and cache writes.
+	newer, err := restarted.Current()
+	if err != nil {
+		t.Fatal(err)
+	}
+	restarted.Replace(newer)
+	if err := restarted.ApplyPreparedSynchronization(prepared); !errors.Is(err, ErrVaultSelectionChanged) {
+		t.Errorf("commit stale Bellagio WebDAV sync = %v, want ErrVaultSelectionChanged", err)
+	}
+	if cached, err := os.ReadFile(localPath); putSeen.Load() || err != nil || !bytes.Equal(cached, cacheBefore) {
+		t.Fatalf("stale Bellagio WebDAV sync: PUT=%t, cache unchanged=%t, err=%v; want neither write", putSeen.Load(), bytes.Equal(cached, cacheBefore), err)
+	}
+	prepared, err = PrepareRemoteBindingSynchronization(&restarted, webdav.Client{BaseURL: server.URL}, "vault.kdbx")
+	if err != nil {
+		t.Fatal(err)
 	}
 	if err := restarted.ApplyPreparedSynchronization(prepared); err != nil {
 		t.Fatalf("ApplyPreparedSynchronization(Bellagio cache) = %v", err)
