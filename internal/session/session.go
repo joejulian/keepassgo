@@ -130,6 +130,12 @@ type VaultSelection struct {
 	generation uint64
 }
 
+// MutationRevision binds a hosted model snapshot to its attachment and revision.
+type MutationRevision struct {
+	selection VaultSelection
+	revision  uint64
+}
+
 // SecuritySettingsChange describes what a successful Settings save changed.
 type SecuritySettingsChange uint8
 
@@ -258,12 +264,13 @@ func (m *Manager) configureSecurityAndSave(settings vault.SecuritySettings) erro
 	if next.isRemote() {
 		// A Settings write must never fall back to an unconditional PUT,
 		// even when it reverts the last pending security choice.
-		requireRemoteETag := next.requireRemoteETag
-		next.requireRemoteETag = true
-		if err := next.saveRemote(); err != nil {
+		expected, err := m.expectedRemoteWriteVersion(true)
+		if err != nil {
 			return err
 		}
-		next.requireRemoteETag = requireRemoteETag
+		if err := next.writeRemote(expected); err != nil {
+			return err
+		}
 	} else if err := next.saveLocalSecuritySettings(); err != nil {
 		return err
 	}
@@ -538,11 +545,18 @@ func (m *Manager) Save() error {
 
 func (m *Manager) OpenRemote(client webdav.Client, path string, key vault.MasterKey) error {
 	m.mu.Lock()
-	defer m.mu.Unlock()
-	prepared, err := PrepareRemoteOpen(client, path, key)
+	revision := m.mutationRevision()
+	m.mu.Unlock()
+	prepared, err := readRemoteOpen(client, path, key)
 	if err != nil {
 		return err
 	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if revision != m.mutationRevision() {
+		return ErrVaultSelectionChanged
+	}
+	finishRemoteOpen(&prepared)
 	m.applyPreparedRemoteOpen(prepared)
 	return nil
 }
@@ -558,16 +572,20 @@ func (m *Manager) saveRemote() error {
 		return ErrNoPath
 	}
 
+	expected, err := m.expectedRemoteWriteVersion(false)
+	if err != nil {
+		return err
+	}
+	return m.writeRemote(expected)
+}
+
+func (m *Manager) writeRemote(expected webdav.Version) error {
 	encoded, err := m.persistableBytes()
 	if err != nil {
 		return err
 	}
-
-	expected, err := m.expectedRemoteWriteVersion()
-	if err != nil {
-		return err
-	}
-	version, err := m.remoteClient.Save(m.remotePath, bytes.NewReader(encoded), expected)
+	client := boundedRemoteClient(*m.remoteClient)
+	version, err := client.Save(m.remotePath, bytes.NewReader(encoded), expected)
 	if err != nil {
 		return fmt.Errorf("save remote %s: %w", m.remotePath, err)
 	}
@@ -577,15 +595,25 @@ func (m *Manager) saveRemote() error {
 	return nil
 }
 
-func (m *Manager) expectedRemoteWriteVersion() (webdav.Version, error) {
-	if (!m.requireRemoteETag && m.remoteSecurityBase == nil) || isStrongWebDAVETag(m.remoteVersion.ETag) {
+// expectedRemoteWriteVersion is called with m.mu held and returns with it held.
+// A verification GET never holds the lock; its result only authorizes the
+// original attachment and revision.
+func (m *Manager) expectedRemoteWriteVersion(forceETag bool) (webdav.Version, error) {
+	if (!forceETag && !m.requireRemoteETag && m.remoteSecurityBase == nil) || isStrongWebDAVETag(m.remoteVersion.ETag) {
 		return m.remoteVersion, nil
 	}
 	// A GET-only ETag is safe to use for a direct save only if the
 	// fetched file is the exact revision already represented in the model.
-	image, version, err := m.remoteClient.Open(m.remotePath)
+	client, path := boundedRemoteClient(*m.remoteClient), m.remotePath
+	revision := m.mutationRevision()
+	m.mu.Unlock()
+	image, version, err := client.Open(path)
+	m.mu.Lock()
 	if err != nil {
-		return webdav.Version{}, fmt.Errorf("verify remote %s before save: %w", m.remotePath, err)
+		return webdav.Version{}, fmt.Errorf("verify remote %s before save: %w", path, err)
+	}
+	if revision != m.mutationRevision() {
+		return webdav.Version{}, ErrVaultSelectionChanged
 	}
 	if !bytes.Equal(image, m.baseline) || !isStrongWebDAVETag(version.ETag) {
 		return webdav.Version{}, fmt.Errorf("cannot verify revision of remote %s for save: %w", m.remotePath, webdav.ErrConflict)
@@ -703,7 +731,7 @@ func (m *Manager) prepareRemoteBindingWrite(client webdav.Client, path, localPat
 	if err != nil {
 		return nil, err
 	}
-	client = boundedSynchronizationClient(client)
+	client = boundedRemoteClient(client)
 	return func() error {
 		if err := checkCache(); err != nil {
 			return err
@@ -1007,6 +1035,10 @@ func (m *Manager) SaveAs(path string) error {
 func (m *Manager) Replace(model vault.Model) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.replace(model)
+}
+
+func (m *Manager) replace(model vault.Model) {
 	root := m.vaultRoot
 	if root == "" {
 		root = vaultview.KeepassRoot
@@ -1024,6 +1056,33 @@ func (m *Manager) Replace(model vault.Model) {
 	m.vaultRoot = root
 	m.locked = false
 	m.syncRevision++
+}
+
+// MutationSnapshot captures the model and commit revision under the same lock.
+// A locked vault returns its revision but does not expose the model.
+func (m *Manager) MutationSnapshot() (vault.Model, MutationRevision, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	revision := m.mutationRevision()
+	if m.locked {
+		return vault.Model{}, revision, ErrLocked
+	}
+	return cloneModel(m.model), revision, nil
+}
+
+func (m *Manager) mutationRevision() MutationRevision {
+	return MutationRevision{selection: m.vaultSelection(), revision: m.syncRevision}
+}
+
+// CommitMutation installs a hosted edit only if it used the current model.
+func (m *Manager) CommitMutation(revision MutationRevision, model vault.Model) (vault.Model, MutationRevision, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if revision != m.mutationRevision() || m.locked {
+		return vault.Model{}, MutationRevision{}, ErrVaultSelectionChanged
+	}
+	m.replace(model)
+	return cloneModel(m.model), m.mutationRevision(), nil
 }
 
 func (m *Manager) Current() (vault.Model, error) {
@@ -1239,7 +1298,16 @@ func repairPreparedLocalOpen(prepared *PreparedLocalOpen) {
 }
 
 func PrepareRemoteOpen(client webdav.Client, path string, key vault.MasterKey) (PreparedRemoteOpen, error) {
-	content, version, err := client.Open(path)
+	prepared, err := readRemoteOpen(client, path, key)
+	if err != nil {
+		return PreparedRemoteOpen{}, err
+	}
+	finishRemoteOpen(&prepared)
+	return prepared, nil
+}
+
+func readRemoteOpen(client webdav.Client, path string, key vault.MasterKey) (PreparedRemoteOpen, error) {
+	content, version, err := boundedRemoteClient(client).Open(path)
 	if err != nil {
 		return PreparedRemoteOpen{}, fmt.Errorf("open remote %s: %w", path, err)
 	}
@@ -1248,36 +1316,39 @@ func PrepareRemoteOpen(client webdav.Client, path string, key vault.MasterKey) (
 		return PreparedRemoteOpen{}, fmt.Errorf("decode remote %s: %w", path, err)
 	}
 	logVaultModel("vault opened", "open", "webdav", model)
-	warning := normalizationWarning(config)
+	return PreparedRemoteOpen{
+		Model: model, Config: config, Client: client, Path: path,
+		Key: cloneMasterKey(key), Encoded: content, VaultRoot: vaultview.KeepassRoot,
+		RemoteVersion: version, Warning: normalizationWarning(config),
+	}, nil
+}
+
+func finishRemoteOpen(prepared *PreparedRemoteOpen) {
+	model, config := prepared.Model, prepared.Config
 	if needsCompatibilityRepair(config) {
 		logVaultModel("vault compatibility repair started", "open", "webdav", model)
-		migrated, err := encodeModelWithConfig(model, key, config)
+		migrated, err := encodeModelWithConfig(model, prepared.Key, config)
+		version := prepared.RemoteVersion
 		if err == nil {
-			version, err = client.Save(path, bytes.NewReader(migrated), version)
+			if !isStrongWebDAVETag(version.ETag) {
+				err = webdav.ErrConflict
+			} else {
+				version, err = boundedRemoteClient(prepared.Client).Save(prepared.Path, bytes.NewReader(migrated), version)
+			}
 		}
 		if err != nil {
 			slog.Warn("vault compatibility repair could not be saved", "source", "webdav")
-			warning = migrationDeferredWarning(err)
+			prepared.Warning = migrationDeferredWarning(err)
 		} else {
 			logVaultModel("vault compatibility repair saved", "open", "webdav", model)
-			content = migrated
+			prepared.Encoded, prepared.RemoteVersion = migrated, version
 			config.LegacyMultiRootTree = false
 			config.InvalidRecycleRootTree = false
 			config.EntryIDRepairs = 0
 			config.DuplicateEntryUUIDs = 0
 		}
 	}
-	return PreparedRemoteOpen{
-		Model:         normalizeUnderRoot(model, vaultview.KeepassRoot),
-		Config:        config,
-		Client:        client,
-		Path:          path,
-		Key:           cloneMasterKey(key),
-		Encoded:       content,
-		VaultRoot:     vaultview.KeepassRoot,
-		RemoteVersion: version,
-		Warning:       warning,
-	}, nil
+	prepared.Model = normalizeUnderRoot(model, prepared.VaultRoot)
 }
 
 func logVaultModel(message, operation, source string, model vault.Model) {
@@ -1631,7 +1702,7 @@ func (m *Manager) prepareRemoteSynchronization() (func() error, error) {
 
 	client := *m.remoteClient
 	if m.syncOrigin.manager != nil {
-		client = boundedSynchronizationClient(client)
+		client = boundedRemoteClient(client)
 	}
 	return func() error {
 		nextVersion, err := client.Save(m.remotePath, bytes.NewReader(encoded.Bytes()), version)
@@ -1648,9 +1719,8 @@ func (m *Manager) prepareRemoteSynchronization() (func() error, error) {
 	}, nil
 }
 
-// Bound the PUT while it holds the live manager lock without changing the
-// caller's client or relaxing a shorter configured timeout.
-func boundedSynchronizationClient(client webdav.Client) webdav.Client {
+// Cap requests without changing the caller's client or a shorter timeout.
+func boundedRemoteClient(client webdav.Client) webdav.Client {
 	const timeout = 30 * time.Second
 	httpClient := client.HTTPClient
 	if httpClient == nil {
@@ -1809,7 +1879,7 @@ func (m *Manager) persistMergedToCurrentSource(merged vault.Model) error {
 	}
 	switch {
 	case m.remoteClient != nil && m.remotePath != "":
-		expected, err := m.expectedRemoteWriteVersion()
+		expected, err := m.expectedRemoteWriteVersion(false)
 		if err != nil {
 			return err
 		}
