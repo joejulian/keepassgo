@@ -122,6 +122,12 @@ func (h *Host) SyncFromLifecycle() error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 
+	if _, ok := h.lifecycle.(revisionedVaultLifecycle); ok {
+		dirty := h.dirty != nil && h.dirty()
+		h.server.SetSessionState(vault.Model{}, false, dirty)
+		return nil
+	}
+
 	model, err := h.lifecycle.Current()
 	locked := false
 	switch {

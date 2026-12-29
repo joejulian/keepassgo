@@ -47,15 +47,16 @@ type Manager struct {
 // Keep the mutex and selection identity on the live manager when installing
 // a staged state or cloning a snapshot for background work.
 type managerState struct {
-	model          vault.Model
-	config         *vault.KDBXConfig
-	path           string
-	key            vault.MasterKey
-	vaultRoot      string
-	locked         bool
-	lockedSettings vault.SecuritySettings
-	quickLocked    bool
-	encoded        []byte
+	model               vault.Model
+	config              *vault.KDBXConfig
+	path                string
+	key                 vault.MasterKey
+	vaultRoot           string
+	locked              bool
+	lockedSettings      vault.SecuritySettings
+	lockedAuthorization LockedAuthorization
+	quickLocked         bool
+	encoded             []byte
 	// baseline is an immutable encrypted image read from or written to the
 	// configured source. Lock snapshots and unsaved re-encryption are not revisions.
 	baseline      []byte
@@ -429,6 +430,7 @@ func (m *Manager) Create(model vault.Model, key vault.MasterKey) error {
 	m.baseline = nil
 	m.lastRemotePush = nil
 	m.locked = false
+	m.lockedAuthorization = LockedAuthorization{}
 	m.warning = ""
 	m.vaultAttachmentChanged()
 	return nil
@@ -532,6 +534,10 @@ func (m *Manager) ConsumeWarning() string {
 func (m *Manager) Save() error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	return m.save()
+}
+
+func (m *Manager) save() error {
 	if m.remoteClient != nil && m.remotePath != "" {
 		return m.saveRemote()
 	}
@@ -544,13 +550,21 @@ func (m *Manager) Save() error {
 }
 
 func (m *Manager) OpenRemote(client webdav.Client, path string, key vault.MasterKey) error {
+	return m.openRemote(nil, client, path, key)
+}
+
+func (m *Manager) openRemote(expected *MutationRevision, client webdav.Client, path string, key vault.MasterKey) error {
 	m.mu.Lock()
 	revision := m.mutationRevision()
 	m.mu.Unlock()
+	if expected != nil && revision != *expected {
+		return ErrVaultSelectionChanged
+	}
 	prepared, err := readRemoteOpen(client, path, key)
 	if err != nil {
 		return err
 	}
+	defer clear(prepared.Key.KeyFileData)
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if revision != m.mutationRevision() {
@@ -778,6 +792,7 @@ func (m *Manager) ApplyPreparedSynchronization(prepared PreparedSynchronization)
 		m.remoteVersion = state.remoteVersion
 		m.remoteSecurityBase = state.remoteSecurityBase
 		m.lockedSettings = state.securitySettings()
+		m.lockedAuthorization = projectLockedAuthorization(state.model)
 		return nil
 	}
 	m.managerState = state
@@ -1059,6 +1074,7 @@ func (m *Manager) Replace(model vault.Model) {
 }
 
 func (m *Manager) replace(model vault.Model) {
+	m.lockedAuthorization = LockedAuthorization{}
 	root := m.vaultRoot
 	if root == "" {
 		root = vaultview.KeepassRoot
@@ -1153,6 +1169,10 @@ func (m *Manager) Current() (vault.Model, error) {
 func (m *Manager) Lock() error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	return m.lock()
+}
+
+func (m *Manager) lock() error {
 	if m.locked {
 		if m.quickLocked {
 			m.clearQuickUnlockKey()
@@ -1191,6 +1211,7 @@ func (m *Manager) encodeForLock() error {
 	}
 
 	m.encoded = encoded.Bytes()
+	m.lockedAuthorization = projectLockedAuthorization(model)
 	m.model = vault.Model{}
 	m.dropDecodedConfig()
 	m.locked = true
@@ -1467,6 +1488,7 @@ func (m *Manager) ApplyPreparedLocalPasskeyOpen(selection VaultSelection, prepar
 }
 
 func (m *Manager) applyPreparedLocalOpen(prepared PreparedLocalOpen) {
+	m.lockedAuthorization = LockedAuthorization{}
 	m.model = prepared.Model
 	m.config = prepared.Config
 	m.path = prepared.Path
@@ -1491,6 +1513,7 @@ func (m *Manager) ApplyPreparedRemoteOpen(prepared PreparedRemoteOpen) {
 }
 
 func (m *Manager) applyPreparedRemoteOpen(prepared PreparedRemoteOpen) {
+	m.lockedAuthorization = LockedAuthorization{}
 	m.model = prepared.Model
 	m.config = prepared.Config
 	m.key = cloneMasterKey(prepared.Key)
@@ -1540,6 +1563,7 @@ func (m *Manager) applyPreparedUnlock(prepared PreparedUnlock) {
 		m.syncRevision++
 	}
 	m.model = prepared.Model
+	m.lockedAuthorization = LockedAuthorization{}
 	m.config = prepared.Config
 	m.key = cloneMasterKey(prepared.Key)
 	m.vaultRoot = prepared.VaultRoot

@@ -30,17 +30,19 @@ import (
 type Server struct {
 	keepassgov1.UnimplementedVaultServiceServer
 
-	mu        sync.RWMutex
-	model     vault.Model
-	revision  session.MutationRevision
-	locked    bool
-	dirty     bool
-	lifecycle lifecycleBackend
-	profiles  map[string]passwords.Profile
-	clipboard clipboard.Writer
-	approvals *apiapproval.Broker
-	audit     *apiaudit.Log
-	notify    func()
+	mu                  sync.RWMutex
+	model               vault.Model
+	seedModel           vault.Model
+	lockedAuthorization session.LockedAuthorization
+	revision            session.MutationRevision
+	locked              bool
+	dirty               bool
+	lifecycle           lifecycleBackend
+	profiles            map[string]passwords.Profile
+	clipboard           clipboard.Writer
+	approvals           *apiapproval.Broker
+	audit               *apiaudit.Log
+	notify              func()
 }
 
 type lifecycleBackend interface {
@@ -63,6 +65,15 @@ type revisionedMutationLifecycle interface {
 	CommitMutation(session.MutationRevision, vault.Model) (vault.Model, session.MutationRevision, error)
 }
 
+type revisionedVaultLifecycle interface {
+	LifecycleSnapshot() session.LifecycleSnapshot
+	OpenAtRevision(session.MutationRevision, string, vault.MasterKey) error
+	OpenRemoteAtRevision(session.MutationRevision, webdav.Client, string, vault.MasterKey) error
+	SaveAtRevision(session.MutationRevision) error
+	LockAtRevision(session.MutationRevision) error
+	UnlockAtRevision(session.MutationRevision, vault.MasterKey) error
+}
+
 type rankedBrowserMatch struct {
 	match    *keepassgov1.BrowserLoginMatch
 	score    int
@@ -83,6 +94,9 @@ func NewServer(model vault.Model, profiles map[string]passwords.Profile, clipboa
 func NewServerWithLifecycle(model vault.Model, profiles map[string]passwords.Profile, clipboardWriter clipboard.Writer, lifecycle lifecycleBackend) *Server {
 	server := NewServer(model, profiles, clipboardWriter)
 	server.lifecycle = lifecycle
+	if _, ok := lifecycle.(revisionedVaultLifecycle); ok {
+		server.seedModel = model.Clone()
+	}
 	return server
 }
 
@@ -115,7 +129,16 @@ func (s *Server) SetSessionState(model vault.Model, locked, dirty bool) {
 }
 
 func (s *Server) setModelLocked(model vault.Model, locked bool) {
-	if lifecycle, ok := s.lifecycle.(revisionedMutationLifecycle); ok {
+	if lifecycle, ok := s.lifecycle.(revisionedVaultLifecycle); ok {
+		snapshot := lifecycle.LifecycleSnapshot()
+		s.revision, s.lockedAuthorization = snapshot.Revision, snapshot.Projection
+		model, locked = snapshot.Model, snapshot.Locked
+		if snapshot.Initial {
+			model = s.seedModel
+		} else {
+			s.seedModel = vault.Model{}
+		}
+	} else if lifecycle, ok := s.lifecycle.(revisionedMutationLifecycle); ok {
 		current, revision, err := lifecycle.MutationSnapshot()
 		s.revision = revision
 		if err != nil {
@@ -135,13 +158,18 @@ func (s *Server) beginMutation(ctx context.Context) (context.Context, *session.M
 }
 
 func (s *Server) beginAuthorization(ctx context.Context) (context.Context, *session.MutationRevision, vault.Model, bool) {
+	ctx, revision, model, locked, _ := s.beginAuthorizationWithProjection(ctx)
+	return ctx, revision, model, locked
+}
+
+func (s *Server) beginAuthorizationWithProjection(ctx context.Context) (context.Context, *session.MutationRevision, vault.Model, bool, session.LockedAuthorization) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.setModelLocked(s.model, s.locked)
 	// Only this request's own successful policy write may advance the
 	// revision threaded through its sequential authorization checks.
 	revision := s.revision
-	return context.WithValue(ctx, mutationAuthorizationKey{}, &revision), &revision, s.model, s.locked
+	return context.WithValue(ctx, mutationAuthorizationKey{}, &revision), &revision, s.model, s.locked, s.lockedAuthorization
 }
 
 func (s *Server) beginAuthorizedRead(ctx context.Context) (context.Context, *session.MutationRevision, vault.Model, apitokens.Token, error) {
@@ -154,8 +182,8 @@ func (s *Server) beginAuthorizedRead(ctx context.Context) (context.Context, *ses
 }
 
 func (s *Server) GetSessionStatus(ctx context.Context, _ *keepassgov1.GetSessionStatusRequest) (*keepassgov1.GetSessionStatusResponse, error) {
-	_, revision, model, locked := s.beginAuthorization(ctx)
-	token, err := s.authenticateModel(ctx, model)
+	_, revision, model, locked, projection := s.beginAuthorizationWithProjection(ctx)
+	token, err := s.authenticateLifecycleModel(ctx, model, locked, projection)
 	if err != nil {
 		return nil, err
 	}
@@ -173,26 +201,29 @@ func (s *Server) GetSessionStatus(ctx context.Context, _ *keepassgov1.GetSession
 		return nil, mapLifecycleError("return session status", session.ErrVaultSelectionChanged)
 	}
 
+	count := len(model.Entries)
+	if _, ok := s.lifecycle.(revisionedVaultLifecycle); ok && locked {
+		count = projection.EntryCount
+	}
 	return &keepassgov1.GetSessionStatusResponse{
 		Locked:                    locked,
 		Dirty:                     dirty,
-		EntryCount:                uint32(len(model.Entries)),
+		EntryCount:                uint32(count),
 		PendingApprovalCount:      uint32(len(pendingApprovals)),
 		TokenPendingApprovalCount: tokenPending,
 	}, nil
 }
 
 func (s *Server) OpenVault(ctx context.Context, req *keepassgov1.OpenVaultRequest) (*keepassgov1.OpenVaultResponse, error) {
-	if _, err := s.authorizeVaultRequest(ctx, apitokens.OperationManageVault); err != nil {
-		return nil, err
-	}
-	if s.lifecycle == nil {
-		return nil, status.Error(codes.FailedPrecondition, "vault lifecycle backend is not configured")
-	}
 
 	key := vault.MasterKey{Password: req.GetPassword(), KeyFileData: append([]byte(nil), req.GetKeyFileData()...)}
-	if err := s.lifecycle.Open(req.GetPath(), key); err != nil {
-		return nil, mapLifecycleError("open vault", err)
+	if err := s.runVaultLifecycle(ctx, "open vault",
+		func(l lifecycleBackend) error { return l.Open(req.GetPath(), key) },
+		func(l revisionedVaultLifecycle, rev session.MutationRevision) error {
+			return l.OpenAtRevision(rev, req.GetPath(), key)
+		},
+	); err != nil {
+		return nil, err
 	}
 
 	model, err := s.lifecycle.Current()
@@ -209,12 +240,6 @@ func (s *Server) OpenVault(ctx context.Context, req *keepassgov1.OpenVaultReques
 }
 
 func (s *Server) OpenRemoteVault(ctx context.Context, req *keepassgov1.OpenRemoteVaultRequest) (*keepassgov1.OpenRemoteVaultResponse, error) {
-	if _, err := s.authorizeVaultRequest(ctx, apitokens.OperationManageVault); err != nil {
-		return nil, err
-	}
-	if s.lifecycle == nil {
-		return nil, status.Error(codes.FailedPrecondition, "vault lifecycle backend is not configured")
-	}
 
 	client := webdav.Client{
 		BaseURL:  req.GetBaseUrl(),
@@ -222,8 +247,13 @@ func (s *Server) OpenRemoteVault(ctx context.Context, req *keepassgov1.OpenRemot
 		Password: req.GetPassword(),
 	}
 	key := vault.MasterKey{Password: req.GetMasterPassword(), KeyFileData: append([]byte(nil), req.GetKeyFileData()...)}
-	if err := s.lifecycle.OpenRemote(client, req.GetPath(), key); err != nil {
-		return nil, mapLifecycleError("open remote vault", err)
+	if err := s.runVaultLifecycle(ctx, "open remote vault",
+		func(l lifecycleBackend) error { return l.OpenRemote(client, req.GetPath(), key) },
+		func(l revisionedVaultLifecycle, rev session.MutationRevision) error {
+			return l.OpenRemoteAtRevision(rev, client, req.GetPath(), key)
+		},
+	); err != nil {
+		return nil, err
 	}
 
 	model, err := s.lifecycle.Current()
@@ -240,15 +270,12 @@ func (s *Server) OpenRemoteVault(ctx context.Context, req *keepassgov1.OpenRemot
 }
 
 func (s *Server) SaveVault(ctx context.Context, _ *keepassgov1.SaveVaultRequest) (*keepassgov1.SaveVaultResponse, error) {
-	if _, err := s.authorizeVaultRequest(ctx, apitokens.OperationManageVault); err != nil {
-		return nil, err
-	}
-	if s.lifecycle == nil {
-		return nil, status.Error(codes.FailedPrecondition, "vault lifecycle backend is not configured")
-	}
 
-	if err := s.lifecycle.Save(); err != nil {
-		return nil, mapLifecycleError("save vault", err)
+	if err := s.runVaultLifecycle(ctx, "save vault",
+		func(l lifecycleBackend) error { return l.Save() },
+		func(l revisionedVaultLifecycle, rev session.MutationRevision) error { return l.SaveAtRevision(rev) },
+	); err != nil {
+		return nil, err
 	}
 
 	s.mu.Lock()
@@ -259,35 +286,35 @@ func (s *Server) SaveVault(ctx context.Context, _ *keepassgov1.SaveVaultRequest)
 }
 
 func (s *Server) LockVault(ctx context.Context, _ *keepassgov1.LockVaultRequest) (*keepassgov1.LockVaultResponse, error) {
-	if _, err := s.authorizeVaultRequest(ctx, apitokens.OperationManageVault); err != nil {
-		return nil, err
-	}
-	if s.lifecycle == nil {
-		return nil, status.Error(codes.FailedPrecondition, "vault lifecycle backend is not configured")
-	}
 
-	if err := s.lifecycle.Lock(); err != nil {
-		return nil, mapLifecycleError("lock vault", err)
+	if err := s.runVaultLifecycle(ctx, "lock vault",
+		func(l lifecycleBackend) error { return l.Lock() },
+		func(l revisionedVaultLifecycle, rev session.MutationRevision) error { return l.LockAtRevision(rev) },
+	); err != nil {
+		return nil, err
 	}
 
 	s.mu.Lock()
-	s.locked = true
+	if _, ok := s.lifecycle.(revisionedVaultLifecycle); ok {
+		s.setModelLocked(vault.Model{}, true)
+	} else {
+		s.locked = true
+	}
 	s.mu.Unlock()
 
 	return &keepassgov1.LockVaultResponse{}, nil
 }
 
 func (s *Server) UnlockVault(ctx context.Context, req *keepassgov1.UnlockVaultRequest) (*keepassgov1.UnlockVaultResponse, error) {
-	if _, err := s.authorizeVaultRequest(ctx, apitokens.OperationManageVault); err != nil {
-		return nil, err
-	}
-	if s.lifecycle == nil {
-		return nil, status.Error(codes.FailedPrecondition, "vault lifecycle backend is not configured")
-	}
 
 	key := vault.MasterKey{Password: req.GetPassword(), KeyFileData: append([]byte(nil), req.GetKeyFileData()...)}
-	if err := s.lifecycle.Unlock(key); err != nil {
-		return nil, mapLifecycleError("unlock vault", err)
+	if err := s.runVaultLifecycle(ctx, "unlock vault",
+		func(l lifecycleBackend) error { return l.Unlock(key) },
+		func(l revisionedVaultLifecycle, rev session.MutationRevision) error {
+			return l.UnlockAtRevision(rev, key)
+		},
+	); err != nil {
+		return nil, err
 	}
 
 	model, err := s.lifecycle.Current()
@@ -1374,6 +1401,22 @@ func (s *Server) authenticateRequest(ctx context.Context) (apitokens.Token, erro
 }
 
 func (s *Server) authenticateModel(ctx context.Context, model vault.Model) (apitokens.Token, error) {
+	return s.authenticateTokens(ctx, func() ([]apitokens.Token, error) { return apitokens.Entries(model) })
+}
+
+func (s *Server) authenticateLifecycleModel(ctx context.Context, model vault.Model, locked bool, projection session.LockedAuthorization) (apitokens.Token, error) {
+	if _, ok := s.lifecycle.(revisionedVaultLifecycle); !ok || !locked {
+		return s.authenticateModel(ctx, model)
+	}
+	return s.authenticateTokens(ctx, func() ([]apitokens.Token, error) {
+		if projection.Malformed {
+			return nil, errors.New("invalid locked token metadata")
+		}
+		return projection.Tokens, nil
+	})
+}
+
+func (s *Server) authenticateTokens(ctx context.Context, load func() ([]apitokens.Token, error)) (apitokens.Token, error) {
 	md, ok := metadata.FromIncomingContext(ctx)
 	if !ok {
 		return apitokens.Token{}, status.Error(codes.Unauthenticated, "missing metadata")
@@ -1388,7 +1431,7 @@ func (s *Server) authenticateModel(ctx context.Context, model vault.Model) (apit
 		s.audit.Record(apiaudit.Event{Type: apiaudit.EventAuthRejected, Message: "invalid bearer token"})
 		return apitokens.Token{}, status.Error(codes.Unauthenticated, "invalid bearer token")
 	}
-	tokens, err := apitokens.Entries(model)
+	tokens, err := load()
 	if err != nil {
 		return apitokens.Token{}, status.Errorf(codes.Internal, "load api tokens: %v", err)
 	}
@@ -1415,6 +1458,34 @@ func (s *Server) authorizePathRequest(ctx context.Context, op apitokens.Operatio
 
 func (s *Server) authorizeVaultRequest(ctx context.Context, op apitokens.Operation) (apitokens.Token, error) {
 	return s.authorizePathRequest(ctx, op, vaultPolicyPath)
+}
+
+func (s *Server) runVaultLifecycle(ctx context.Context, operation string, legacy func(lifecycleBackend) error, commit func(revisionedVaultLifecycle, session.MutationRevision) error) error {
+	if lifecycle, ok := s.lifecycle.(revisionedVaultLifecycle); ok {
+		ctx, revision, model, locked, projection := s.beginAuthorizationWithProjection(ctx)
+		token, err := s.authenticateLifecycleModel(ctx, model, locked, projection)
+		if err != nil {
+			return err
+		}
+		resource := apitokens.Resource{Kind: apitokens.ResourceGroup, Path: vaultPolicyPath}
+		if _, err := s.authorizeResourceRequest(ctx, token, apitokens.OperationManageVault, resource); err != nil {
+			return err
+		}
+		if err := commit(lifecycle, *revision); err != nil {
+			return mapLifecycleError(operation, err)
+		}
+		return nil
+	}
+	if _, err := s.authorizeVaultRequest(ctx, apitokens.OperationManageVault); err != nil {
+		return err
+	}
+	if s.lifecycle == nil {
+		return status.Error(codes.FailedPrecondition, "vault lifecycle backend is not configured")
+	}
+	if err := legacy(s.lifecycle); err != nil {
+		return mapLifecycleError(operation, err)
+	}
+	return nil
 }
 
 func (s *Server) authorizeEntryRequest(ctx context.Context, op apitokens.Operation, entry vault.Entry) (apitokens.Token, error) {
@@ -1503,6 +1574,10 @@ func (s *Server) authorizeResourceRequestWithDetails(
 ) (apitokens.Token, error) {
 	s.mu.RLock()
 	model, revision := s.model, s.revision
+	if s.locked && s.lockedAuthorization.Root != "" {
+		// Only the root shape is needed to canonicalize a locked policy.
+		model = vault.Model{Groups: [][]string{{s.lockedAuthorization.Root}}}
+	}
 	s.mu.RUnlock()
 	mutation, _ := ctx.Value(mutationAuthorizationKey{}).(*session.MutationRevision)
 	if mutation != nil && *mutation != revision {
@@ -1662,6 +1737,9 @@ func (s *Server) persistApprovalRule(revision session.MutationRevision, tokenID 
 	defer s.mu.Unlock()
 	if revision != s.revision {
 		return session.MutationRevision{}, mapLifecycleError("persist approval decision", session.ErrVaultSelectionChanged)
+	}
+	if _, ok := s.lifecycle.(revisionedVaultLifecycle); ok && s.locked {
+		return session.MutationRevision{}, status.Error(codes.FailedPrecondition, "unlock the vault before saving an approval rule")
 	}
 
 	next := s.model.Clone()
