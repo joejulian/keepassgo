@@ -256,6 +256,69 @@ func TestIssueRotateDisableRevokeAndDeleteAPIToken(t *testing.T) {
 	}
 }
 
+func TestTokenMutationDoesNotOverwriteConcurrentPermanentApproval(t *testing.T) {
+	manager := new(session.Manager)
+	if err := manager.Create(vault.Model{}, vault.MasterKey{Password: "Bellagio rehearsal"}); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 3, 29, 12, 0, 0, 0, time.UTC)
+	state := State{Session: manager, AuditLog: apiaudit.New(10)}
+	existing, _, err := state.IssueAPIToken("Linus", "Bellagio browser", nil, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := state.mutateAPITokens(apiaudit.EventTokenIssued, "issued API token", func(staged *vault.Model) (tokenMutationResult, error) {
+		// Commit the rule after the editor snapshot but before its issuance.
+		current, rev, err := manager.MutationSnapshot()
+		if err != nil {
+			return tokenMutationResult{}, err
+		}
+		token, err := apitokens.Find(current, existing.ID)
+		if err != nil {
+			return tokenMutationResult{}, err
+		}
+		token.Policies = append(token.Policies, apitokens.PolicyRule{
+			Effect: apitokens.EffectAllow, Operation: apitokens.OperationListEntries,
+			Resource: apitokens.Resource{Kind: apitokens.ResourceGroup, Path: []string{"Root", "Bellagio"}},
+		})
+		if err := apitokens.Upsert(&current, token); err != nil {
+			return tokenMutationResult{}, err
+		}
+		if _, _, err := manager.CommitMutation(rev, current); err != nil {
+			return tokenMutationResult{}, err
+		}
+		newToken, secret, err := apitokens.Issue("Rusty", "Mirage browser", nil, now)
+		if err != nil {
+			return tokenMutationResult{}, err
+		}
+		return tokenMutationResult{token: newToken, secret: secret}, apitokens.Upsert(staged, newToken)
+	})
+	if !errors.Is(err, session.ErrVaultSelectionChanged) || result.applied || result.secret != "" {
+		t.Errorf("stale issuance = %v, applied=%t, returned secret=%t; want rejection without issuance", err, result.applied, result.secret != "")
+	}
+	tokens, err := state.APITokens()
+	if err != nil || len(tokens) != 1 || len(tokens[0].Policies) != 1 {
+		t.Fatalf("tokens after stale issuance: count=%d, err=%v; want only the earlier token with its permanent rule", len(tokens), err)
+	}
+	if got := len(state.AuditLog.Events()); got != 1 {
+		t.Errorf("audit events after stale issuance = %d, want only the earlier issuance", got)
+	}
+	token, secret, err := state.IssueAPITokenWithOptions(APITokenIssueOptions{Name: "Rusty", ClientName: "Mirage browser", Disabled: true}, now)
+	if err != nil || !token.Disabled || secret == "" {
+		t.Errorf("retry issuance = %v, disabled=%t, returned secret=%t; want one disabled issuance", err, token.Disabled, secret != "")
+	}
+	if events := state.AuditLog.Events(); len(events) != 2 || events[0].Type != apiaudit.EventTokenIssued || events[0].TokenID != token.ID {
+		t.Error("retry did not record exactly one audit event for the newly issued token")
+	}
+	current, err := manager.Current()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if retained, err := apitokens.Find(current, existing.ID); err != nil || len(retained.Policies) != 1 {
+		t.Errorf("existing Bellagio token after retry = %d rules, err=%v; want its permanent rule retained", len(retained.Policies), err)
+	}
+}
+
 func TestIssueAPITokenAutoSavesWhenSessionSupportsSaving(t *testing.T) {
 	t.Parallel()
 

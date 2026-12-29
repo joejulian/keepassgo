@@ -332,11 +332,11 @@ type tokenMutationResult struct {
 }
 
 func (s *State) mutateAPITokens(eventType apiaudit.EventType, message string, mutate func(*vault.Model) (tokenMutationResult, error)) (tokenMutationResult, error) {
-	session, ok := s.Session.(MutableSession)
+	sess, ok := s.Session.(MutableSession)
 	if !ok {
 		return tokenMutationResult{}, fmt.Errorf("session is not mutable")
 	}
-	model, err := session.Current()
+	model, revision, err := snapshotEdit(sess)
 	if err != nil {
 		return tokenMutationResult{}, err
 	}
@@ -344,7 +344,13 @@ func (s *State) mutateAPITokens(eventType apiaudit.EventType, message string, mu
 	if err != nil {
 		return tokenMutationResult{}, err
 	}
-	session.Replace(model)
+	if manager, ok := sess.(*session.Manager); ok {
+		if _, _, err := manager.CommitMutation(revision, model); err != nil {
+			return tokenMutationResult{}, err
+		}
+	} else {
+		sess.Replace(model)
+	}
 	result.applied = true
 	if err := s.markDirtyAndAutoSave(); err != nil {
 		if eventType == apiaudit.EventTokenIssued {

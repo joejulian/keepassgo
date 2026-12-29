@@ -20,6 +20,84 @@ import (
 	"google.golang.org/grpc/status"
 )
 
+func TestLookupRejectsApprovalAfterVaultSwitch(t *testing.T) {
+	const page = "https://bellagio.example.invalid/login"
+	for _, lookup := range []struct {
+		name string
+		call func(context.Context, *Server) (bool, error)
+	}{
+		{name: "browser matches", call: func(ctx context.Context, s *Server) (bool, error) {
+			resp, err := s.FindBrowserLogins(ctx, &keepassgov1.FindBrowserLoginsRequest{PageUrl: page})
+			return resp != nil, err
+		}},
+		{name: "list path", call: func(ctx context.Context, s *Server) (bool, error) {
+			resp, err := s.ListEntries(ctx, &keepassgov1.ListEntriesRequest{Path: []string{"Crew"}})
+			return resp != nil, err
+		}},
+		{name: "search entries", call: func(ctx context.Context, s *Server) (bool, error) {
+			resp, err := s.ListEntries(ctx, &keepassgov1.ListEntriesRequest{Query: "Bellagio"})
+			return resp != nil, err
+		}},
+	} {
+		t.Run(lookup.name, func(t *testing.T) {
+			for _, decision := range []apiapproval.Outcome{apiapproval.OutcomeAllowOnce, apiapproval.OutcomeAllowPermanent} {
+				t.Run(string(decision), func(t *testing.T) {
+					tokenEntry := testAPITokenEntry(t)
+					login := vault.Entry{ID: "linus-login", Title: "Bellagio rehearsal", URL: page, Path: []string{"Root", "Crew"}}
+					manager := new(session.Manager)
+					if err := manager.ConfigureSecurity(vault.SecuritySettings{Cipher: vault.CipherAES256, KDF: vault.KDFAES}); err != nil {
+						t.Fatal(err)
+					}
+					if err := manager.Create(vault.Model{Entries: []vault.Entry{login, tokenEntry}}, vault.MasterKey{Password: "Bellagio rehearsal"}); err != nil {
+						t.Fatal(err)
+					}
+					s := NewServerWithLifecycle(vault.Model{}, nil, nil, manager)
+					ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+					defer cancel()
+					auth := metadata.NewIncomingContext(ctx, metadata.Pairs("authorization", "Bearer "+defaultTestTokenSecret))
+					type outcome struct {
+						returned bool
+						err      error
+					}
+					done := make(chan outcome, 1)
+					go func() {
+						returned, err := lookup.call(auth, s)
+						done <- outcome{returned, err}
+					}()
+					prompt := waitForServerPendingApproval(t, s, 1)[0]
+					next := vault.Model{Entries: []vault.Entry{tokenEntry}}
+					if err := manager.Create(next, vault.MasterKey{Password: "Mirage rehearsal"}); err != nil {
+						t.Fatal(err)
+					}
+					// Exercise both an unchanged and a refreshed hosted cache.
+					if decision == apiapproval.OutcomeAllowPermanent {
+						s.SetSessionState(next, false, false)
+					}
+					if _, _, err := s.ResolveApproval(prompt.ID, decision); err != nil {
+						t.Fatal(err)
+					}
+					select {
+					case got := <-done:
+						if status.Code(got.err) != codes.Aborted || got.returned {
+							t.Errorf("lookup after vault switch: status=%s, returned response=%t; want Aborted without response", status.Code(got.err), got.returned)
+						}
+					case <-ctx.Done():
+						t.Fatal("lookup did not finish")
+					}
+					model, err := manager.Current()
+					if err != nil {
+						t.Fatal(err)
+					}
+					tokens, err := apitokens.Entries(model)
+					if err != nil || len(tokens) != 1 || len(tokens[0].Policies) != 0 {
+						t.Errorf("Mirage token policy state after stale approval: token count=%d, err=%v; want its original token without rules", len(tokens), err)
+					}
+				})
+			}
+		})
+	}
+}
+
 func TestBrowserCredentialPinsRevisionAcrossApprovals(t *testing.T) {
 	for _, name := range []string{"permanent approval", "switch between checks", "switch before disclosure"} {
 		t.Run(name, func(t *testing.T) {

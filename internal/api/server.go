@@ -292,12 +292,12 @@ func (s *Server) UnlockVault(ctx context.Context, req *keepassgov1.UnlockVaultRe
 }
 
 func (s *Server) FindBrowserLogins(ctx context.Context, req *keepassgov1.FindBrowserLoginsRequest) (*keepassgov1.FindBrowserLoginsResponse, error) {
-	model, locked := s.snapshotModel()
+	ctx, revision, model, locked := s.beginAuthorization(ctx)
 	if locked {
 		return nil, status.Error(codes.FailedPrecondition, "vault is locked")
 	}
 	displayModel := visibleModel(model)
-	token, err := s.authenticateRequest(ctx)
+	token, err := s.authenticateModel(ctx, model)
 	if err != nil {
 		return nil, err
 	}
@@ -342,6 +342,9 @@ func (s *Server) FindBrowserLogins(ctx context.Context, req *keepassgov1.FindBro
 	out, err := s.authorizedBrowserMatches(ctx, token, matches)
 	if err != nil {
 		return nil, err
+	}
+	if !s.authorizationRevisionCurrent(*revision) {
+		return nil, mapLifecycleError("return browser login matches", session.ErrVaultSelectionChanged)
 	}
 	switch len(out) {
 	case 1:
@@ -457,7 +460,7 @@ func (s *Server) browserCredential(ctx context.Context, revision *session.Mutati
 	}
 	// A one-time approval has no policy commit to catch a vault change.
 	// Recheck the live revision, even if the hosted cache has not refreshed.
-	if !s.browserRevisionCurrent(*revision) {
+	if !s.authorizationRevisionCurrent(*revision) {
 		return nil, mapLifecycleError("return browser credential", session.ErrVaultSelectionChanged)
 	}
 	s.audit.Record(apiaudit.Event{
@@ -477,7 +480,7 @@ func (s *Server) browserCredential(ctx context.Context, revision *session.Mutati
 	}, nil
 }
 
-func (s *Server) browserRevisionCurrent(revision session.MutationRevision) bool {
+func (s *Server) authorizationRevisionCurrent(revision session.MutationRevision) bool {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	if s.locked || revision != s.revision {
@@ -514,38 +517,41 @@ func mapLifecycleError(operation string, err error) error {
 }
 
 func (s *Server) ListEntries(ctx context.Context, req *keepassgov1.ListEntriesRequest) (*keepassgov1.ListEntriesResponse, error) {
-	model, locked := s.snapshotModel()
+	ctx, revision, model, locked := s.beginAuthorization(ctx)
 	if locked {
 		return nil, status.Error(codes.FailedPrecondition, "vault is locked")
 	}
 	displayModel := visibleModel(model)
 	internalPath := expandClientPath(displayModel, req.GetPath())
-	model = displayModel
+	token, err := s.authenticateModel(ctx, model)
+	if err != nil {
+		return nil, err
+	}
 	var entries []vault.Entry
 	if strings.TrimSpace(req.GetQuery()) != "" {
-		token, err := s.authenticateRequest(ctx)
-		if err != nil {
-			return nil, err
-		}
-		results := model.Search(req.GetQuery())
-		entries, err = s.authorizedSearchEntries(ctx, model, token, internalPath, results)
+		results := displayModel.Search(req.GetQuery())
+		entries, err = s.authorizedSearchEntries(ctx, displayModel, token, internalPath, results)
 		if err != nil {
 			return nil, err
 		}
 	} else {
-		if _, err := s.authorizePathRequest(ctx, apitokens.OperationListEntries, internalPath); err != nil {
+		resource := apitokens.Resource{Kind: apitokens.ResourceGroup, Path: internalPath}
+		if _, err := s.authorizeResourceRequest(ctx, token, apitokens.OperationListEntries, resource); err != nil {
 			return nil, err
 		}
-		entries = model.EntriesInPath(internalPath)
+		entries = displayModel.EntriesInPath(internalPath)
 	}
 
 	resp := &keepassgov1.ListEntriesResponse{
 		Entries: make([]*keepassgov1.Entry, 0, len(entries)),
 	}
 	for _, entry := range entries {
-		resp.Entries = append(resp.Entries, entryToProtoWithModel(model, entry))
+		resp.Entries = append(resp.Entries, entryToProtoWithModel(displayModel, entry))
 	}
 
+	if !s.authorizationRevisionCurrent(*revision) {
+		return nil, mapLifecycleError("return listed entries", session.ErrVaultSelectionChanged)
+	}
 	return resp, nil
 }
 
