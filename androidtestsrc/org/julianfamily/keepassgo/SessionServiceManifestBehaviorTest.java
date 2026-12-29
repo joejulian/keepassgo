@@ -43,6 +43,24 @@ public final class SessionServiceManifestBehaviorTest {
             );
         }
 
+        String documentActivity =
+                "android:name=\"org.julianfamily.keepassgo.DocumentReadPickerActivity\"";
+        int documentIndex = manifest.indexOf(documentActivity);
+        if (documentIndex < 0) {
+            throw new AssertionError("The Ocean crew could not find the one-shot document activity");
+        }
+        int documentStart = manifest.lastIndexOf("<activity", documentIndex);
+        int documentEnd = manifest.indexOf('>', documentIndex);
+        String documentDeclaration = manifest.substring(documentStart, documentEnd + 1);
+        if (!documentDeclaration.contains("android:exported=\"false\"")
+                || !documentDeclaration.contains("android:excludeFromRecents=\"true\"")
+                || documentDeclaration.contains("android:noHistory")
+                || !documentDeclaration.endsWith("/>")) {
+            throw new AssertionError(
+                    "The one-shot document activity must be private and survive until the picker returns"
+            );
+        }
+
         if (!manifest.contains("android:name=\"asset_statements\"")
                 || !manifest.contains("android:resource=\"@string/keepassgo_asset_statements\"")) {
             throw new AssertionError("The passkey relying party must be declared in app metadata");

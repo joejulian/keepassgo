@@ -232,13 +232,13 @@ func TestDuplicateEntryCopiesEntryWithNewIDAndTitle(t *testing.T) {
 		},
 	}
 
-	duplicate, err := model.DuplicateEntry("entry-1", "entry-2")
+	duplicate, err := model.DuplicateEntry("entry-1")
 	if err != nil {
 		t.Fatalf("DuplicateEntry() error = %v", err)
 	}
 
-	if duplicate.ID != "entry-2" {
-		t.Fatalf("duplicate.ID = %q, want %q", duplicate.ID, "entry-2")
+	if duplicate.ID == "" || duplicate.ID == "entry-1" {
+		t.Fatalf("duplicate.ID = %q, want a fresh ID", duplicate.ID)
 	}
 	if duplicate.Title != "Vault Console (Copy)" {
 		t.Fatalf("duplicate.Title = %q, want %q", duplicate.Title, "Vault Console (Copy)")

@@ -219,31 +219,27 @@ const (
 )
 
 type ui struct {
-	mode               string
-	theme              *material.Theme
-	fileExplorer       *explorer.Explorer
-	logoHorizontal     paint.ImageOp
-	splashSquare       paint.ImageOp
-	search             widget.Editor
-	vaultPath          widget.Editor
-	saveAsPath         widget.Editor
-	remoteBaseURL      widget.Editor
-	remotePath         widget.Editor
-	remoteUsername     widget.Editor
-	remotePassword     widget.Editor
-	masterPassword     widget.Editor
-	quickUnlockSuffix  *widget.Editor
-	passkeyLabel       widget.Editor
-	keyFilePath        widget.Editor
-	apiTokenName       widget.Editor
-	apiTokenClientName widget.Editor
-	apiTokenExpiresAt  widget.Editor
-	apiPolicyOperation widget.Editor
-	apiPolicyPath      widget.Editor
-	apiPolicyEntryID   widget.Editor
-	settingsCipher     *widget.Editor
-	settingsKDF        *widget.Editor
+	mode              string
+	theme             *material.Theme
+	fileExplorer      *explorer.Explorer
+	logoHorizontal    paint.ImageOp
+	splashSquare      paint.ImageOp
+	search            widget.Editor
+	vaultPath         widget.Editor
+	saveAsPath        widget.Editor
+	remoteBaseURL     widget.Editor
+	remotePath        widget.Editor
+	remoteUsername    widget.Editor
+	remotePassword    widget.Editor
+	masterPassword    widget.Editor
+	quickUnlockSuffix *widget.Editor
+	passkeyLabel      widget.Editor
+	keyFilePath       widget.Editor
+	settingsCipher    *widget.Editor
+	settingsKDF       *widget.Editor
 	*entryEditors
+	*apiTokenIdentity
+	*apiPolicyComposer
 	nativeEntrySelection                 bool
 	entrySelectionRevision               uint64
 	entryCopyAwaitingLayout              *widget.Editor
@@ -378,9 +374,6 @@ type ui struct {
 	cancelLifecycleProgress              widget.Clickable
 	retryLifecycleOpen                   widget.Clickable
 	syncSetupAutomatic                   widget.Bool
-	apiPolicyAllow                       widget.Bool
-	apiPolicyGroupScopeW                 widget.Bool
-	apiTokenDisabled                     widget.Bool
 	settingsGroupControls                widget.Bool
 	settingsLifecycleAdvanced            widget.Bool
 	settingsHistory                      widget.Bool
@@ -389,9 +382,7 @@ type ui struct {
 	settingsMobileSuffixQuickUnlock      widget.Bool
 	settingsAutoSaveRemote               widget.Bool
 	entryClicks                          []widget.Clickable
-	apiTokenClicks                       []widget.Clickable
-	apiPolicyEdits                       []widget.Clickable
-	apiPolicyRemoves                     []widget.Clickable
+	apiTokenButtons                      *apiTokenButtons
 	apiAuditClicks                       []widget.Clickable
 	apiAuditTokenFilters                 []widget.Clickable
 	apiAuditDecisionFilters              []widget.Clickable
@@ -418,19 +409,6 @@ type ui struct {
 	showEntryEditPassword                bool
 	generatedPasswordDraft               bool
 	togglePassword                       widget.Clickable
-	copyAPITokenSecret                   widget.Clickable
-	issueAPIToken                        widget.Clickable
-	saveAPIToken                         widget.Clickable
-	rotateAPIToken                       widget.Clickable
-	disableAPIToken                      widget.Clickable
-	revokeAPIToken                       widget.Clickable
-	deleteAPIToken                       widget.Clickable
-	useCurrentGroupForPolicy             widget.Clickable
-	useSelectedEntryForPolicy            widget.Clickable
-	clearAPIPolicyTarget                 widget.Clickable
-	addAPIPolicyRule                     widget.Clickable
-	saveAPIPolicyRule                    widget.Clickable
-	cancelAPIPolicyEdit                  widget.Clickable
 	phoneSplit                           widget.Float
 	splitDrag                            gesture.Drag
 	splitBase                            float32
@@ -527,6 +505,7 @@ type ui struct {
 	apiPolicyGroupScope                  bool
 	selectedAPIPolicyIndex               int
 	apiTokenSecret                       string
+	apiTokenSecretID                     string
 	phoneSyncMenuOrigin                  image.Point
 	phoneMainMenuOrigin                  image.Point
 	phoneSyncMenuSize                    image.Point
@@ -624,12 +603,8 @@ func newUIWithState(mode string, sess appstate.CurrentSession, paths statePaths)
 		quickUnlockSuffix:        newQuickUnlockSuffixEditor(),
 		passkeyLabel:             widget.Editor{SingleLine: true, Submit: false},
 		keyFilePath:              widget.Editor{SingleLine: true, Submit: false},
-		apiTokenName:             widget.Editor{SingleLine: true, Submit: false},
-		apiTokenClientName:       widget.Editor{SingleLine: true, Submit: false},
-		apiTokenExpiresAt:        widget.Editor{SingleLine: true, Submit: false},
-		apiPolicyOperation:       widget.Editor{SingleLine: true, Submit: false},
-		apiPolicyPath:            widget.Editor{SingleLine: true, Submit: false},
-		apiPolicyEntryID:         widget.Editor{SingleLine: true, Submit: false},
+		apiTokenIdentity:         newAPITokenIdentity(),
+		apiPolicyComposer:        newAPIPolicyComposer(),
 		entryEditors:             newEntryEditors(),
 		nativeEntrySelection:     runtime.GOOS == "android",
 		groupName:                widget.Editor{SingleLine: true, Submit: false},
@@ -721,8 +696,6 @@ func newUIWithState(mode string, sess appstate.CurrentSession, paths statePaths)
 	if mode == "phone" {
 		u.groupControlsHidden = true
 	}
-	u.apiPolicyAllow.Value = true
-	u.apiPolicyGroupScopeW.Value = true
 	u.state.Session = sess
 	u.state.AutoSaveRemote = u.autoSaveRemote
 	u.phoneSplit.Value = 0.46
@@ -932,6 +905,8 @@ func (u *ui) showAboutSection() {
 }
 
 func (u *ui) applySectionTransition(section appstate.Section) {
+	u.apiTokenButtons = nil
+	u.clearAPITokenSecret()
 	if section == appstate.SectionEntries {
 		u.state.ShowSection(section)
 		u.mainMenuOpen = false
@@ -1716,9 +1691,13 @@ func approvalFact(theme *material.Theme, title, primary, secondary string) layou
 }
 
 func (u *ui) aboutDetailPanel(gtx layout.Context) layout.Dimensions {
+	heading := productName
+	if u.usesCompactViewport() {
+		heading = "About " + productName
+	}
 	rows := []layout.Widget{
 		func(gtx layout.Context) layout.Dimensions {
-			lbl := material.Label(u.theme, unit.Sp(22), "KeePassGO")
+			lbl := material.Label(u.theme, unit.Sp(22), heading)
 			lbl.Color = accentColor
 			return lbl.Layout(gtx)
 		},
@@ -1840,7 +1819,8 @@ func (u *ui) listPanelTopSections() []listlayout.TopSection {
 	if !u.isVaultLocked() && u.state.Section == appstate.SectionEntries {
 		sections = append(sections, listlayout.TopGroup, listlayout.TopGroupTools)
 	}
-	if !u.isVaultLocked() {
+	issueInDetail := u.usesCompactViewport() && u.state.Section == appstate.SectionAPITokens
+	if !u.isVaultLocked() && !issueInDetail {
 		sections = append(sections, listlayout.TopPrimary)
 	}
 	return sections
@@ -1879,7 +1859,7 @@ func (u *ui) listPanelPrimaryActionRow(gtx layout.Context) layout.Dimensions {
 		btn := material.Button(u.theme, &u.addEntry, label)
 		return btn.Layout(gtx)
 	case appstate.SectionAPITokens:
-		return tonedButton(gtx, u.theme, &u.issueAPIToken, "Issue API Token")
+		return u.issueAPITokenButton(gtx)
 	default:
 		return layout.Dimensions{}
 	}

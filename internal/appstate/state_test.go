@@ -214,8 +214,8 @@ func TestIssueRotateDisableRevokeAndDeleteAPIToken(t *testing.T) {
 	if err := state.DisableAPIToken(issued.ID); err != nil {
 		t.Fatalf("DisableAPIToken() error = %v", err)
 	}
-	if err := state.RevokeAPIToken(issued.ID, now.Add(2*time.Hour)); err != nil {
-		t.Fatalf("RevokeAPIToken() error = %v", err)
+	if applied, err := state.RevokeAPIToken(issued.ID, now.Add(2*time.Hour)); err != nil || !applied {
+		t.Fatalf("RevokeAPIToken() applied = %t, error = %v; want true, nil", applied, err)
 	}
 
 	tokens, err = state.APITokens()
@@ -1351,16 +1351,16 @@ func TestDuplicateSelectedEntryCreatesCopyAndSelectsIt(t *testing.T) {
 		SelectedEntryID: "vault-console",
 	}
 
-	duplicate, err := state.DuplicateSelectedEntry("vault-console-copy")
+	duplicate, err := state.DuplicateSelectedEntry()
 	if err != nil {
 		t.Fatalf("DuplicateSelectedEntry() error = %v", err)
 	}
 
-	if duplicate.ID != "vault-console-copy" {
-		t.Fatalf("duplicate.ID = %q, want %q", duplicate.ID, "vault-console-copy")
+	if duplicate.ID == "" || duplicate.ID == "vault-console" {
+		t.Fatalf("duplicate.ID = %q, want a fresh ID", duplicate.ID)
 	}
-	if state.SelectedEntryID != "vault-console-copy" {
-		t.Fatalf("SelectedEntryID = %q, want vault-console-copy", state.SelectedEntryID)
+	if state.SelectedEntryID != duplicate.ID {
+		t.Fatal("DuplicateSelectedEntry did not select the new copy")
 	}
 	if len(sess.model.Entries) != 2 {
 		t.Fatalf("len(Entries) = %d, want 2 after duplicate", len(sess.model.Entries))

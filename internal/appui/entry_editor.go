@@ -236,7 +236,7 @@ func (u *ui) selectHistoryVersion(index int) error {
 }
 
 func (u *ui) saveEntryAction() error {
-	entry, err := u.editorEntry()
+	entry, err := u.entryDraftForSave()
 	if err != nil {
 		return err
 	}
@@ -251,6 +251,22 @@ func (u *ui) saveEntryAction() error {
 	return nil
 }
 
+func (u *ui) entryDraftForSave() (vault.Entry, error) {
+	entry, err := u.editorEntry()
+	if err != nil {
+		return vault.Entry{}, err
+	}
+	// A group path is prefilled for a new draft. It isn't entry content.
+	// Allow intentional title-less entries and editing imported entries.
+	if u.state.SelectedEntryID == "" && entry.Title == "" &&
+		entry.Username == "" && entry.Password == "" && entry.URL == "" &&
+		entry.Notes == "" && len(entry.Tags) == 0 && len(entry.Fields) == 0 {
+		u.setKeyboardFocus(detailFocusID(detailFieldTitle))
+		return vault.Entry{}, fmt.Errorf("enter at least one field before saving a new entry")
+	}
+	return entry, nil
+}
+
 func (u *ui) showEntrySaveStatus() {
 	if u.state.Dirty {
 		u.showStatusMessage("Entry updated in this session. Save or synchronize the vault to persist it.")
@@ -260,13 +276,11 @@ func (u *ui) showEntrySaveStatus() {
 }
 
 func (u *ui) duplicateSelectedEntryAction() error {
-	baseID := strings.TrimSpace(u.state.SelectedEntryID)
-	if baseID == "" {
+	if strings.TrimSpace(u.state.SelectedEntryID) == "" {
 		return fmt.Errorf("no entry selected")
 	}
 
-	duplicateID := baseID + "-copy"
-	if _, err := u.state.DuplicateSelectedEntry(duplicateID); err != nil {
+	if _, err := u.state.DuplicateSelectedEntry(); err != nil {
 		return err
 	}
 
