@@ -622,13 +622,11 @@ func (m *Manager) expectedRemoteWriteVersion(forceETag bool) (webdav.Version, er
 }
 
 func (m *Manager) Synchronize() error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	write, err := m.prepareSynchronization()
+	prepared, err := PrepareSynchronization(m)
 	if err != nil {
 		return err
 	}
-	return write()
+	return m.ApplyPreparedSynchronization(prepared)
 }
 
 func (m *Manager) prepareSynchronization() (func() error, error) {
@@ -704,6 +702,7 @@ func (m *Manager) prepareRemoteBindingCacheCheck() (string, func() error, error)
 }
 
 func (m *Manager) prepareRemoteBindingWrite(client webdav.Client, path, localPath string, checkCache func() error) (func() error, error) {
+	client = boundedRemoteClient(client)
 	remote, config, version, err := loadRemoteSource(client, path, m.key)
 	if err != nil {
 		return nil, err
@@ -731,7 +730,6 @@ func (m *Manager) prepareRemoteBindingWrite(client webdav.Client, path, localPat
 	if err != nil {
 		return nil, err
 	}
-	client = boundedRemoteClient(client)
 	return func() error {
 		if err := checkCache(); err != nil {
 			return err
@@ -1705,12 +1703,13 @@ func (m *Manager) prepareLocalSynchronization() (func() error, error) {
 }
 
 func (m *Manager) prepareRemoteSynchronization() (func() error, error) {
+	client := boundedRemoteClient(*m.remoteClient)
 	current, err := m.currentModelForPersistence()
 	if err != nil {
 		return nil, err
 	}
 
-	content, version, err := m.remoteClient.Open(m.remotePath)
+	content, version, err := client.Open(m.remotePath)
 	if err != nil {
 		return nil, fmt.Errorf("open remote %s for synchronize: %w", m.remotePath, err)
 	}
@@ -1722,19 +1721,9 @@ func (m *Manager) prepareRemoteSynchronization() (func() error, error) {
 	if err != nil {
 		return nil, fmt.Errorf("decode remote %s for synchronize: %w", m.remotePath, err)
 	}
-	if m.remoteSecurityBase != nil {
-		base, wanted := *m.remoteSecurityBase, m.securitySettings()
-		var changes vault.SecuritySettings
-		if wanted.Cipher != base.Cipher {
-			changes.Cipher = wanted.Cipher
-		}
-		if wanted.KDF != base.KDF {
-			changes.KDF = wanted.KDF
-		}
-		config, err = vault.ApplySecuritySettings(config, changes)
-		if err != nil {
-			return nil, fmt.Errorf("apply pending security settings to remote revision: %w", err)
-		}
+	config, err = m.applyPendingRemoteSecuritySettings(config)
+	if err != nil {
+		return nil, fmt.Errorf("apply pending security settings to remote revision: %w", err)
 	}
 	latest = normalizeUnderRoot(latest, m.vaultRoot)
 
@@ -1756,10 +1745,6 @@ func (m *Manager) prepareRemoteSynchronization() (func() error, error) {
 		return nil, fmt.Errorf("encode synchronized remote vault: %w", err)
 	}
 
-	client := *m.remoteClient
-	if m.syncOrigin.manager != nil {
-		client = boundedRemoteClient(client)
-	}
 	return func() error {
 		nextVersion, err := client.Save(m.remotePath, bytes.NewReader(encoded.Bytes()), version)
 		if err != nil {
@@ -1773,6 +1758,21 @@ func (m *Manager) prepareRemoteSynchronization() (func() error, error) {
 		m.locked = false
 		return nil
 	}, nil
+}
+
+func (m *Manager) applyPendingRemoteSecuritySettings(config *vault.KDBXConfig) (*vault.KDBXConfig, error) {
+	if m.remoteSecurityBase == nil {
+		return config, nil
+	}
+	base, wanted := *m.remoteSecurityBase, m.securitySettings()
+	var changes vault.SecuritySettings
+	if wanted.Cipher != base.Cipher {
+		changes.Cipher = wanted.Cipher
+	}
+	if wanted.KDF != base.KDF {
+		changes.KDF = wanted.KDF
+	}
+	return vault.ApplySecuritySettings(config, changes)
 }
 
 // Cap requests without changing the caller's client or a shorter timeout.

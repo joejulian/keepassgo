@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"path/filepath"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -19,9 +20,10 @@ type lifecycleRoundTripFunc func(*http.Request) (*http.Response, error)
 func (f lifecycleRoundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 func TestRemoteLifecycleReadDoesNotHoldManagerLock(t *testing.T) {
-	for _, name := range []string{"open", "save verification", "automatic pull", "automatic push"} {
+	for _, name := range []string{"open", "save verification", "automatic pull", "automatic push", "direct sync", "bound sync"} {
 		t.Run(name, func(t *testing.T) {
 			verifySave := name == "save verification"
+			openFirst := verifySave || name == "direct sync"
 			key := vault.MasterKey{Password: "Bellagio rehearsal"}
 			cfg, err := vault.NewSecurityConfig(vault.SecuritySettings{Cipher: vault.CipherAES256, KDF: vault.KDFAES})
 			if err != nil {
@@ -39,7 +41,7 @@ func TestRemoteLifecycleReadDoesNotHoldManagerLock(t *testing.T) {
 						return nil, errors.New("unexpected Bellagio PUT after lock")
 					}
 					headers := make(http.Header)
-					if !verifySave || requests.Add(1) > 1 {
+					if !openFirst || requests.Add(1) > 1 {
 						_, bounded := r.Context().Deadline()
 						reading <- bounded
 						<-release
@@ -50,20 +52,36 @@ func TestRemoteLifecycleReadDoesNotHoldManagerLock(t *testing.T) {
 			}}
 			var manager Manager
 			do := func() error { return manager.OpenRemote(client, "bellagio.kdbx", key) }
-			if verifySave {
+			if openFirst {
 				if err := do(); err != nil {
 					t.Fatal(err)
 				}
-				manager.requireRemoteETag = true
-				do = manager.Save
 			} else if err := manager.Create(vault.Model{}, key); err != nil {
 				t.Fatal(err)
 			}
 			switch name {
+			case "save verification":
+				manager.requireRemoteETag = true
+				do = manager.Save
 			case "automatic pull":
 				do = func() error { return manager.SynchronizeFromRemote(client, "bellagio.kdbx") }
 			case "automatic push":
 				do = func() error { return manager.SynchronizeToRemote(client, "bellagio.kdbx") }
+			case "direct sync":
+				do = manager.Synchronize
+			case "bound sync":
+				_, err := manager.CreateLocal(filepath.Join(t.TempDir(), "bellagio-cache.kdbx"), key,
+					vault.SecuritySettings{Cipher: vault.CipherAES256, KDF: vault.KDFAES}, false)
+				if err != nil {
+					t.Fatal(err)
+				}
+				do = func() error {
+					prepared, err := PrepareRemoteBindingSynchronization(&manager, client, "bellagio.kdbx")
+					if err != nil {
+						return err
+					}
+					return manager.ApplyPreparedSynchronization(prepared)
+				}
 			}
 			done := make(chan error, 1)
 			defer close(release)

@@ -5,6 +5,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"testing"
 	"time"
 
@@ -18,6 +19,123 @@ import (
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 )
+
+func TestBrowserCredentialPinsRevisionAcrossApprovals(t *testing.T) {
+	for _, name := range []string{"permanent approval", "switch between checks", "switch before disclosure"} {
+		t.Run(name, func(t *testing.T) {
+			switchBetween := name == "switch between checks"
+			switchAtEnd := name == "switch before disclosure"
+			login := vault.Entry{ID: "bellagio-login", Title: "Bellagio rehearsal", Username: "linus", Password: "rehearsal only"}
+			tokenEntry := testAPITokenEntry(t)
+			manager := new(session.Manager)
+			if err := manager.Create(vault.Model{Entries: []vault.Entry{login, tokenEntry}},
+				vault.MasterKey{Password: "Bellagio rehearsal"}); err != nil {
+				t.Fatal(err)
+			}
+			s := NewServerWithLifecycle(vault.Model{}, nil, nil, manager)
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			auth := metadata.NewIncomingContext(ctx, metadata.Pairs("authorization", "Bearer "+defaultTestTokenSecret))
+			prompts := make(chan apiapproval.Request, 2)
+			var switchOnce sync.Once
+			var switchErr error
+			completed := 0
+			s.ApprovalBroker().SetChangeNotifier(func() {
+				pending := s.ApprovalBroker().Pending()
+				if len(pending) > 0 {
+					prompts <- pending[0]
+					return
+				}
+				completed++
+				if (switchBetween && completed == 1) || (switchAtEnd && completed == 2) {
+					// The broker removes the approval before the request
+					// continues. Leave the cache stale in the final case.
+					switchOnce.Do(func() {
+						another := login
+						another.Title = "Mirage rehearsal"
+						next := vault.Model{Entries: []vault.Entry{another, tokenEntry}}
+						switchErr = manager.Create(next, vault.MasterKey{Password: "Mirage rehearsal"})
+						if switchBetween {
+							s.SetSessionState(next, false, false)
+						}
+					})
+				}
+			})
+			type outcome struct {
+				response *keepassgov1.GetBrowserCredentialResponse
+				err      error
+			}
+			done := make(chan outcome, 1)
+			go func() {
+				response, err := s.GetBrowserCredential(auth, &keepassgov1.GetBrowserCredentialRequest{Id: login.ID})
+				done <- outcome{response, err}
+			}()
+			select {
+			case prompt := <-prompts:
+				if prompt.Operation != apitokens.OperationCopyUsername {
+					t.Fatalf("first Bellagio approval = %q, want copy username", prompt.Operation)
+				}
+				decision := apiapproval.OutcomeAllowPermanent
+				if switchBetween || switchAtEnd {
+					decision = apiapproval.OutcomeAllowOnce
+				}
+				if _, _, err := s.ResolveApproval(prompt.ID, decision); err != nil {
+					t.Fatal(err)
+				}
+			case got := <-done:
+				t.Fatalf("browser request finished before its first approval: %v", got.err)
+			case <-ctx.Done():
+				t.Fatal("no username approval")
+			}
+			select {
+			case prompt := <-prompts:
+				if switchBetween || prompt.Operation != apitokens.OperationCopyPassword {
+					t.Fatalf("unexpected second approval %q", prompt.Operation)
+				}
+				decision := apiapproval.OutcomeAllowPermanent
+				if switchAtEnd {
+					decision = apiapproval.OutcomeAllowOnce
+				}
+				if _, _, err := s.ResolveApproval(prompt.ID, decision); err != nil {
+					t.Fatal(err)
+				}
+				select {
+				case got := <-done:
+					if switchAtEnd {
+						if status.Code(got.err) != codes.Aborted || got.response != nil || switchErr != nil {
+							t.Errorf("browser request at disclosure: status=%v, returned credential=%t, switch error=%v; want Aborted and no credential", status.Code(got.err), got.response != nil, switchErr)
+						}
+					} else if got.err != nil || got.response.GetId() != login.ID {
+						t.Errorf("browser request after both approvals: %v, want Bellagio credential", got.err)
+					}
+				case <-ctx.Done():
+					t.Fatal("browser request did not finish after both approvals")
+				}
+			case got := <-done:
+				if !switchBetween || status.Code(got.err) != codes.Aborted || got.response != nil || switchErr != nil {
+					t.Errorf("browser request between checks: status=%v, returned credential=%t, switch error=%v; want Aborted and no credential", status.Code(got.err), got.response != nil, switchErr)
+				}
+			case <-ctx.Done():
+				t.Fatal("browser request did not reach the next check or abort")
+			}
+			model, err := manager.Current()
+			if err != nil {
+				t.Fatal(err)
+			}
+			tokens, err := apitokens.Entries(model)
+			if err != nil || len(tokens) != 1 {
+				t.Fatalf("tokens after browser request: count=%d, err=%v; want one", len(tokens), err)
+			}
+			wantRules := 2
+			if switchBetween || switchAtEnd {
+				wantRules = 0
+			}
+			if got := len(tokens[0].Policies); got != wantRules {
+				t.Errorf("rules after browser request = %d, want %d", got, wantRules)
+			}
+		})
+	}
+}
 
 func TestPermanentApprovalUsesHostedEditRevision(t *testing.T) {
 	for _, stale := range []bool{false, true} {

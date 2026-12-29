@@ -130,13 +130,18 @@ func (s *Server) setModelLocked(model vault.Model, locked bool) {
 type mutationAuthorizationKey struct{}
 
 func (s *Server) beginMutation(ctx context.Context) (context.Context, *session.MutationRevision) {
+	ctx, revision, _, _ := s.beginAuthorization(ctx)
+	return ctx, revision
+}
+
+func (s *Server) beginAuthorization(ctx context.Context) (context.Context, *session.MutationRevision, vault.Model, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.setModelLocked(s.model, s.locked)
 	// Only this request's own successful policy write may advance the
 	// revision threaded through its sequential authorization checks.
 	revision := s.revision
-	return context.WithValue(ctx, mutationAuthorizationKey{}, &revision), &revision
+	return context.WithValue(ctx, mutationAuthorizationKey{}, &revision), &revision, s.model, s.locked
 }
 
 func (s *Server) GetSessionStatus(ctx context.Context, _ *keepassgov1.GetSessionStatusRequest) (*keepassgov1.GetSessionStatusResponse, error) {
@@ -401,11 +406,11 @@ func (s *Server) authorizedBrowserMatchesWithinPath(_ context.Context, _ apitoke
 }
 
 func (s *Server) GetBrowserCredential(ctx context.Context, req *keepassgov1.GetBrowserCredentialRequest) (*keepassgov1.GetBrowserCredentialResponse, error) {
-	model, locked := s.snapshotModel()
+	ctx, revision, model, locked := s.beginAuthorization(ctx)
 	if locked {
 		return nil, status.Error(codes.FailedPrecondition, "vault is locked")
 	}
-	token, err := s.authenticateRequest(ctx)
+	token, err := s.authenticateModel(ctx, model)
 	if err != nil {
 		return nil, err
 	}
@@ -422,10 +427,10 @@ func (s *Server) GetBrowserCredential(ctx context.Context, req *keepassgov1.GetB
 			return nil, status.Error(codes.InvalidArgument, "entry url does not match requested page")
 		}
 	}
-	return s.browserCredential(ctx, token, entry)
+	return s.browserCredential(ctx, revision, token, entry)
 }
 
-func (s *Server) browserCredential(ctx context.Context, token apitokens.Token, entry vault.Entry) (*keepassgov1.GetBrowserCredentialResponse, error) {
+func (s *Server) browserCredential(ctx context.Context, revision *session.MutationRevision, token apitokens.Token, entry vault.Entry) (*keepassgov1.GetBrowserCredentialResponse, error) {
 	resource := apitokens.Resource{
 		Kind:        apitokens.ResourceEntry,
 		EntryID:     entry.ID,
@@ -450,6 +455,11 @@ func (s *Server) browserCredential(ctx context.Context, token apitokens.Token, e
 			return nil, err
 		}
 	}
+	// A one-time approval has no policy commit to catch a vault change.
+	// Recheck the live revision, even if the hosted cache has not refreshed.
+	if !s.browserRevisionCurrent(*revision) {
+		return nil, mapLifecycleError("return browser credential", session.ErrVaultSelectionChanged)
+	}
 	s.audit.Record(apiaudit.Event{
 		Type:       apiaudit.EventAutofillFound,
 		TokenID:    token.ID,
@@ -465,6 +475,19 @@ func (s *Server) browserCredential(ctx context.Context, token apitokens.Token, e
 		Password: entry.Password,
 		Url:      entry.URL,
 	}, nil
+}
+
+func (s *Server) browserRevisionCurrent(revision session.MutationRevision) bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.locked || revision != s.revision {
+		return false
+	}
+	if lifecycle, ok := s.lifecycle.(revisionedMutationLifecycle); ok {
+		_, current, err := lifecycle.MutationSnapshot()
+		return err == nil && current == revision
+	}
+	return true
 }
 
 func browserCredentialAuditMessage(entry vault.Entry) string {
@@ -1310,6 +1333,11 @@ var (
 )
 
 func (s *Server) authenticateRequest(ctx context.Context) (apitokens.Token, error) {
+	model, _ := s.snapshotModel()
+	return s.authenticateModel(ctx, model)
+}
+
+func (s *Server) authenticateModel(ctx context.Context, model vault.Model) (apitokens.Token, error) {
 	md, ok := metadata.FromIncomingContext(ctx)
 	if !ok {
 		return apitokens.Token{}, status.Error(codes.Unauthenticated, "missing metadata")
@@ -1324,9 +1352,7 @@ func (s *Server) authenticateRequest(ctx context.Context) (apitokens.Token, erro
 		s.audit.Record(apiaudit.Event{Type: apiaudit.EventAuthRejected, Message: "invalid bearer token"})
 		return apitokens.Token{}, status.Error(codes.Unauthenticated, "invalid bearer token")
 	}
-	s.mu.RLock()
-	tokens, err := apitokens.Entries(s.model)
-	s.mu.RUnlock()
+	tokens, err := apitokens.Entries(model)
 	if err != nil {
 		return apitokens.Token{}, status.Errorf(codes.Internal, "load api tokens: %v", err)
 	}
