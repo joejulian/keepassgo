@@ -118,6 +118,15 @@ func (s *Server) SetChangeNotifier(notify func()) {
 }
 
 func (s *Server) ResolveApproval(id string, outcome apiapproval.Outcome) (apiapproval.Request, *apitokens.PolicyRule, error) {
+	if outcome.IsPermanent() {
+		_, locked := s.snapshotModel()
+		if lifecycle, ok := s.lifecycle.(revisionedVaultLifecycle); ok {
+			locked = lifecycle.LifecycleSnapshot().Locked
+		}
+		if locked {
+			return apiapproval.Request{}, nil, status.Error(codes.FailedPrecondition, "unlock the vault before saving an approval rule")
+		}
+	}
 	return s.approvals.Resolve(id, outcome)
 }
 

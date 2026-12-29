@@ -123,6 +123,39 @@ func TestLockedLifecycleUsesLiveTokenProjection(t *testing.T) {
 	}
 }
 
+func TestLockedApprovalResolverRejectsPermanentChoices(t *testing.T) {
+	manager, key, model := lifecycleFixture(t)
+	s := NewServerWithLifecycle(model, nil, nil, manager)
+	if err := manager.Lock(); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	auth := metadata.NewIncomingContext(ctx, metadata.Pairs("authorization", "Bearer "+defaultTestTokenSecret))
+	done := make(chan error, 1)
+	go func() {
+		_, err := s.UnlockVault(auth, &keepassgov1.UnlockVaultRequest{Password: key.Password})
+		done <- err
+	}()
+	prompt := waitForServerPendingApproval(t, s, 1)[0]
+	for _, decision := range []apiapproval.Outcome{apiapproval.OutcomeAllowPermanent, apiapproval.OutcomeDenyPermanent} {
+		if _, _, err := s.ResolveApproval(prompt.ID, decision); status.Code(err) != codes.FailedPrecondition {
+			t.Errorf("ResolveApproval(%s) while locked = %v, want FailedPrecondition", decision, err)
+		}
+	}
+	if _, _, err := s.ResolveApproval(prompt.ID, apiapproval.OutcomeAllowOnce); err != nil {
+		t.Fatalf("Allow Once for locked Bellagio: %v", err)
+	}
+	select {
+	case err := <-done:
+		if err != nil || manager.IsLocked() {
+			t.Errorf("UnlockVault after Allow Once = %v, locked=%t; want unlocked", err, manager.IsLocked())
+		}
+	case <-ctx.Done():
+		t.Fatal("one-time approval did not complete the unlock")
+	}
+}
+
 func TestLifecycleApprovalCannotLockReplacementVault(t *testing.T) {
 	manager, key, model := lifecycleFixture(t)
 	s := NewServerWithLifecycle(model, nil, nil, manager)

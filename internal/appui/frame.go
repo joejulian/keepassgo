@@ -1116,6 +1116,9 @@ func (u *ui) handleApprovalClicks(gtx layout.Context) {
 		})
 	}
 	for u.allowApprovalPermanent.Clicked(gtx) {
+		if u.isVaultLocked() {
+			continue
+		}
 		u.runAction("allow API request permanently", func() error {
 			return u.resolvePendingApproval(apiapproval.OutcomeAllowPermanent)
 		})
@@ -1126,6 +1129,9 @@ func (u *ui) handleApprovalClicks(gtx layout.Context) {
 		})
 	}
 	for u.denyApprovalPermanent.Clicked(gtx) {
+		if u.isVaultLocked() {
+			continue
+		}
 		u.runAction("deny API request permanently", func() error {
 			return u.resolvePendingApproval(apiapproval.OutcomeDenyPermanent)
 		})

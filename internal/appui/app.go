@@ -1597,6 +1597,9 @@ func (u *ui) approvalDialogContent(gtx layout.Context) layout.Dimensions {
 		func(gtx layout.Context) layout.Dimensions {
 			return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+					if u.isVaultLocked() {
+						return tonedButton(gtx, u.theme, &u.allowApprovalOnce, "Allow Once")
+					}
 					return layout.Flex{Spacing: layout.SpaceStart}.Layout(gtx,
 						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 							return tonedButton(gtx, u.theme, &u.allowApprovalOnce, "Allow Once")
@@ -1609,6 +1612,9 @@ func (u *ui) approvalDialogContent(gtx layout.Context) layout.Dimensions {
 				}),
 				layout.Rigid(layout.Spacer{Height: unit.Dp(8)}.Layout),
 				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+					if u.isVaultLocked() {
+						return tonedButton(gtx, u.theme, &u.denyApprovalOnce, "Deny Once")
+					}
 					return layout.Flex{Spacing: layout.SpaceStart}.Layout(gtx,
 						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 							return tonedButton(gtx, u.theme, &u.denyApprovalOnce, "Deny Once")
@@ -1640,6 +1646,9 @@ func (u *ui) pendingApproval() (apiapproval.Request, bool) {
 }
 
 func (u *ui) resolvePendingApproval(outcome apiapproval.Outcome) error {
+	if outcome.IsPermanent() && u.isVaultLocked() {
+		return fmt.Errorf("unlock the vault before saving an approval rule")
+	}
 	request, ok := u.pendingApproval()
 	if !ok {
 		return fmt.Errorf("no pending approval")

@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"gioui.org/io/input"
 	"gioui.org/io/key"
 	"gioui.org/layout"
 	"gioui.org/op"
@@ -5313,6 +5314,68 @@ func TestUIApprovalDialogVisibleForPendingRequest(t *testing.T) {
 	})
 	if dims.Size.X == 0 || dims.Size.Y == 0 {
 		t.Fatalf("approvalDialogContent() = %v, want visible dimensions for pending approval", dims.Size)
+	}
+}
+
+func TestUILockedApprovalOnlyOffersOneTimeDecisions(t *testing.T) {
+	sess := &uiSession{model: vault.Model{Entries: []vault.Entry{{ID: "linus", Title: "Bellagio route"}}}}
+	u := newUIWithState("desktop", sess, statePaths{})
+	manager := &mainStubApprovalManager{pending: []apiapproval.Request{{ID: "bellagio-approval", Operation: apitokens.OperationManageVault}}}
+	u.state.Approvals = manager
+
+	var router input.Router
+	var ops op.Ops
+	labels := func() []string {
+		ops.Reset()
+		u.approvalDialogContent(layout.Context{
+			Ops: &ops, Source: router.Source(),
+			Constraints: layout.Exact(image.Pt(900, 900)),
+			Metric:      unit.Metric{PxPerDp: 1, PxPerSp: 1},
+		})
+		router.Frame(&ops)
+		var out []string
+		for _, node := range router.AppendSemantics(nil) {
+			out = append(out, node.Desc.Label)
+		}
+		return out
+	}
+	for _, label := range []string{"Allow Permanently", "Deny Permanently"} {
+		if !slices.Contains(labels(), label) {
+			t.Errorf("unlocked Bellagio approval did not expose %q", label)
+		}
+	}
+	u.allowApprovalPermanent.Click()
+	u.denyApprovalPermanent.Click()
+	sess.locked = true
+	lockedLabels := labels()
+	for _, label := range []string{"Allow Permanently", "Deny Permanently"} {
+		if slices.Contains(lockedLabels, label) {
+			t.Errorf("locked Bellagio approval exposed %q", label)
+		}
+	}
+	for _, label := range []string{"Allow Once", "Deny Once", "Cancel"} {
+		if !slices.Contains(lockedLabels, label) {
+			t.Errorf("locked Bellagio approval hid %q", label)
+		}
+	}
+	u.handleApprovalClicks(layout.Context{})
+	if manager.lastOutcome != "" || u.state.StatusMessage != "" {
+		t.Errorf("queued permanent clicks while locked: outcome=%q, status=%q; want no dispatch or success", manager.lastOutcome, u.state.StatusMessage)
+	}
+	u.allowApprovalOnce.Click()
+	u.handleApprovalClicks(layout.Context{})
+	if manager.lastOutcome != apiapproval.OutcomeAllowOnce {
+		t.Errorf("locked Allow Once dispatched %q, want Allow Once", manager.lastOutcome)
+	}
+	u.denyApprovalOnce.Click()
+	u.handleApprovalClicks(layout.Context{})
+	if manager.lastOutcome != apiapproval.OutcomeDenyOnce {
+		t.Errorf("locked Deny Once dispatched %q, want Deny Once", manager.lastOutcome)
+	}
+	sess.locked = false
+	u.handleApprovalClicks(layout.Context{})
+	if manager.lastOutcome != apiapproval.OutcomeDenyOnce {
+		t.Errorf("unlock replayed a discarded permanent click: outcome=%q", manager.lastOutcome)
 	}
 }
 
