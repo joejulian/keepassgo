@@ -144,8 +144,18 @@ func (s *Server) beginAuthorization(ctx context.Context) (context.Context, *sess
 	return context.WithValue(ctx, mutationAuthorizationKey{}, &revision), &revision, s.model, s.locked
 }
 
+func (s *Server) beginAuthorizedRead(ctx context.Context) (context.Context, *session.MutationRevision, vault.Model, apitokens.Token, error) {
+	ctx, revision, model, locked := s.beginAuthorization(ctx)
+	if locked {
+		return ctx, nil, vault.Model{}, apitokens.Token{}, status.Error(codes.FailedPrecondition, "vault is locked")
+	}
+	token, err := s.authenticateModel(ctx, model)
+	return ctx, revision, model, token, err
+}
+
 func (s *Server) GetSessionStatus(ctx context.Context, _ *keepassgov1.GetSessionStatusRequest) (*keepassgov1.GetSessionStatusResponse, error) {
-	token, err := s.authenticateRequest(ctx)
+	_, revision, model, locked := s.beginAuthorization(ctx)
+	token, err := s.authenticateModel(ctx, model)
 	if err != nil {
 		return nil, err
 	}
@@ -157,15 +167,16 @@ func (s *Server) GetSessionStatus(ctx context.Context, _ *keepassgov1.GetSession
 		}
 	}
 	s.mu.RLock()
-	locked := s.locked
 	dirty := s.dirty
-	entryCount := uint32(len(s.model.Entries))
 	s.mu.RUnlock()
+	if !s.authorizationRevisionMatches(*revision, locked) {
+		return nil, mapLifecycleError("return session status", session.ErrVaultSelectionChanged)
+	}
 
 	return &keepassgov1.GetSessionStatusResponse{
 		Locked:                    locked,
 		Dirty:                     dirty,
-		EntryCount:                entryCount,
+		EntryCount:                uint32(len(model.Entries)),
 		PendingApprovalCount:      uint32(len(pendingApprovals)),
 		TokenPendingApprovalCount: tokenPending,
 	}, nil
@@ -481,14 +492,18 @@ func (s *Server) browserCredential(ctx context.Context, revision *session.Mutati
 }
 
 func (s *Server) authorizationRevisionCurrent(revision session.MutationRevision) bool {
+	return s.authorizationRevisionMatches(revision, false)
+}
+
+func (s *Server) authorizationRevisionMatches(revision session.MutationRevision, locked bool) bool {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	if s.locked || revision != s.revision {
+	if s.locked != locked || revision != s.revision {
 		return false
 	}
 	if lifecycle, ok := s.lifecycle.(revisionedMutationLifecycle); ok {
 		_, current, err := lifecycle.MutationSnapshot()
-		return err == nil && current == revision
+		return current == revision && ((!locked && err == nil) || (locked && errors.Is(err, session.ErrLocked)))
 	}
 	return true
 }
@@ -599,16 +614,19 @@ func authorizedSearchEntriesWithinPath(requestPath, approvedPath []string, resul
 }
 
 func (s *Server) ListGroups(ctx context.Context, req *keepassgov1.ListGroupsRequest) (*keepassgov1.ListGroupsResponse, error) {
-	model, locked := s.snapshotModel()
-	if locked {
-		return nil, status.Error(codes.FailedPrecondition, "vault is locked")
+	ctx, revision, model, token, err := s.beginAuthorizedRead(ctx)
+	if err != nil {
+		return nil, err
 	}
 	displayModel := visibleModel(model)
 	internalPath := expandClientPath(displayModel, req.GetPath())
-	if _, err := s.authorizePathRequest(ctx, apitokens.OperationListGroups, internalPath); err != nil {
+	if _, err := s.authorizeResourceRequest(ctx, token, apitokens.OperationListGroups, apitokens.Resource{Kind: apitokens.ResourceGroup, Path: internalPath}); err != nil {
 		return nil, err
 	}
 
+	if !s.authorizationRevisionCurrent(*revision) {
+		return nil, mapLifecycleError("return vault data", session.ErrVaultSelectionChanged)
+	}
 	return &keepassgov1.ListGroupsResponse{
 		Names: displayModel.ChildGroups(internalPath),
 	}, nil
@@ -785,16 +803,16 @@ func (s *Server) RestoreEntry(ctx context.Context, req *keepassgov1.RestoreEntry
 }
 
 func (s *Server) ListEntryHistory(ctx context.Context, req *keepassgov1.ListEntryHistoryRequest) (*keepassgov1.ListEntryHistoryResponse, error) {
-	model, locked := s.snapshotModel()
-	if locked {
-		return nil, status.Error(codes.FailedPrecondition, "vault is locked")
+	ctx, revision, model, token, err := s.beginAuthorizedRead(ctx)
+	if err != nil {
+		return nil, err
 	}
 
 	entry, err := findEntryByID(model, req.GetId())
 	if err != nil {
 		return nil, status.Error(codes.NotFound, err.Error())
 	}
-	if _, err := s.authorizeEntryRequest(ctx, apitokens.OperationReadEntry, entry); err != nil {
+	if _, err := s.authorizeModelEntry(ctx, token, apitokens.OperationReadEntry, entry); err != nil {
 		return nil, err
 	}
 
@@ -803,6 +821,9 @@ func (s *Server) ListEntryHistory(ctx context.Context, req *keepassgov1.ListEntr
 	}
 	for _, historical := range entry.History {
 		resp.Entries = append(resp.Entries, entryToProtoWithModel(visibleModel(model), historical))
+	}
+	if !s.authorizationRevisionCurrent(*revision) {
+		return nil, mapLifecycleError("return vault data", session.ErrVaultSelectionChanged)
 	}
 	return resp, nil
 }
@@ -842,23 +863,23 @@ func (s *Server) RestoreEntryHistory(ctx context.Context, req *keepassgov1.Resto
 }
 
 func (s *Server) ListTemplates(ctx context.Context, _ *keepassgov1.ListTemplatesRequest) (*keepassgov1.ListTemplatesResponse, error) {
-	if _, err := s.authorizeTemplateCollectionRequest(ctx, apitokens.OperationListTemplates); err != nil {
+	ctx, revision, model, token, err := s.beginAuthorizedRead(ctx)
+	if err != nil {
 		return nil, err
 	}
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-
-	if s.locked {
-		return nil, status.Error(codes.FailedPrecondition, "vault is locked")
+	if _, err := s.authorizeResourceRequest(ctx, token, apitokens.OperationListTemplates, apitokens.Resource{Kind: apitokens.ResourceGroup, Path: templatePolicyPath}); err != nil {
+		return nil, err
 	}
-
 	resp := &keepassgov1.ListTemplatesResponse{
-		Templates: make([]*keepassgov1.Entry, 0, len(s.model.Templates)),
+		Templates: make([]*keepassgov1.Entry, 0, len(model.Templates)),
 	}
-	for _, template := range s.model.Templates {
-		resp.Templates = append(resp.Templates, entryToProtoWithModel(visibleModel(s.model), template))
+	for _, template := range model.Templates {
+		resp.Templates = append(resp.Templates, entryToProtoWithModel(visibleModel(model), template))
 	}
 
+	if !s.authorizationRevisionCurrent(*revision) {
+		return nil, mapLifecycleError("return vault data", session.ErrVaultSelectionChanged)
+	}
 	return resp, nil
 }
 
@@ -952,16 +973,16 @@ func (s *Server) InstantiateTemplate(ctx context.Context, req *keepassgov1.Insta
 }
 
 func (s *Server) ListAttachments(ctx context.Context, req *keepassgov1.ListAttachmentsRequest) (*keepassgov1.ListAttachmentsResponse, error) {
-	model, locked := s.snapshotModel()
-	if locked {
-		return nil, status.Error(codes.FailedPrecondition, "vault is locked")
+	ctx, revision, model, token, err := s.beginAuthorizedRead(ctx)
+	if err != nil {
+		return nil, err
 	}
 
 	entry, err := findEntryByID(model, req.GetEntryId())
 	if err != nil {
 		return nil, status.Error(codes.NotFound, err.Error())
 	}
-	if _, err := s.authorizeEntryRequest(ctx, apitokens.OperationReadEntry, entry); err != nil {
+	if _, err := s.authorizeModelEntry(ctx, token, apitokens.OperationReadEntry, entry); err != nil {
 		return nil, err
 	}
 
@@ -971,6 +992,9 @@ func (s *Server) ListAttachments(ctx context.Context, req *keepassgov1.ListAttac
 	}
 	slices.Sort(names)
 
+	if !s.authorizationRevisionCurrent(*revision) {
+		return nil, mapLifecycleError("return vault data", session.ErrVaultSelectionChanged)
+	}
 	return &keepassgov1.ListAttachmentsResponse{Names: names}, nil
 }
 
@@ -1009,16 +1033,16 @@ func (s *Server) UploadAttachment(ctx context.Context, req *keepassgov1.UploadAt
 }
 
 func (s *Server) DownloadAttachment(ctx context.Context, req *keepassgov1.DownloadAttachmentRequest) (*keepassgov1.DownloadAttachmentResponse, error) {
-	model, locked := s.snapshotModel()
-	if locked {
-		return nil, status.Error(codes.FailedPrecondition, "vault is locked")
+	ctx, revision, model, token, err := s.beginAuthorizedRead(ctx)
+	if err != nil {
+		return nil, err
 	}
 
 	entry, err := findEntryByID(model, req.GetEntryId())
 	if err != nil {
 		return nil, status.Error(codes.NotFound, err.Error())
 	}
-	if _, err := s.authorizeEntryRequest(ctx, apitokens.OperationReadEntry, entry); err != nil {
+	if _, err := s.authorizeModelEntry(ctx, token, apitokens.OperationReadEntry, entry); err != nil {
 		return nil, err
 	}
 
@@ -1027,6 +1051,9 @@ func (s *Server) DownloadAttachment(ctx context.Context, req *keepassgov1.Downlo
 		return nil, status.Error(codes.NotFound, "attachment not found")
 	}
 
+	if !s.authorizationRevisionCurrent(*revision) {
+		return nil, mapLifecycleError("return vault data", session.ErrVaultSelectionChanged)
+	}
 	return &keepassgov1.DownloadAttachmentResponse{
 		Content: append([]byte(nil), content...),
 	}, nil
@@ -1071,18 +1098,21 @@ func (s *Server) DeleteAttachment(ctx context.Context, req *keepassgov1.DeleteAt
 }
 
 func (s *Server) CopyEntryField(ctx context.Context, req *keepassgov1.CopyEntryFieldRequest) (*keepassgov1.CopyEntryFieldResponse, error) {
-	model, locked := s.snapshotModel()
-	if locked {
-		return nil, status.Error(codes.FailedPrecondition, "vault is locked")
+	ctx, revision, model, token, err := s.beginAuthorizedRead(ctx)
+	if err != nil {
+		return nil, err
 	}
 	entry, err := findEntryByID(model, req.GetId())
 	if err != nil {
 		return nil, status.Error(codes.NotFound, err.Error())
 	}
-	if _, err := s.authorizeEntryRequest(ctx, copyOperation(req.GetTarget()), entry); err != nil {
+	if _, err := s.authorizeModelEntry(ctx, token, copyOperation(req.GetTarget()), entry); err != nil {
 		return nil, err
 	}
 
+	if !s.authorizationRevisionCurrent(*revision) {
+		return nil, mapLifecycleError("copy entry field", session.ErrVaultSelectionChanged)
+	}
 	service := clipboard.Service{Writer: s.clipboard}
 	if err := service.Copy(model, req.GetId(), clipboard.Target(req.GetTarget())); err != nil {
 		switch {
@@ -1099,16 +1129,13 @@ func (s *Server) CopyEntryField(ctx context.Context, req *keepassgov1.CopyEntryF
 }
 
 func (s *Server) GeneratePassword(ctx context.Context, req *keepassgov1.GeneratePasswordRequest) (*keepassgov1.GeneratePasswordResponse, error) {
-	if _, err := s.authorizeVaultRequest(ctx, apitokens.OperationGeneratePassword); err != nil {
+	ctx, revision, _, token, err := s.beginAuthorizedRead(ctx)
+	if err != nil {
 		return nil, err
 	}
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-
-	if s.locked {
-		return nil, status.Error(codes.FailedPrecondition, "vault is locked")
+	if _, err := s.authorizeResourceRequest(ctx, token, apitokens.OperationGeneratePassword, apitokens.Resource{Kind: apitokens.ResourceGroup, Path: vaultPolicyPath}); err != nil {
+		return nil, err
 	}
-
 	profile, err := passwords.LookupProfile(req.GetProfile(), s.profiles)
 	if err != nil {
 		return nil, status.Error(codes.InvalidArgument, err.Error())
@@ -1119,6 +1146,9 @@ func (s *Server) GeneratePassword(ctx context.Context, req *keepassgov1.Generate
 		return nil, status.Errorf(codes.Internal, "generate password: %v", err)
 	}
 
+	if !s.authorizationRevisionCurrent(*revision) {
+		return nil, mapLifecycleError("return vault data", session.ErrVaultSelectionChanged)
+	}
 	return &keepassgov1.GeneratePasswordResponse{Password: password}, nil
 }
 
@@ -1387,15 +1417,15 @@ func (s *Server) authorizeVaultRequest(ctx context.Context, op apitokens.Operati
 	return s.authorizePathRequest(ctx, op, vaultPolicyPath)
 }
 
-func (s *Server) authorizeTemplateCollectionRequest(ctx context.Context, op apitokens.Operation) (apitokens.Token, error) {
-	return s.authorizePathRequest(ctx, op, templatePolicyPath)
-}
-
 func (s *Server) authorizeEntryRequest(ctx context.Context, op apitokens.Operation, entry vault.Entry) (apitokens.Token, error) {
 	token, err := s.authenticateRequest(ctx)
 	if err != nil {
 		return apitokens.Token{}, err
 	}
+	return s.authorizeModelEntry(ctx, token, op, entry)
+}
+
+func (s *Server) authorizeModelEntry(ctx context.Context, token apitokens.Token, op apitokens.Operation, entry vault.Entry) (apitokens.Token, error) {
 	return s.authorizeResourceRequest(ctx, token, op, apitokens.Resource{Kind: apitokens.ResourceEntry, EntryID: entry.ID, Path: entry.Path})
 }
 

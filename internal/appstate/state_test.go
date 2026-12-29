@@ -21,6 +21,59 @@ type autosaveRoundTripFunc func(*http.Request) (*http.Response, error)
 
 func (f autosaveRoundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
+type editSnapshotHook struct {
+	*session.Manager
+	afterSnapshot func(vault.Model, session.MutationRevision) error
+}
+
+func (s *editSnapshotHook) MutationSnapshot() (vault.Model, session.MutationRevision, error) {
+	model, revision, err := s.Manager.MutationSnapshot()
+	if err == nil && s.afterSnapshot != nil {
+		hook := s.afterSnapshot
+		s.afterSnapshot = nil
+		err = hook(model.Clone(), revision)
+	}
+	return model, revision, err
+}
+
+func TestCreateGroupDoesNotOverwriteConcurrentPermanentApproval(t *testing.T) {
+	manager := new(session.Manager)
+	if err := manager.Create(vault.Model{}, vault.MasterKey{Password: "Bellagio rehearsal"}); err != nil {
+		t.Fatal(err)
+	}
+	state := State{Session: manager}
+	token, _, err := state.IssueAPIToken("Linus", "Bellagio browser", nil, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	state.Dirty = false
+	state.Session = &editSnapshotHook{Manager: manager, afterSnapshot: func(current vault.Model, revision session.MutationRevision) error {
+		token.Policies = append(token.Policies, apitokens.PolicyRule{
+			Effect: apitokens.EffectAllow, Operation: apitokens.OperationListEntries,
+			Resource: apitokens.Resource{Kind: apitokens.ResourceGroup, Path: []string{"Root", "Crew"}},
+		})
+		if err := apitokens.Upsert(&current, token); err != nil {
+			return err
+		}
+		_, _, err := manager.CommitMutation(revision, current)
+		return err
+	}}
+	if err := state.CreateGroup("Lookouts"); !errors.Is(err, session.ErrVaultSelectionChanged) || state.Dirty {
+		t.Errorf("CreateGroup after permanent approval = %v, dirty=%t; want conflict with no group write", err, state.Dirty)
+	}
+	if err := state.CreateGroup("Lookouts"); err != nil {
+		t.Fatalf("CreateGroup retry on the current revision: %v", err)
+	}
+	current, err := manager.Current()
+	if err != nil {
+		t.Fatal(err)
+	}
+	retained, err := apitokens.Find(current, token.ID)
+	if err != nil || len(retained.Policies) != 1 {
+		t.Errorf("Linus token after CreateGroup retry = %d rules, %v; want permanent rule retained", len(retained.Policies), err)
+	}
+}
+
 func TestRemoteEntryAutosaveConflictDoesNotUnlockOrRestore(t *testing.T) {
 	key := vault.MasterKey{Password: "Bellagio rehearsal"}
 	config, err := vault.NewSecurityConfig(vault.SecuritySettings{Cipher: vault.CipherAES256, KDF: vault.KDFAES})

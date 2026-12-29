@@ -38,12 +38,23 @@ func TestLookupRejectsApprovalAfterVaultSwitch(t *testing.T) {
 			resp, err := s.ListEntries(ctx, &keepassgov1.ListEntriesRequest{Query: "Bellagio"})
 			return resp != nil, err
 		}},
+		{name: "entry history", call: func(ctx context.Context, s *Server) (bool, error) {
+			resp, err := s.ListEntryHistory(ctx, &keepassgov1.ListEntryHistoryRequest{Id: "linus-login"})
+			return resp != nil, err
+		}},
+		{name: "download attachment", call: func(ctx context.Context, s *Server) (bool, error) {
+			resp, err := s.DownloadAttachment(ctx, &keepassgov1.DownloadAttachmentRequest{EntryId: "linus-login", Name: "route.txt"})
+			return resp != nil, err
+		}},
 	} {
 		t.Run(lookup.name, func(t *testing.T) {
 			for _, decision := range []apiapproval.Outcome{apiapproval.OutcomeAllowOnce, apiapproval.OutcomeAllowPermanent} {
 				t.Run(string(decision), func(t *testing.T) {
 					tokenEntry := testAPITokenEntry(t)
-					login := vault.Entry{ID: "linus-login", Title: "Bellagio rehearsal", URL: page, Path: []string{"Root", "Crew"}}
+					login := vault.Entry{
+						ID: "linus-login", Title: "Bellagio rehearsal", URL: page, Path: []string{"Root", "Crew"},
+						History: []vault.Entry{{ID: "linus-history", Title: "Earlier route"}}, Attachments: map[string][]byte{"route.txt": []byte("prop map")},
+					}
 					manager := new(session.Manager)
 					if err := manager.ConfigureSecurity(vault.SecuritySettings{Cipher: vault.CipherAES256, KDF: vault.KDFAES}); err != nil {
 						t.Fatal(err)
@@ -95,6 +106,49 @@ func TestLookupRejectsApprovalAfterVaultSwitch(t *testing.T) {
 				})
 			}
 		})
+	}
+}
+
+func TestHistoryAndAttachmentRejectTokenDisabledInLiveVault(t *testing.T) {
+	manager := new(session.Manager)
+	if err := manager.ConfigureSecurity(vault.SecuritySettings{Cipher: vault.CipherAES256, KDF: vault.KDFAES}); err != nil {
+		t.Fatal(err)
+	}
+	tokenEntry := testAPITokenEntry(t, apitokens.PolicyRule{
+		Effect: apitokens.EffectAllow, Operation: apitokens.OperationReadEntry,
+		Resource: apitokens.Resource{Kind: apitokens.ResourceEntry, EntryID: "linus-login", Path: []string{"Root", "Crew"}},
+	})
+	login := vault.Entry{
+		ID: "linus-login", Title: "Bellagio rehearsal", Path: []string{"Root", "Crew"},
+		History: []vault.Entry{{ID: "linus-history", Title: "Earlier route"}}, Attachments: map[string][]byte{"route.txt": []byte("prop map")},
+	}
+	if err := manager.Create(vault.Model{Entries: []vault.Entry{tokenEntry, login}}, vault.MasterKey{Password: "Bellagio rehearsal"}); err != nil {
+		t.Fatal(err)
+	}
+	model, revision, err := manager.MutationSnapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := NewServerWithLifecycle(model, nil, nil, manager)
+	s.SetSessionState(model, false, false)
+	model = model.Clone()
+	tokens, err := apitokens.Entries(model)
+	if err != nil || len(tokens) != 1 {
+		t.Fatalf("Bellagio tokens = %d, %v; want one", len(tokens), err)
+	}
+	if err := apitokens.Upsert(&model, apitokens.Disable(tokens[0])); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := manager.CommitMutation(revision, model); err != nil {
+		t.Fatal(err)
+	}
+	// Do not refresh the host cache after the local token disable.
+	auth := metadata.NewIncomingContext(t.Context(), metadata.Pairs("authorization", "Bearer "+defaultTestTokenSecret))
+	if resp, err := s.DownloadAttachment(auth, &keepassgov1.DownloadAttachmentRequest{EntryId: login.ID, Name: "route.txt"}); status.Code(err) != codes.Unauthenticated || resp != nil {
+		t.Errorf("download after disabling token: status=%s, returned=%t; want Unauthenticated without content", status.Code(err), resp != nil)
+	}
+	if resp, err := s.ListEntryHistory(auth, &keepassgov1.ListEntryHistoryRequest{Id: login.ID}); status.Code(err) != codes.Unauthenticated || resp != nil {
+		t.Errorf("history after disabling token: status=%s, returned=%t; want Unauthenticated without history", status.Code(err), resp != nil)
 	}
 }
 
