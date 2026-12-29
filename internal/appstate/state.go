@@ -220,21 +220,35 @@ func (s *State) RemoteCredentialEntries() ([]vault.Entry, error) {
 	return entries, nil
 }
 
+// APITokenIssueOptions describes the initial state of a new API token.
+type APITokenIssueOptions struct {
+	Name       string
+	ClientName string
+	ExpiresAt  *time.Time
+	Disabled   bool
+}
+
+// IssueAPIToken stores a new, enabled token with no policy rules.
+// If autosave fails after issuance, it returns the applied token and secret with the error.
 func (s *State) IssueAPIToken(name, clientName string, expiresAt *time.Time, now time.Time) (apitokens.Token, string, error) {
+	return s.IssueAPITokenWithOptions(APITokenIssueOptions{Name: name, ClientName: clientName, ExpiresAt: expiresAt}, now)
+}
+
+// IssueAPITokenWithOptions stores a new token with its initial disabled state in a single mutation.
+// If autosave fails after issuance, it returns the applied token and secret with the error.
+func (s *State) IssueAPITokenWithOptions(options APITokenIssueOptions, now time.Time) (apitokens.Token, string, error) {
 	result, err := s.mutateAPITokens(apiaudit.EventTokenIssued, "issued API token", func(model *vault.Model) (tokenMutationResult, error) {
-		token, secret, err := apitokens.Issue(name, clientName, expiresAt, now)
+		token, secret, err := apitokens.Issue(options.Name, options.ClientName, options.ExpiresAt, now)
 		if err != nil {
 			return tokenMutationResult{}, err
 		}
+		token.Disabled = options.Disabled
 		if err := apitokens.Upsert(model, token); err != nil {
 			return tokenMutationResult{}, err
 		}
 		return tokenMutationResult{token: token, secret: secret}, nil
 	})
-	if err != nil {
-		return apitokens.Token{}, "", err
-	}
-	return result.token, result.secret, nil
+	return result.token, result.secret, err
 }
 
 func (s *State) RotateAPIToken(id string, now time.Time) (apitokens.Token, string, error) {
@@ -277,8 +291,10 @@ func (s *State) DisableAPIToken(id string) error {
 	return err
 }
 
-func (s *State) RevokeAPIToken(id string, when time.Time) error {
-	_, err := s.mutateAPITokens(apiaudit.EventTokenRevoked, "revoked API token", func(model *vault.Model) (tokenMutationResult, error) {
+// RevokeAPIToken reports whether revocation was applied to the live model,
+// even if autosave then failed and returned an error.
+func (s *State) RevokeAPIToken(id string, when time.Time) (applied bool, err error) {
+	result, err := s.mutateAPITokens(apiaudit.EventTokenRevoked, "revoked API token", func(model *vault.Model) (tokenMutationResult, error) {
 		token, err := apitokens.Find(*model, id)
 		if err != nil {
 			return tokenMutationResult{}, err
@@ -286,7 +302,7 @@ func (s *State) RevokeAPIToken(id string, when time.Time) error {
 		token = apitokens.Revoke(token, when)
 		return tokenMutationResult{token: token}, apitokens.Upsert(model, token)
 	})
-	return err
+	return result.applied, err
 }
 
 func (s *State) DeleteAPIToken(id string) error {
@@ -304,8 +320,9 @@ func (s *State) DeleteAPIToken(id string) error {
 }
 
 type tokenMutationResult struct {
-	token  apitokens.Token
-	secret string
+	token   apitokens.Token
+	secret  string
+	applied bool
 }
 
 func (s *State) mutateAPITokens(eventType apiaudit.EventType, message string, mutate func(*vault.Model) (tokenMutationResult, error)) (tokenMutationResult, error) {
@@ -322,8 +339,15 @@ func (s *State) mutateAPITokens(eventType apiaudit.EventType, message string, mu
 		return tokenMutationResult{}, err
 	}
 	session.Replace(model)
+	result.applied = true
 	if err := s.markDirtyAndAutoSave(); err != nil {
-		return tokenMutationResult{}, err
+		if eventType == apiaudit.EventTokenIssued {
+			// Issuance already happened in the live vault. Preserve its
+			// one-time result and audit; saving again must not reissue it.
+			s.recordTokenAudit(eventType, result.token, message)
+			return result, err
+		}
+		return tokenMutationResult{applied: true}, err
 	}
 	s.recordTokenAudit(eventType, result.token, message)
 	return result, nil

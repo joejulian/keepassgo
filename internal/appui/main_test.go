@@ -891,12 +891,13 @@ func TestUIAPITokenPolicyRulesCanBeCreatedUpdatedAndRemoved(t *testing.T) {
 	if token.Policies[0].Resource.Kind != apitokens.ResourceGroup {
 		t.Fatalf("rule kind = %q, want group", token.Policies[0].Resource.Kind)
 	}
-	if len(u.apiPolicyEdits) != 1 {
-		t.Fatalf("len(apiPolicyEdits) = %d, want 1", len(u.apiPolicyEdits))
+	u.prepareAPITokenButtons()
+	if len(u.apiTokenButtons.apiPolicyEdits) != 1 {
+		t.Fatalf("len(apiPolicyEdits) = %d, want 1", len(u.apiTokenButtons.apiPolicyEdits))
 	}
 
-	u.apiPolicyEdits[0].Click()
-	u.handleAPIPolicyClicks(layout.Context{})
+	u.apiTokenButtons.apiPolicyEdits[0].Click()
+	u.handleAPITokenClicks(layout.Context{})
 	if u.selectedAPIPolicyIndex != 0 {
 		t.Fatalf("selectedAPIPolicyIndex = %d, want 0 after edit click", u.selectedAPIPolicyIndex)
 	}
@@ -905,8 +906,9 @@ func TestUIAPITokenPolicyRulesCanBeCreatedUpdatedAndRemoved(t *testing.T) {
 	}
 
 	u.apiPolicyPath.SetText("Root / Security")
-	u.saveAPIPolicyRule.Click()
-	u.handleAPIPolicyClicks(layout.Context{})
+	u.prepareAPITokenButtons()
+	u.apiTokenButtons.saveAPIPolicyRule.Click()
+	u.handleAPITokenClicks(layout.Context{})
 
 	token, ok = u.selectedAPIToken()
 	if !ok || len(token.Policies) != 1 {
@@ -960,8 +962,9 @@ func TestUIAPITokenPolicyButtonsRemainClickableAfterPanelLayout(t *testing.T) {
 	if !ok || len(token.Policies) != 1 {
 		t.Fatalf("selectedAPIToken().Policies before layout = %#v, want 1 rule", token.Policies)
 	}
-	if len(u.apiPolicyEdits) != 1 {
-		t.Fatalf("len(apiPolicyEdits) before layout = %d, want 1", len(u.apiPolicyEdits))
+	u.prepareAPITokenButtons()
+	if len(u.apiTokenButtons.apiPolicyEdits) != 1 {
+		t.Fatalf("len(apiPolicyEdits) before layout = %d, want 1", len(u.apiTokenButtons.apiPolicyEdits))
 	}
 
 	gtx := layout.Context{
@@ -970,23 +973,24 @@ func TestUIAPITokenPolicyButtonsRemainClickableAfterPanelLayout(t *testing.T) {
 	}
 	_ = u.apiTokenDetailPanel(gtx)
 
-	if len(u.apiPolicyEdits) != 1 {
-		t.Fatalf("len(apiPolicyEdits) after layout = %d, want 1", len(u.apiPolicyEdits))
+	if len(u.apiTokenButtons.apiPolicyEdits) != 1 {
+		t.Fatalf("len(apiPolicyEdits) after layout = %d, want 1", len(u.apiTokenButtons.apiPolicyEdits))
 	}
-	u.apiPolicyEdits[0].Click()
-	u.handleAPIPolicyClicks(layout.Context{})
+	u.apiTokenButtons.apiPolicyEdits[0].Click()
+	u.handleAPITokenClicks(layout.Context{})
 	if u.selectedAPIPolicyIndex != 0 {
 		t.Fatalf("selectedAPIPolicyIndex after rendered edit click = %d, want 0", u.selectedAPIPolicyIndex)
 	}
 
 	u.selectedAPIPolicyIndex = -1
 	u.loadSelectedAPITokenIntoEditor()
+	u.prepareAPITokenButtons()
 	_ = u.apiTokenDetailPanel(gtx)
-	if len(u.apiPolicyRemoves) != 1 {
-		t.Fatalf("len(apiPolicyRemoves) after layout = %d, want 1", len(u.apiPolicyRemoves))
+	if len(u.apiTokenButtons.apiPolicyRemoves) != 1 {
+		t.Fatalf("len(apiPolicyRemoves) after layout = %d, want 1", len(u.apiTokenButtons.apiPolicyRemoves))
 	}
-	u.apiPolicyRemoves[0].Click()
-	u.handleAPIPolicyClicks(layout.Context{})
+	u.apiTokenButtons.apiPolicyRemoves[0].Click()
+	u.handleAPITokenClicks(layout.Context{})
 
 	token, ok = u.selectedAPIToken()
 	if !ok || len(token.Policies) != 0 {
@@ -1119,7 +1123,6 @@ func TestUIAPITokenDetailPanelHandlesMissingRemoveClickables(t *testing.T) {
 		t.Fatalf("addAPIPolicyRuleAction() error = %v", err)
 	}
 
-	u.apiPolicyRemoves = nil
 	ops := new(op.Ops)
 	gtx := layout.Context{
 		Ops:         ops,
@@ -1131,6 +1134,7 @@ func TestUIAPITokenDetailPanelHandlesMissingRemoveClickables(t *testing.T) {
 		}
 	}()
 
+	u.prepareAPITokenButtons()
 	_ = u.apiTokenDetailPanel(gtx)
 }
 
@@ -1178,15 +1182,17 @@ func TestUIAPITokenDetailPanelResizesPolicyRemoveClickablesAcrossTokenSelection(
 
 	u.state.SelectedEntryID = secondID
 	u.loadSelectedAPITokenIntoEditor()
-	if len(u.apiPolicyRemoves) != 0 {
-		t.Fatalf("len(apiPolicyRemoves) after selecting token without policies = %d, want 0", len(u.apiPolicyRemoves))
+	u.prepareAPITokenButtons()
+	if len(u.apiTokenButtons.apiPolicyRemoves) != 0 {
+		t.Fatalf("len(apiPolicyRemoves) after selecting token without policies = %d, want 0", len(u.apiTokenButtons.apiPolicyRemoves))
 	}
 	_ = u.apiTokenDetailPanel(gtx)
 
 	u.state.SelectedEntryID = firstID
 	u.loadSelectedAPITokenIntoEditor()
-	if len(u.apiPolicyRemoves) != 1 {
-		t.Fatalf("len(apiPolicyRemoves) after reselecting token with policy = %d, want 1", len(u.apiPolicyRemoves))
+	u.prepareAPITokenButtons()
+	if len(u.apiTokenButtons.apiPolicyRemoves) != 1 {
+		t.Fatalf("len(apiPolicyRemoves) after reselecting token with policy = %d, want 1", len(u.apiTokenButtons.apiPolicyRemoves))
 	}
 	_ = u.apiTokenDetailPanel(gtx)
 }

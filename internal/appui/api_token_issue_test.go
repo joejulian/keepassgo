@@ -1,0 +1,542 @@
+package appui
+
+import (
+	"errors"
+	"image"
+	"slices"
+	"strings"
+	"testing"
+
+	"gioui.org/f32"
+	"gioui.org/io/input"
+	"gioui.org/io/key"
+	"gioui.org/io/pointer"
+	"gioui.org/io/semantic"
+	"gioui.org/op/clip"
+	"git.julianfamily.org/keepassgo/internal/apiaudit"
+	"git.julianfamily.org/keepassgo/internal/apitokens"
+	"git.julianfamily.org/keepassgo/internal/appstate"
+	"git.julianfamily.org/keepassgo/internal/vault"
+	"git.julianfamily.org/keepassgo/internal/webdav"
+)
+
+func TestUIAPITokenIssuePersistsInitialDisabledState(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		disabled bool
+		authErr  error
+	}{
+		{name: "unchecked"},
+		{name: "checked", disabled: true, authErr: apitokens.ErrDisabledToken},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sess := &apiTokenIssueSession{}
+			u := newUIWithState("phone", sess, statePaths{})
+			u.state.AuditLog = apiaudit.New(10)
+			u.showAPITokensSection()
+			u.apiTokenName.SetText(" Bellagio Console ")
+			u.apiTokenClientName.SetText(" Rusty's Crew ")
+			u.apiTokenDisabled.Value = tc.disabled
+
+			if err := u.issueAPITokenAction(); err != nil {
+				t.Fatalf("issueAPITokenAction(Disabled=%t) error = %v", tc.disabled, err)
+			}
+			if got := len(sess.replacements); got != 1 {
+				t.Errorf("vault replacements after issuance = %d, want 1", got)
+			}
+			if got := len(sess.saves); got != 1 {
+				t.Fatalf("vault saves after issuance = %d, want 1", got)
+			}
+			tokens, err := apitokens.Entries(sess.saves[0])
+			if err != nil || len(tokens) != 1 {
+				t.Fatalf("read first save: got %d tokens, decode error present = %t; want 1 token without error", len(tokens), err != nil)
+			}
+			token := tokens[0]
+			if token.Disabled != tc.disabled || u.apiTokenDisabled.Value != tc.disabled {
+				t.Errorf("issueAPITokenAction(Disabled=%t): first save Disabled=%t, editor Disabled=%t; want both %t", tc.disabled, token.Disabled, u.apiTokenDisabled.Value, tc.disabled)
+			}
+			if token.ID != u.state.SelectedEntryID || token.Name != "Bellagio Console" || token.ClientName != "Rusty's Crew" {
+				t.Error("issued Bellagio token was not selected or did not retain its trimmed identity")
+			}
+			if token.RevokedAt != nil || len(token.Policies) != 0 {
+				t.Error("new Bellagio token must not be revoked or have any policy rules")
+			}
+			if u.apiTokenSecret == "" {
+				t.Fatal("issueAPITokenAction() did not present a one-time secret")
+			}
+			_, err = apitokens.Authenticate(tokens, u.apiTokenSecret, token.CreatedAt)
+			if !errors.Is(err, tc.authErr) {
+				t.Errorf("issued token authentication: error present = %t, disabled error = %t; want error %v", err != nil, errors.Is(err, apitokens.ErrDisabledToken), tc.authErr)
+			}
+			resource := apitokens.Resource{Kind: apitokens.ResourceGroup, Path: []string{"Bellagio Vault"}}
+			if got := apitokens.Evaluate(token, apitokens.OperationListEntries, resource); got != apitokens.DecisionPrompt {
+				t.Errorf("Evaluate(new token, list entries, Bellagio Vault) = %v, want approval required", got)
+			}
+			if events := u.state.AuditLog.Events(); len(events) != 1 || events[0].Type != apiaudit.EventTokenIssued {
+				t.Error("issuance must record exactly one token-issued audit event")
+			}
+		})
+	}
+}
+
+func TestUIAPITokenIssueDisabledSurvivesAutosaveConflict(t *testing.T) {
+	sess := &apiTokenIssueSession{saveErr: webdav.ErrConflict}
+	u := newUIWithState("desktop", sess, statePaths{})
+	u.state.AuditLog = apiaudit.New(10)
+	u.showAPITokensSection()
+	u.apiTokenName.SetText("Bellagio Console")
+	u.apiTokenDisabled.Value = true
+	u.runAction("issue API token", u.issueAPITokenAction)
+
+	token, ok := u.selectedAPIToken()
+	secret := u.selectedAPITokenSecret()
+	if !ok || !token.Disabled || secret == "" || !u.state.Dirty || len(sess.saves) != 0 {
+		t.Fatal("conflicted issuance must leave the disabled token and its secret selected in the dirty live vault")
+	}
+	if msg := u.state.ErrorMessage; !strings.Contains(msg, "issued in memory") || strings.Contains(msg, "Reopen") || strings.Contains(msg, secret) {
+		t.Error("issue conflict must report the applied result without recommending reopening or exposing the secret")
+	}
+	sess.saveErr = nil
+	if err := u.state.Save(); err != nil {
+		t.Fatalf("save the live Bellagio vault after resolving the conflict: %v", err)
+	}
+	if len(sess.saves) != 1 || len(sess.replacements) != 1 || u.state.Dirty || u.selectedAPITokenSecret() != secret {
+		t.Fatal("vault save must persist the existing issuance without replacing it or losing its secret")
+	}
+	persisted, err := apitokens.Find(sess.saves[0], token.ID)
+	if err != nil || !persisted.Disabled {
+		t.Fatal("vault save must persist the same Bellagio token disabled")
+	}
+	if events := u.state.AuditLog.Events(); len(events) != 1 || events[0].Type != apiaudit.EventTokenIssued || events[0].TokenID != token.ID {
+		t.Error("issuance plus vault save must record exactly the original issuance")
+	}
+}
+
+func TestUIAPITokenRevokeClearsPresentedSecret(t *testing.T) {
+	u := newUIWithState("desktop", &uiSession{}, statePaths{})
+	u.showAPITokensSection()
+	u.apiTokenName.SetText("Bellagio Console")
+	if err := u.issueAPITokenAction(); err != nil {
+		t.Fatalf("issueAPITokenAction() error = %v", err)
+	}
+	id, secret := u.state.SelectedEntryID, u.apiTokenSecret
+	if id == "" || secret == "" {
+		t.Fatal("issuance did not select a token and present its secret")
+	}
+
+	if err := u.revokeAPITokenAction(); err != nil {
+		t.Fatalf("revokeAPITokenAction() error = %v", err)
+	}
+	if u.apiTokenSecret != "" {
+		t.Error("revokeAPITokenAction() left a one-time secret visible")
+	}
+	token, ok := u.selectedAPIToken()
+	if !ok || token.ID != id || !token.Disabled || token.RevokedAt == nil {
+		t.Fatal("revokeAPITokenAction() did not leave the selected token disabled and revoked")
+	}
+	_, err := apitokens.Authenticate([]apitokens.Token{token}, secret, token.CreatedAt)
+	if !errors.Is(err, apitokens.ErrDisabledToken) {
+		t.Error("Authenticate(revoked Bellagio token) did not reject it as disabled")
+	}
+}
+
+func TestUIAPITokenIssueRetiresQueuedTokenAction(t *testing.T) {
+	for _, label := range []string{"Revoke", "Delete", "Disable", "Rotate", "Save Token", "Add Rule"} {
+		t.Run(label, func(t *testing.T) {
+			u := newUIWithState("desktop", &uiSession{}, statePaths{})
+			u.state.AuditLog = apiaudit.New(10)
+			original := issueTestAPIToken(t, u, "Bellagio Console")
+			u.apiPolicyPath.SetText("Bellagio Vault")
+			if label == "Add Rule" {
+				u.detailList.ScrollTo(8) // Policy Composer; Issue stays in the directory toolbar.
+			}
+			frame, tap := tokenTestGUI(t, u)
+			u.apiTokenDisabled.Value = true
+			tap("Issue API Token", "Bellagio Console")
+			tap(label, "Bellagio Console")
+			frame()
+			frame() // The retired action must not fire on a later frame either.
+
+			tokens, err := u.state.APITokens()
+			if err != nil || len(tokens) != 2 {
+				t.Fatalf("Issue + %s: got %d tokens, read error = %t; want 2 tokens without error", label, len(tokens), err != nil)
+			}
+			if got := u.state.SelectedEntryID == original; got {
+				t.Errorf("Issue + %s kept the original token selected, want a new selection", label)
+			}
+			for _, token := range tokens {
+				if token.Disabled != (token.ID != original) || token.RevokedAt != nil || len(token.Policies) != 0 {
+					t.Errorf("Issue + %s changed a token's lifecycle state or rules, want only issuance", label)
+				}
+			}
+			if u.apiTokenSecret == "" {
+				t.Errorf("Issue + %s lost the newly issued secret", label)
+			}
+			if got := len(u.state.AuditLog.Events()); got != 2 {
+				t.Errorf("Issue + %s: got %d token audit events, want only the two issuances", label, got)
+			}
+		})
+	}
+}
+
+func TestUIAPITokenRowChangeRetiresQueuedRevoke(t *testing.T) {
+	u := newUIWithState("desktop", &uiSession{}, statePaths{})
+	first := issueTestAPIToken(t, u, "Bellagio Console")
+	_ = issueTestAPIToken(t, u, "Mirage Console")
+	u.list.ScrollTo(0)
+	frame, tap := tokenTestGUI(t, u)
+	tap("Bellagio Console", "token directory")
+	tap("Revoke", "Mirage Console")
+	frame()
+	frame()
+
+	if u.state.SelectedEntryID != first {
+		t.Error("row click + Revoke did not select the clicked token")
+	}
+	tokens, err := u.state.APITokens()
+	if err != nil || len(tokens) != 2 {
+		t.Fatalf("row click + Revoke: got %d tokens, read error = %t; want 2 tokens without error", len(tokens), err != nil)
+	}
+	for _, token := range tokens {
+		if token.RevokedAt != nil {
+			t.Error("row click + Revoke revoked a token, want the old view's action retired")
+		}
+	}
+}
+
+func TestUIAPITokenSectionChangeRetiresQueuedIssue(t *testing.T) {
+	u := newUIWithState("desktop", &uiSession{}, statePaths{})
+	_ = issueTestAPIToken(t, u, "Bellagio Console")
+	u.mainMenuOpen = true
+	frame, tap := tokenTestGUI(t, u)
+	tap("API Audit", "API Token Management")
+	tap("Issue API Token", "Bellagio Console")
+	frame()
+	frame()
+
+	if u.state.Section != appstate.SectionAPIAudit {
+		t.Errorf("API Audit + Issue: section = %q, want API Audit", u.state.Section)
+	}
+	tokens, err := u.state.APITokens()
+	if err != nil || len(tokens) != 1 {
+		t.Fatalf("API Audit + Issue: got %d tokens, read error = %t; want 1 token without error", len(tokens), err != nil)
+	}
+}
+
+func TestUIAPITokenPolicyEditRetiresQueuedRemove(t *testing.T) {
+	u := newUIWithState("desktop", &uiSession{}, statePaths{})
+	_ = issueTestAPIToken(t, u, "Bellagio Console")
+	u.apiPolicyPath.SetText("Bellagio Vault")
+	if err := u.addAPIPolicyRuleAction(); err != nil {
+		t.Fatalf("addAPIPolicyRuleAction(Bellagio Vault) error = %v, want nil", err)
+	}
+	frame, tap := tokenTestGUI(t, u)
+	tap("Edit", "policy rule")
+	tap("Remove", "policy rule")
+	frame()
+	frame()
+
+	if got := u.selectedAPIPolicyIndex; got != 0 {
+		t.Errorf("Edit + Remove: edited rule index = %d, want 0", got)
+	}
+	token, ok := u.selectedAPIToken()
+	if !ok || len(token.Policies) != 1 {
+		t.Fatal("Edit + Remove removed the old view's policy rule")
+	}
+}
+
+func TestUIAPITokenPolicyChangeRetiresQueuedSave(t *testing.T) {
+	u := newUIWithState("desktop", &uiSession{}, statePaths{})
+	_ = issueTestAPIToken(t, u, "Bellagio Console")
+	for _, path := range []string{"Bellagio Vault", "Mirage Vault"} {
+		u.apiPolicyPath.SetText(path)
+		if err := u.addAPIPolicyRuleAction(); err != nil {
+			t.Fatalf("addAPIPolicyRuleAction(%q) error = %v, want nil", path, err)
+		}
+	}
+	if err := u.editAPIPolicyRuleAction(0); err != nil {
+		t.Fatalf("editAPIPolicyRuleAction(0) error = %v, want nil", err)
+	}
+	u.apiPolicyPath.SetText("Ocean's Hideout")
+	u.detailList.ScrollTo(8) // Policy Editor.
+	frame, tap := tokenTestGUI(t, u)
+	tap("Save Rule", "Bellagio Vault")
+
+	// Change the live policy without the editor's action handler. The old
+	// policy index still exists, but now belongs to the Mirage rule.
+	token, ok := u.selectedAPIToken()
+	if !ok || len(token.Policies) != 2 {
+		t.Fatal("policy setup did not create two rules")
+	}
+	token.Policies = token.Policies[1:]
+	if err := u.state.UpsertAPIToken(token); err != nil {
+		t.Fatalf("UpsertAPIToken() error = %v, want nil", err)
+	}
+	frame()
+	frame()
+
+	token, ok = u.selectedAPIToken()
+	if !ok || len(token.Policies) != 1 || !slices.Equal(token.Policies[0].Resource.Path, []string{"Mirage Vault"}) {
+		t.Error("queued Save Rule overwrote the rule that moved into the old slot")
+	}
+	if got := u.selectedAPIPolicyIndex; got != -1 {
+		t.Errorf("edited rule index after the policy changed = %d, want -1", got)
+	}
+}
+
+func TestUIAPITokenRevokeAutosaveFailureClearsOnlyAppliedSecret(t *testing.T) {
+	sess := &apiTokenIssueSession{}
+	u := newUIWithState("desktop", sess, statePaths{})
+	id := issueTestAPIToken(t, u, "Bellagio Console")
+	secret := u.apiTokenSecret
+	if secret == "" {
+		t.Fatal("issuance did not present its secret")
+	}
+
+	// A canceled action must not clear the secret or change the vault.
+	u.loadingMessage = "Checking the Bellagio vault"
+	u.runAction("revoke API token", u.revokeAPITokenAction)
+	u.loadingMessage = ""
+	if token, ok := u.selectedAPIToken(); !ok || token.RevokedAt != nil || u.apiTokenSecret != secret {
+		t.Fatal("canceled Revoke changed the token or its presented secret")
+	}
+
+	sess.locked = true
+	if err := u.revokeAPITokenAction(); err == nil || u.apiTokenSecret != secret {
+		t.Fatal("Revoke rejected by the model must report an error and retain the secret")
+	}
+	sess.locked = false
+
+	saveErr := errors.New("Bellagio vault save failed")
+	sess.saveErr = saveErr
+	clipboard := &memoryClipboardWriter{}
+	u.clipboardWriter = clipboard
+	frame, tap := tokenTestGUI(t, u)
+	tap("Revoke", "Bellagio Console")
+	tap("Copy Secret", "Bellagio Console")
+	frame()
+	frame()
+	token, ok := u.selectedAPIToken()
+	if !ok || token.ID != id || token.RevokedAt == nil || !token.Disabled {
+		t.Fatal("Revoke with autosave failure did not update the exact token in memory")
+	}
+	if u.apiTokenSecret != "" || !u.state.Dirty || !strings.Contains(u.state.ErrorMessage, saveErr.Error()) {
+		t.Error("Revoke with autosave failure did not clear the secret while retaining dirty state and the save error")
+	}
+	if clipboard.content != "" {
+		t.Error("Copy Secret queued with failed Revoke wrote to the clipboard")
+	}
+	if len(sess.saves) != 1 {
+		t.Fatalf("successful saves after failed autosave = %d, want 1", len(sess.saves))
+	}
+	persisted, err := apitokens.Entries(sess.saves[0])
+	if err != nil || len(persisted) != 1 || persisted[0].RevokedAt != nil {
+		t.Fatal("failed autosave changed the last saved token")
+	}
+	sess.saveErr = nil
+	if err := u.state.Save(); err != nil {
+		t.Fatalf("retry save: error = %v, want nil", err)
+	}
+	if len(sess.saves) != 2 {
+		t.Fatalf("successful saves after retry = %d, want 2", len(sess.saves))
+	}
+	persisted, err = apitokens.Entries(sess.saves[1])
+	if err != nil || len(persisted) != 1 || persisted[0].RevokedAt == nil || u.state.Dirty {
+		t.Error("retry save did not persist revocation and clear dirty state")
+	}
+}
+
+func issueTestAPIToken(t *testing.T, u *ui, name string) string {
+	t.Helper()
+	if u.state.Section != appstate.SectionAPITokens {
+		u.showAPITokensSection()
+	}
+	u.apiTokenName.SetText(name)
+	if err := u.issueAPITokenAction(); err != nil {
+		t.Fatalf("issueAPITokenAction(%q) error = %v, want nil", name, err)
+	}
+	return u.state.SelectedEntryID
+}
+
+func tokenTestGUI(t *testing.T, u *ui) (frame func(), tap func(label, context string)) {
+	t.Helper()
+	u.invalidate = func() {}
+	size := image.Pt(1440, 1200)
+	var router input.Router
+	gtx := entrySwitchContext(u, size)
+	gtx.Source = router.Source()
+	var nodes []input.SemanticNode
+	frame = func() {
+		gtx.Reset()
+		viewport := clip.Rect{Max: size}.Push(gtx.Ops)
+		semantic.DescriptionOp("Bellagio token actions").Add(gtx.Ops)
+		u.layout(gtx)
+		viewport.Pop()
+		router.Frame(gtx.Ops)
+		nodes = router.AppendSemantics(nodes[:0])
+	}
+	tap = func(label, context string) {
+		t.Helper()
+		queueTap := func(pos f32.Point) {
+			router.Queue(
+				pointer.Event{Kind: pointer.Press, Source: pointer.Touch, Position: pos},
+				pointer.Event{Kind: pointer.Release, Source: pointer.Touch, Position: pos},
+			)
+		}
+		center := func(rect image.Rectangle) f32.Point {
+			pt := rect.Min.Add(rect.Size().Div(2))
+			return f32.Pt(float32(pt.X), float32(pt.Y))
+		}
+		for _, node := range nodes {
+			if node.Desc.Disabled || node.Desc.Gestures&input.ClickGesture == 0 {
+				continue
+			}
+			for _, child := range node.Children {
+				if child.Desc.Label != label {
+					continue
+				}
+				pos := center(node.Desc.Bounds)
+				hit, ok := router.SemanticAt(pos)
+				if ok && (hit == node.ID || slices.ContainsFunc(node.Children, func(n input.SemanticNode) bool { return n.ID == hit })) {
+					queueTap(pos)
+					return
+				}
+			}
+		}
+		t.Fatalf("token GUI (%s): %q is not reachable", context, label)
+	}
+	frame()
+	return frame, tap
+}
+
+func TestUIAPITokenPanelsWaitForPreparedControlsAfterUnlock(t *testing.T) {
+	sess := &uiSession{locked: true}
+	u := newUIWithState("desktop", sess, statePaths{})
+	u.showAPITokensSection()
+	u.prepareAPITokenButtons()
+	if u.apiTokenButtons != nil {
+		t.Fatal("locked vault prepared token controls")
+	}
+	// A hosted unlock can finish after input preparation but before layout.
+	sess.locked = false
+	gtx := entrySwitchContext(u, image.Pt(1200, 800))
+	u.apiTokenListPanel(gtx)
+	u.apiTokenDetailPanel(gtx)
+	u.issueAPITokenButton(gtx)
+	u.prepareAPITokenButtons()
+	if u.apiTokenButtons == nil {
+		t.Fatal("unlocked vault did not prepare token controls on the next frame")
+	}
+}
+
+func TestUIAPITokenIssueLayoutRequiresSelectionForPolicy(t *testing.T) {
+	const guidance = "Issue or select an API token before adding policy rules."
+	for _, tc := range entrySwitchLayoutCases() {
+		t.Run(tc.name, func(t *testing.T) {
+			u := newUIWithState(tc.mode, &uiSession{model: vault.Model{
+				Groups: [][]string{{"Bellagio Vault"}},
+			}}, statePaths{})
+			u.invalidate = func() {}
+			u.showAPITokensSection()
+
+			var router input.Router
+			gtx := entrySwitchContext(u, tc.size)
+			gtx.Source = router.Source()
+			frame := func() []input.SemanticNode {
+				gtx.Reset()
+				viewport := clip.Rect{Max: tc.size}.Push(gtx.Ops)
+				semantic.DescriptionOp("Bellagio token workflow").Add(gtx.Ops)
+				u.layout(gtx)
+				viewport.Pop()
+				router.Frame(gtx.Ops)
+				return router.AppendSemantics(nil)
+			}
+			hasLabel := func(nodes []input.SemanticNode, label string) bool {
+				for _, node := range nodes {
+					if node.Desc.Label == label {
+						return true
+					}
+				}
+				return false
+			}
+			controlCenter := func(nodes []input.SemanticNode, class semantic.ClassOp, label string) f32.Point {
+				t.Helper()
+				for _, node := range nodes {
+					if node.Desc.Class != class || node.Desc.Disabled {
+						continue
+					}
+					for _, child := range node.Children {
+						if child.Desc.Label != label {
+							continue
+						}
+						center := node.Desc.Bounds.Min.Add(node.Desc.Bounds.Size().Div(2))
+						pos := f32.Pt(float32(center.X), float32(center.Y))
+						if hit, ok := router.SemanticAt(pos); ok && (hit == node.ID || hit == child.ID) {
+							return pos
+						}
+					}
+				}
+				t.Fatalf("token issuance layout: %q is not reachable", label)
+				return f32.Point{}
+			}
+			tap := func(pos f32.Point) {
+				router.Queue(
+					pointer.Event{Kind: pointer.Press, Source: pointer.Touch, Position: pos},
+					pointer.Event{Kind: pointer.Release, Source: pointer.Touch, Position: pos},
+				)
+			}
+
+			frame()
+			// Scroll past the management summary to the issuance form.
+			u.detailList.ScrollTo(2)
+			u.detailList.Position.Offset = 150
+			nodes := frame()
+			if hasLabel(nodes, "Add Rule") || hasLabel(nodes, "Policy Composer") {
+				t.Error("issuance layout showed the policy composer without a selected token")
+			}
+			if !hasLabel(nodes, guidance) {
+				t.Error("issuance layout did not say to issue or select a token before adding rules")
+			}
+			issue := controlCenter(nodes, semantic.Button, "Issue API Token")
+			disabled := controlCenter(nodes, semantic.CheckBox, "Disabled")
+			if tc.name == "phone" && issue.Y <= disabled.Y {
+				t.Errorf("scrolled phone form: issue action center %v, Disabled center %v; want action below Disabled", issue, disabled)
+			}
+			router.Source().Execute(key.FocusCmd{Tag: &u.apiTokenName})
+			router.Queue(key.EditEvent{Text: "Bellagio Console"})
+			// The pending editor commit and both taps can reach the same frame.
+			tap(disabled)
+			tap(issue)
+			frame()
+			if token, ok := u.selectedAPIToken(); !ok || !token.Disabled || token.Name != "Bellagio Console" {
+				t.Fatal("same-frame editor input, Disabled, and Issue must select a disabled token with the committed name")
+			}
+			u.detailList.ScrollTo(8)
+			u.detailList.Position.Offset = 300
+			nodes = frame()
+			if !hasLabel(nodes, "Add Rule") {
+				t.Error("policy composer did not appear after issuing and selecting the token")
+			}
+		})
+	}
+}
+
+type apiTokenIssueSession struct {
+	uiSession
+	replacements []vault.Model
+	saves        []vault.Model
+	saveErr      error
+}
+
+func (s *apiTokenIssueSession) Replace(model vault.Model) {
+	s.replacements = append(s.replacements, model)
+	s.uiSession.Replace(model)
+}
+
+func (s *apiTokenIssueSession) Save() error {
+	if s.saveErr != nil {
+		return s.saveErr
+	}
+	s.saves = append(s.saves, s.model.Clone())
+	return nil
+}
