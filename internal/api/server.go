@@ -1618,57 +1618,42 @@ func (s *Server) authorizeResourceRequestWithDetails(
 				*mutation = committed
 			}
 		}
-		switch {
-		case err == nil:
-			s.audit.Record(apiaudit.Event{
-				Type:       apiaudit.EventApprovalAllowed,
-				TokenID:    token.ID,
-				TokenName:  token.Name,
-				ClientName: token.ClientName,
-				Operation:  op,
-				Resource:   displayResource,
-			})
-			return token, nil
-		case errors.Is(err, apiapproval.ErrRequestDenied):
-			s.audit.Record(apiaudit.Event{
-				Type:       apiaudit.EventApprovalDenied,
-				TokenID:    token.ID,
-				TokenName:  token.Name,
-				ClientName: token.ClientName,
-				Operation:  op,
-				Resource:   displayResource,
-			})
-			return apitokens.Token{}, status.Error(codes.PermissionDenied, "access denied by user approval")
-		case errors.Is(err, apiapproval.ErrRequestCanceled):
-			s.audit.Record(apiaudit.Event{
-				Type:       apiaudit.EventApprovalCanceled,
-				TokenID:    token.ID,
-				TokenName:  token.Name,
-				ClientName: token.ClientName,
-				Operation:  op,
-				Resource:   displayResource,
-			})
-			return apitokens.Token{}, status.Error(codes.Unauthenticated, "authorization request canceled")
-		case errors.Is(err, apiapproval.ErrRequestTimedOut):
-			s.audit.Record(apiaudit.Event{
-				Type:       apiaudit.EventApprovalTimedOut,
-				TokenID:    token.ID,
-				TokenName:  token.Name,
-				ClientName: token.ClientName,
-				Operation:  op,
-				Resource:   displayResource,
-			})
-			return apitokens.Token{}, status.Error(codes.DeadlineExceeded, "authorization request timed out")
-		case errors.Is(err, context.Canceled):
-			return apitokens.Token{}, status.Error(codes.Canceled, "authorization request canceled")
-		case errors.Is(err, context.DeadlineExceeded):
-			return apitokens.Token{}, status.Error(codes.DeadlineExceeded, "authorization request timed out")
-		default:
-			return apitokens.Token{}, status.Errorf(codes.Internal, "await authorization request: %v", err)
+		if err := s.finishApproval(token, op, displayResource, err); err != nil {
+			return apitokens.Token{}, err
 		}
+		return token, nil
 	default:
 		return apitokens.Token{}, status.Error(codes.PermissionDenied, "access is not allowed for this token")
 	}
+}
+
+func (s *Server) finishApproval(token apitokens.Token, op apitokens.Operation, resource apitokens.Resource, err error) error {
+	event := apiaudit.Event{
+		TokenID: token.ID, TokenName: token.Name, ClientName: token.ClientName,
+		Operation: op, Resource: resource,
+	}
+	var result error
+	switch {
+	case err == nil:
+		event.Type = apiaudit.EventApprovalAllowed
+	case errors.Is(err, apiapproval.ErrRequestDenied):
+		event.Type = apiaudit.EventApprovalDenied
+		result = status.Error(codes.PermissionDenied, "access denied by user approval")
+	case errors.Is(err, apiapproval.ErrRequestCanceled):
+		event.Type = apiaudit.EventApprovalCanceled
+		result = status.Error(codes.Unauthenticated, "authorization request canceled")
+	case errors.Is(err, apiapproval.ErrRequestTimedOut):
+		event.Type = apiaudit.EventApprovalTimedOut
+		result = status.Error(codes.DeadlineExceeded, "authorization request timed out")
+	case errors.Is(err, context.Canceled):
+		return status.Error(codes.Canceled, "authorization request canceled")
+	case errors.Is(err, context.DeadlineExceeded):
+		return status.Error(codes.DeadlineExceeded, "authorization request timed out")
+	default:
+		return status.Errorf(codes.Internal, "await authorization request: %v", err)
+	}
+	s.audit.Record(event)
+	return result
 }
 
 func changedEntryFields(existing, updated vault.Entry) []string {
