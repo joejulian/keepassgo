@@ -154,45 +154,9 @@ func (m *Manager) ResolveWebDAVGroupConflictWithRevision(
 		snapshot.locked || !diagnostic.HasStrongRemoteVersion() {
 		return MutationRevision{}, ErrVaultSelectionChanged
 	}
-	client, ok := diagnosticWebDAVClient(client, path)
-	if !ok || diagnostic.remoteTarget != diagnosticWebDAVTarget(client, path) {
-		return MutationRevision{}, ErrGroupResolutionUnavailable
-	}
-	display, ok := diagnosticCollisionDisplay(diagnostic)
-	if !ok {
-		return MutationRevision{}, ErrGroupResolutionUnavailable
-	}
-	localPath, checkCache, err := snapshot.prepareRemoteBindingCacheCheck()
+	write, err := snapshot.prepareWebDAVGroupResolution(client, path, diagnostic, choice)
 	if err != nil {
-		if errors.Is(err, ErrVaultSelectionChanged) {
-			return MutationRevision{}, ErrVaultSelectionChanged
-		}
-		return MutationRevision{}, ErrGroupResolutionUnavailable
-	}
-	peer, config, version, err := loadRemoteSource(client, path, snapshot.key)
-	if err != nil {
-		return MutationRevision{}, ErrGroupResolutionUnavailable
-	}
-	if !diagnostic.MatchesRemoteVersion(version) {
-		return MutationRevision{}, webdav.ErrConflict
-	}
-	local, err := snapshot.currentModelForPersistence()
-	if err != nil {
-		return MutationRevision{}, ErrGroupResolutionUnavailable
-	}
-	peer = normalizeUnderRoot(peer, snapshot.vaultRoot)
-	preview := vault.PreviewGroupConflict(local, peer, display)
-	if (choice == vault.GroupConflictKeepBoth && (preview.KeepBothName == "" || preview.KeepBothName != diagnostic.Resolution.KeepBothName)) ||
-		(choice == vault.GroupConflictMerge && (!preview.CanMerge || !diagnostic.Resolution.CanMerge)) {
-		return MutationRevision{}, ErrGroupResolutionUnavailable
-	}
-	merged, current, err := snapshot.resolvedWebDAVGroupModels(local, peer, display, choice)
-	if err != nil {
-		return MutationRevision{}, ErrGroupResolutionUnavailable
-	}
-	write, err := snapshot.prepareMergedRemoteBindingWrite(client, path, localPath, checkCache, merged, current, config, version)
-	if err != nil {
-		return MutationRevision{}, ErrGroupResolutionUnavailable
+		return MutationRevision{}, err
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -209,4 +173,60 @@ func (m *Manager) ResolveWebDAVGroupConflictWithRevision(
 		return MutationRevision{}, ErrGroupResolutionUnavailable
 	}
 	return m.mutationRevision(), nil
+}
+
+func (m *Manager) prepareWebDAVGroupResolution(
+	client webdav.Client, path string, diagnostic WebDAVGroupDiagnostic, choice vault.GroupConflictChoice,
+) (func() error, error) {
+	client, ok := diagnosticWebDAVClient(client, path)
+	if !ok || diagnostic.remoteTarget != diagnosticWebDAVTarget(client, path) {
+		return nil, ErrGroupResolutionUnavailable
+	}
+	display, ok := diagnosticCollisionDisplay(diagnostic)
+	if !ok {
+		return nil, ErrGroupResolutionUnavailable
+	}
+	localPath, checkCache, err := m.prepareRemoteBindingCacheCheck()
+	if err != nil {
+		if errors.Is(err, ErrVaultSelectionChanged) {
+			return nil, ErrVaultSelectionChanged
+		}
+		return nil, ErrGroupResolutionUnavailable
+	}
+	peer, config, version, err := loadRemoteSource(client, path, m.key)
+	if err != nil {
+		return nil, ErrGroupResolutionUnavailable
+	}
+	if !diagnostic.MatchesRemoteVersion(version) {
+		return nil, webdav.ErrConflict
+	}
+	local, err := m.currentModelForPersistence()
+	if err != nil {
+		return nil, ErrGroupResolutionUnavailable
+	}
+	peer = normalizeUnderRoot(peer, m.vaultRoot)
+	preview := vault.PreviewGroupConflict(local, peer, display)
+	if !groupResolutionChoiceStillMatches(choice, preview, diagnostic.Resolution) {
+		return nil, ErrGroupResolutionUnavailable
+	}
+	merged, current, err := m.resolvedWebDAVGroupModels(local, peer, display, choice)
+	if err != nil {
+		return nil, ErrGroupResolutionUnavailable
+	}
+	write, err := m.prepareMergedRemoteBindingWrite(client, path, localPath, checkCache, merged, current, config, version)
+	if err != nil {
+		return nil, ErrGroupResolutionUnavailable
+	}
+	return write, nil
+}
+
+func groupResolutionChoiceStillMatches(choice vault.GroupConflictChoice, current, reviewed vault.GroupConflictPreview) bool {
+	switch choice {
+	case vault.GroupConflictKeepBoth:
+		return current.KeepBothName != "" && current.KeepBothName == reviewed.KeepBothName
+	case vault.GroupConflictMerge:
+		return current.CanMerge && reviewed.CanMerge
+	default:
+		return false
+	}
 }

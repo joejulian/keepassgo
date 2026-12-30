@@ -165,20 +165,26 @@ func (u *ui) layoutSyncDiagnostic(gtx layout.Context) layout.Dimensions {
 	default:
 	}
 	u.handleSyncResolutionClicks(gtx, p)
-	if p.copyReport.Clicked(gtx) && p.result.Report != "" && p.applied == nil {
-		p.status = "Redacted report copied."
-		write := clipboard.WriteText
-		if u.clipboardWriter != nil {
-			write = u.clipboardWriter.WriteText
-		}
-		if write(p.result.Report) != nil {
-			p.status = "Couldn't copy the report to the clipboard."
-		}
-	}
+	u.copySyncDiagnosticReport(gtx, p)
 	if u.finishSyncResolution(p) {
 		return layout.Dimensions{}
 	}
 	return u.drawSyncDiagnostic(gtx, p)
+}
+
+func (u *ui) copySyncDiagnosticReport(gtx layout.Context, p *syncDiagnosticPanel) {
+	if !p.copyReport.Clicked(gtx) || p.result.Report == "" || p.applied != nil {
+		return
+	}
+	write := clipboard.WriteText
+	if u.clipboardWriter != nil {
+		write = u.clipboardWriter.WriteText
+	}
+	if write(p.result.Report) != nil {
+		p.status = "Couldn't copy the report to the clipboard."
+		return
+	}
+	p.status = "Redacted report copied."
 }
 
 func (u *ui) drawSyncDiagnostic(gtx layout.Context, p *syncDiagnosticPanel) layout.Dimensions {

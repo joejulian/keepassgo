@@ -151,9 +151,7 @@ func diagnosticWebDAVClient(client webdav.Client, path string) (webdav.Client, b
 		transport = http.DefaultTransport
 	}
 	// Custom TLS dialers or opaque transports can bypass certificate checks.
-	tlsTransport, ok := transport.(*http.Transport)
-	if !ok || tlsTransport == nil || tlsTransport.DialTLS != nil || tlsTransport.DialTLSContext != nil ||
-		(tlsTransport.TLSClientConfig != nil && tlsTransport.TLSClientConfig.InsecureSkipVerify) {
+	if !verifiedDiagnosticTransport(transport) {
 		return webdav.Client{}, false
 	}
 	httpClient.CheckRedirect = func(*http.Request, []*http.Request) error {
@@ -162,6 +160,12 @@ func diagnosticWebDAVClient(client webdav.Client, path string) (webdav.Client, b
 	httpClient.Jar = nil // Do not send or update the caller's cookie jar.
 	client.HTTPClient = &httpClient
 	return client, true
+}
+
+func verifiedDiagnosticTransport(transport http.RoundTripper) bool {
+	tls, ok := transport.(*http.Transport)
+	return ok && tls != nil && tls.DialTLS == nil && tls.DialTLSContext == nil &&
+		(tls.TLSClientConfig == nil || !tls.TLSClientConfig.InsecureSkipVerify)
 }
 
 func diagnosticWebDAVTarget(client webdav.Client, path string) string {

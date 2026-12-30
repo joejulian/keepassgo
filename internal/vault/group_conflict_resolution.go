@@ -76,13 +76,20 @@ func prepareGroupKeepBoth(local, peer Model, display GroupPathCollisionDisplay) 
 	if err := validateKeepBothEntries(local, peer); err != nil {
 		return Model{}, "", err
 	}
+	if !sameStaticGroupCollision(local, peer, path) {
+		return Model{}, "", fmt.Errorf("group collision no longer matches: %w", ErrGroupIdentityConflict)
+	}
+	return stageKeepBoth(local, peer, path, key)
+}
+
+func sameStaticGroupCollision(local, peer Model, path []string) bool {
 	var fresh GroupPathCollisionDisplay
 	_, err := ReconcileGroupTreesWithDisplay(Model{}, local, peer, false, &fresh)
 	var collision *GroupPathCollisionError
-	if !errors.As(err, &collision) || !staticCollisionAt(fresh, path) {
-		return Model{}, "", fmt.Errorf("group collision no longer matches: %w", ErrGroupIdentityConflict)
-	}
+	return errors.As(err, &collision) && staticCollisionAt(fresh, path)
+}
 
+func stageKeepBoth(local, peer Model, path []string, key string) (Model, string, error) {
 	destination := slices.Clone(path)
 	oldName := path[len(path)-1]
 	name := oldName + " (local)"
@@ -157,19 +164,19 @@ func validateKeepBothBranches(local, peer Model, key string) error {
 			if !inBranch && !groupKeyWithin(key, path) && path != "" {
 				continue
 			}
-			if inBranch {
-				if _, shared := otherIDs[group.uuid]; shared || hasPreviousGroupParent(group) {
-					return fmt.Errorf("colliding branch has moved or has shared identities: %w", ErrGroupIdentityConflict)
-				}
-			} else if path != "" {
-				match := otherIDs[group.uuid]
-				if match.key != path || !match.location.Equal(group.location) || hasPreviousGroupParent(group) {
-					return fmt.Errorf("collision has ambiguous group ancestry: %w", ErrGroupIdentityConflict)
-				}
+			if !validKeepBothPlacement(group, otherIDs[group.uuid], path, inBranch) {
+				return fmt.Errorf("collision has ambiguous group placement or ancestry: %w", ErrGroupIdentityConflict)
 			}
 		}
 	}
 	return nil
+}
+
+func validKeepBothPlacement(group groupRecord, match placedGroup, path string, inBranch bool) bool {
+	if inBranch {
+		return match.key == "" && !hasPreviousGroupParent(group)
+	}
+	return path == "" || (match.key == path && match.location.Equal(group.location) && !hasPreviousGroupParent(group))
 }
 
 // validateKeepBothEntries checks the entire vault because the sync writes all
