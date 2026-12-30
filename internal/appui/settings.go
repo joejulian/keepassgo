@@ -2,6 +2,7 @@ package appui
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"image"
 	"image/color"
@@ -20,6 +21,7 @@ import (
 	headerlayout "git.julianfamily.org/keepassgo/internal/appui/header/layout"
 	"git.julianfamily.org/keepassgo/internal/appui/platform"
 	settingsmodel "git.julianfamily.org/keepassgo/internal/appui/settings"
+	"git.julianfamily.org/keepassgo/internal/session"
 	"git.julianfamily.org/keepassgo/internal/vault"
 )
 
@@ -56,19 +58,6 @@ type debugSettings struct {
 	LogHeaderBounds bool `json:"logHeaderBounds,omitempty"`
 }
 
-type syncSettingsDraft struct {
-	SourceDefault    syncSourceMode
-	DirectionDefault syncDirection
-	AutoSaveRemote   bool
-}
-
-type settingsDraft struct {
-	Accessibility accessibilityPreferences
-	Sync          syncSettingsDraft
-	Mobile        mobileSettings
-	Debug         debugSettings
-}
-
 type legacySyncPreferences struct {
 	SyncSourceDefault    string `json:"syncSourceDefault,omitempty"`
 	SyncDirectionDefault string `json:"syncDirectionDefault,omitempty"`
@@ -86,6 +75,8 @@ type focusAppearance struct {
 	OutlineWidth int
 	MinHeight    int
 }
+
+const settingsVaultChangedMessage = "vault selection changed; reopen Settings to start a new draft"
 
 func defaultAccessibilityPreferences() accessibilityPreferences {
 	return settingsmodel.DefaultAccessibilityPreferences()
@@ -201,79 +192,105 @@ func detailFieldLabel(field detailField) string {
 	return editormodel.Label(field)
 }
 
+func (u *ui) resetSettingsSecurityEditors(settings vault.SecuritySettings) {
+	// SetText alone records an undo entry; use new editor identities as well.
+	u.settingsCipher = &widget.Editor{SingleLine: true}
+	u.settingsKDF = &widget.Editor{SingleLine: true}
+	u.settingsCipher.SetText(settings.Cipher)
+	u.settingsKDF.SetText(settings.KDF)
+}
+
 func (u *ui) loadSettingsDraft() {
-	u.settingsDraft = settingsDraft{
-		Accessibility: accessibilityPreferences{
-			DisplayDensity: displayDensityForDenseLayout(u.denseLayout),
-			Contrast:       u.accessibilityPrefs.Contrast,
-			ReducedMotion:  u.accessibilityPrefs.ReducedMotion,
-			KeyboardFocus:  u.accessibilityPrefs.KeyboardFocus,
-		},
-		Sync: syncSettingsDraft{
-			SourceDefault:    u.syncDefaultSourceMode,
-			DirectionDefault: u.syncDefaultDirection,
-			AutoSaveRemote:   u.autoSaveRemote,
-		},
-		Mobile: mobileSettings{
-			SuffixQuickUnlock: u.mobileSuffixQuickUnlock,
-		},
-		Debug: debugSettings{
-			LogHeaderBounds: u.debugLogHeaderBounds,
-		},
+	u.settingsDraftGeneration = u.vaultSelectionGeneration
+	u.clearSettingsSaveError()
+	settings, selection := u.state.SecuritySettingsSnapshot()
+	u.settingsDraftSelection = selection
+	u.resetSettingsSecurityEditors(settings)
+	u.resetSettingsCheckboxes()
+}
+
+func (u *ui) resetSettingsCheckboxes() {
+	u.loadSettingsFormFromPreferences()
+	u.settingsDebugHeaderBounds.Value = u.debugLogHeaderBounds
+	u.settingsAutoSaveRemote.Value = u.autoSaveRemote
+	u.settingsMobileSuffixQuickUnlock.Value = u.mobileSuffixQuickUnlock
+}
+
+// Call at selection/attachment time, before downstream work that can fail.
+func (u *ui) settingsVaultSelectionChanged() {
+	u.vaultSelectionGeneration++
+	u.settingsDraftSelection = session.VaultSelection{}
+	if u.securityDialogOpen {
+		u.resetSettingsSecurityEditors(vault.SecuritySettings{})
+		u.resetSettingsCheckboxes()
+		u.clearSettingsSaveError()
+		u.settingsSaveError = settingsVaultChangedMessage
 	}
-	u.settingsDebugHeaderBounds.Value = u.settingsDraft.Debug.LogHeaderBounds
-	u.settingsAutoSaveRemote.Value = u.settingsDraft.Sync.AutoSaveRemote
-	u.settingsMobileSuffixQuickUnlock.Value = u.settingsDraft.Mobile.SuffixQuickUnlock
+}
+
+func (u *ui) dismissSettingsDraft() {
+	u.securityDialogOpen = false
+	u.settingsDraftSelection = session.VaultSelection{}
+	u.clearSettingsSaveError()
+	u.resetSettingsSecurityEditors(vault.SecuritySettings{})
+	u.resetSettingsCheckboxes()
+}
+
+func (u *ui) clearSettingsSaveError() {
+	if u.state.ErrorMessage == u.settingsSaveError {
+		u.state.ErrorMessage = ""
+	}
+	u.settingsSaveError = ""
 }
 
 func (u *ui) saveSecuritySettingsAction() error {
-	if err := u.applySecuritySettingsLive(); err != nil {
-		return err
+	if u.settingsDraftGeneration != u.vaultSelectionGeneration {
+		return errors.New(settingsVaultChangedMessage)
 	}
-	u.securityDialogOpen = false
-	return nil
-}
-
-func (u *ui) applySecuritySettingsLive() error {
-	settings := vault.SecuritySettings{
-		Cipher: strings.TrimSpace(u.securityCipher.Text()),
-		KDF:    strings.TrimSpace(u.securityKDF.Text()),
+	settingsDraft := vault.SecuritySettings{
+		Cipher: strings.TrimSpace(u.settingsCipher.Text()),
+		KDF:    strings.TrimSpace(u.settingsKDF.Text()),
 	}
-	current, err := u.state.SecuritySettings()
-	if err != nil {
-		return err
-	}
-	if settings.Cipher == "" {
-		settings.Cipher = current.Cipher
-	}
-	if settings.KDF == "" {
-		settings.KDF = current.KDF
-	}
-	if settings != current {
-		if err := u.state.ConfigureSecurity(settings); err != nil {
-			return err
+	if err := u.state.SaveSecuritySettings(u.settingsDraftSelection, settingsDraft); err != nil {
+		if errors.Is(err, session.ErrVaultSelectionChanged) {
+			return errors.New(settingsVaultChangedMessage)
 		}
+		return err
 	}
-	if u.settingsDraft.Accessibility.DisplayDensity == displayDensityForDenseLayout(u.denseLayout) {
-		u.settingsDraft.Accessibility.DisplayDensity = displayDensityForDenseLayout(u.settingsDenseLayout.Value)
+
+	// Commit each independent store in order. Do not apply its draft to
+	// runtime state before the write succeeds, or a later live save could
+	// unintentionally persist changes the user thought were discarded.
+	settings := u.currentSettings()
+	settings.Sync.AutoSaveRemote = u.settingsAutoSaveRemote.Value
+	settings.Mobile.SuffixQuickUnlock = u.settingsMobileSuffixQuickUnlock.Value
+	settings.Debug.LogHeaderBounds = u.settingsDebugHeaderBounds.Value
+	if err := u.saveSettings(settings); err != nil {
+		return fmt.Errorf("any vault security changes were applied; sync, mobile, debug, and UI preferences are not saved: %w", err)
 	}
-	u.settingsDraft.Debug.LogHeaderBounds = u.settingsDebugHeaderBounds.Value
-	u.settingsDraft.Sync.AutoSaveRemote = u.settingsAutoSaveRemote.Value
-	u.settingsDraft.Mobile.SuffixQuickUnlock = u.settingsMobileSuffixQuickUnlock.Value
-	u.settingsDenseLayout.Value = u.settingsDraft.Accessibility.DisplayDensity == displayDensityDense
-	u.syncDefaultSourceMode = sanitizeSyncSourceMode(u.settingsDraft.Sync.SourceDefault)
-	u.syncDefaultDirection = sanitizeSyncDirection(u.settingsDraft.Sync.DirectionDefault)
-	u.autoSaveRemote = u.settingsDraft.Sync.AutoSaveRemote
-	u.mobileSuffixQuickUnlock = u.settingsDraft.Mobile.SuffixQuickUnlock
+	u.autoSaveRemote = settings.Sync.AutoSaveRemote
+	u.mobileSuffixQuickUnlock = settings.Mobile.SuffixQuickUnlock
 	u.state.AutoSaveRemote = u.autoSaveRemote
-	u.debugLogHeaderBounds = u.settingsDraft.Debug.LogHeaderBounds
+	u.debugLogHeaderBounds = settings.Debug.LogHeaderBounds
 	if !u.debugLogHeaderBounds {
 		u.lastHeaderBoundsLog = ""
 	}
-	u.applySettingsFormToPreferences()
-	u.applyAccessibilityPreferences(u.settingsDraft.Accessibility)
-	u.saveSettings()
-	u.saveUIPreferences()
+	prefs := u.currentUIPreferences()
+	prefs.GroupControlsHidden = u.settingsGroupControls.Value
+	prefs.LifecycleAdvancedHidden = u.settingsLifecycleAdvanced.Value
+	prefs.HistoryHidden = u.settingsHistory.Value
+	prefs.DenseLayout = u.settingsDenseLayout.Value
+	prefs.DisplayDensity = displayDensityForDenseLayout(prefs.DenseLayout)
+	if err := u.persistUIPreferences(prefs); err != nil {
+		return fmt.Errorf("any vault security changes were applied and sync, mobile, and debug preferences were saved; UI preferences are not saved: %w", err)
+	}
+	u.groupControlsHidden = prefs.GroupControlsHidden
+	u.lifecycleAdvancedHidden = prefs.LifecycleAdvancedHidden
+	u.historyHidden = prefs.HistoryHidden
+	accessibility := u.accessibilityPrefs
+	accessibility.DisplayDensity = prefs.DisplayDensity
+	u.applyAccessibilityPreferences(accessibility)
+	u.dismissSettingsDraft()
 	return nil
 }
 
@@ -282,14 +299,23 @@ func (u *ui) loadSettings() {
 	u.syncDefaultDirection = syncDirectionPull
 	u.autoSaveRemote = false
 	u.mobileSuffixQuickUnlock = false
+	u.legacySyncDefaults = legacySyncPreferences{}
+	u.loadLegacySyncDefaultsFromUIPreferences()
 
 	if strings.TrimSpace(u.settingsPath) != "" {
 		content, err := os.ReadFile(u.settingsPath)
 		if err == nil {
 			var settings settingsFile
 			if json.Unmarshal(content, &settings) == nil {
-				u.syncDefaultSourceMode = sanitizeSyncSourceMode(syncSourceMode(settings.Sync.SourceDefault))
-				u.syncDefaultDirection = sanitizeSyncDirection(syncDirection(settings.Sync.DirectionDefault))
+				if settings.Sync.SourceDefault != "" {
+					u.syncDefaultSourceMode = sanitizeSyncSourceMode(syncSourceMode(settings.Sync.SourceDefault))
+				}
+				if settings.Sync.DirectionDefault != "" {
+					u.syncDefaultDirection = sanitizeSyncDirection(syncDirection(settings.Sync.DirectionDefault))
+				}
+				if settings.Sync.SourceDefault != "" && settings.Sync.DirectionDefault != "" {
+					u.legacySyncDefaults = legacySyncPreferences{}
+				}
 				u.autoSaveRemote = settings.Sync.AutoSaveRemote
 				u.mobileSuffixQuickUnlock = settings.Mobile.SuffixQuickUnlock
 				u.state.AutoSaveRemote = u.autoSaveRemote
@@ -299,7 +325,6 @@ func (u *ui) loadSettings() {
 		}
 	}
 
-	u.loadLegacySyncDefaultsFromUIPreferences()
 	u.state.AutoSaveRemote = u.autoSaveRemote
 }
 
@@ -315,18 +340,24 @@ func (u *ui) loadLegacySyncDefaultsFromUIPreferences() {
 	if err := json.Unmarshal(content, &prefs); err != nil {
 		return
 	}
+	u.legacySyncDefaults = prefs
 	u.syncDefaultSourceMode = sanitizeSyncSourceMode(syncSourceMode(prefs.SyncSourceDefault))
 	u.syncDefaultDirection = sanitizeSyncDirection(syncDirection(prefs.SyncDirectionDefault))
 }
 
-func (u *ui) saveSettings() {
+func (u *ui) saveSettings(settings settingsFile) error {
 	if strings.TrimSpace(u.settingsPath) == "" {
-		return
+		return nil // No persistence path configured; keep any legacy fallback.
 	}
-	if err := os.MkdirAll(filepath.Dir(u.settingsPath), 0o700); err != nil {
-		return
+	if err := writePreferencesFile(u.settingsPath, settings); err != nil {
+		return fmt.Errorf("write settings: %w", err)
 	}
-	content, err := json.MarshalIndent(settingsFile{
+	u.legacySyncDefaults = legacySyncPreferences{}
+	return nil
+}
+
+func (u *ui) currentSettings() settingsFile {
+	return settingsFile{
 		Sync: syncSettings{
 			SourceDefault:    string(u.syncDefaultSourceMode),
 			DirectionDefault: string(u.syncDefaultDirection),
@@ -338,11 +369,60 @@ func (u *ui) saveSettings() {
 		Debug: debugSettings{
 			LogHeaderBounds: u.debugLogHeaderBounds,
 		},
-	}, "", "  ")
-	if err != nil {
-		return
 	}
-	_ = os.WriteFile(u.settingsPath, content, 0o600)
+}
+
+// Replace only one file at a time. A failed write must not truncate the
+// previous preferences, especially a UI file still carrying legacy defaults.
+func writePreferencesFile(path string, prefs any) error {
+	content, err := json.MarshalIndent(prefs, "", "  ")
+	if err != nil {
+		return fmt.Errorf("encode %s: %w", path, err)
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	// As with the previous in-place write, follow symlinks and honor the
+	// destination file's write permissions, not only those of its directory.
+	if _, err := os.Lstat(path); err == nil {
+		path, err = filepath.EvalSymlinks(path)
+		if err != nil {
+			return err
+		}
+		info, err := os.Stat(path)
+		if err != nil {
+			return err
+		}
+		if !info.Mode().IsRegular() {
+			return fmt.Errorf("%s is not a regular file", path)
+		}
+		current, err := os.OpenFile(path, os.O_WRONLY, 0)
+		if err != nil {
+			return err
+		}
+		if err := current.Close(); err != nil {
+			return err
+		}
+	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	f, err := os.CreateTemp(filepath.Dir(path), ".keepassgo-preferences-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	_, err = f.Write(content)
+	if err == nil {
+		err = f.Sync()
+	}
+	closeErr := f.Close()
+	if err != nil {
+		return err
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	return os.Rename(f.Name(), path)
 }
 
 func (u *ui) maybeLogHeaderBounds(bounds headerButtonBounds) {

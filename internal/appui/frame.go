@@ -36,7 +36,8 @@ func (u *ui) bannerSurface() uiBanner {
 			Message: strings.TrimSpace(u.loadingMessage),
 			Detail:  u.loadingDetailMessage(),
 		}
-	case strings.TrimSpace(u.state.ErrorMessage) != "":
+	case strings.TrimSpace(u.state.ErrorMessage) != "" &&
+		(!u.securityDialogOpen || (u.state.ErrorMessage != u.settingsSaveError && u.state.ErrorMessage != u.uiPreferencesSaveError)):
 		return uiBanner{
 			Kind:        bannerError,
 			Message:     strings.TrimSpace(u.state.ErrorMessage),
@@ -794,14 +795,18 @@ func (u *ui) handleLifecycleClicks(gtx layout.Context) {
 	}
 	for u.toggleLifecycleAdvanced.Clicked(gtx) {
 		if !u.lifecycleBusy() {
-			u.lifecycleAdvancedHidden = !u.lifecycleAdvancedHidden
-			u.saveUIPreferences()
+			prefs := u.currentUIPreferences()
+			prefs.LifecycleAdvancedHidden = !prefs.LifecycleAdvancedHidden
+			if u.writeLiveUIPreferences(prefs) {
+				u.lifecycleAdvancedHidden = prefs.LifecycleAdvancedHidden
+			}
 		}
 	}
 }
 
 func (u *ui) handleHeaderAndDialogClicks(gtx layout.Context) {
 	u.handleHeaderActionClicks(gtx)
+	u.handleSettingsInputUpdates(gtx)
 	u.handleDialogControlClicks(gtx)
 	u.handleBannerClicks(gtx)
 }
@@ -840,8 +845,6 @@ func (u *ui) handleHeaderActionClicks(gtx layout.Context) {
 		u.openAdvancedSyncDialog()
 	}
 	for u.openSecuritySettings.Clicked(gtx) {
-		u.loadSecuritySettingsFromSession()
-		u.loadSettingsFormFromPreferences()
 		u.loadSettingsDraft()
 		u.mainMenuOpen = false
 		u.securityDialogOpen = true
@@ -860,7 +863,7 @@ func (u *ui) handleDialogControlClicks(gtx layout.Context) {
 		u.showSyncPassword = false
 	}
 	for u.closeSecuritySettings.Clicked(gtx) {
-		u.securityDialogOpen = false
+		u.dismissSettingsDraft()
 	}
 	for u.closeRemotePrefsHelp.Clicked(gtx) {
 		u.remotePrefsDialogOpen = false
@@ -869,7 +872,15 @@ func (u *ui) handleDialogControlClicks(gtx layout.Context) {
 		u.runAction("advanced synchronize vault", u.advancedSyncAction)
 	}
 	for u.saveSecuritySettings.Clicked(gtx) {
-		u.runAction("save settings", u.saveSecuritySettingsAction)
+		if u.securityDialogOpen {
+			u.runAction("save settings", func() error {
+				err := u.saveSecuritySettingsAction()
+				if err != nil {
+					u.settingsSaveError = u.describeActionError("save settings", err)
+				}
+				return err
+			})
+		}
 	}
 }
 
@@ -931,70 +942,82 @@ func (u *ui) handleAutofillPreferenceClicks(gtx layout.Context) {
 		u.setAutofillNoticePreference(autofillNoticeSuppressed)
 	}
 	for u.showAutofillApprovalAsk.Clicked(gtx) {
-		u.autofillFirstFillApprovalMode = autofillFirstFillApprovalAsk
-		u.saveUIPreferences()
+		u.setAutofillFirstFillApprovalMode(autofillFirstFillApprovalAsk)
 	}
 	for u.showAutofillApprovalAllow.Clicked(gtx) {
-		u.autofillFirstFillApprovalMode = autofillFirstFillApprovalAllow
-		u.saveUIPreferences()
+		u.setAutofillFirstFillApprovalMode(autofillFirstFillApprovalAllow)
 	}
 	for u.showAutofillApprovalBlock.Clicked(gtx) {
-		u.autofillFirstFillApprovalMode = autofillFirstFillApprovalBlock
-		u.saveUIPreferences()
+		u.setAutofillFirstFillApprovalMode(autofillFirstFillApprovalBlock)
 	}
 }
 
 func (u *ui) handleAccessibilityClicks(gtx layout.Context) {
+	prefs := u.accessibilityPrefs
 	for u.settingsDensityDense.Clicked(gtx) {
-		u.settingsDraft.Accessibility.DisplayDensity = displayDensityDense
-		_ = u.applySecuritySettingsLive()
+		prefs.DisplayDensity = displayDensityDense
 	}
 	for u.settingsDensityComfortable.Clicked(gtx) {
-		u.settingsDraft.Accessibility.DisplayDensity = displayDensityComfortable
-		_ = u.applySecuritySettingsLive()
+		prefs.DisplayDensity = displayDensityComfortable
 	}
 	for u.settingsContrastStandard.Clicked(gtx) {
-		u.settingsDraft.Accessibility.Contrast = contrastStandard
-		_ = u.applySecuritySettingsLive()
+		prefs.Contrast = contrastStandard
 	}
 	for u.settingsContrastHigh.Clicked(gtx) {
-		u.settingsDraft.Accessibility.Contrast = contrastHigh
-		_ = u.applySecuritySettingsLive()
+		prefs.Contrast = contrastHigh
 	}
 	for u.settingsReducedMotionOff.Clicked(gtx) {
-		u.settingsDraft.Accessibility.ReducedMotion = false
-		_ = u.applySecuritySettingsLive()
+		prefs.ReducedMotion = false
 	}
 	for u.settingsReducedMotionOn.Clicked(gtx) {
-		u.settingsDraft.Accessibility.ReducedMotion = true
-		_ = u.applySecuritySettingsLive()
+		prefs.ReducedMotion = true
 	}
 	for u.settingsKeyboardFocusStandard.Clicked(gtx) {
-		u.settingsDraft.Accessibility.KeyboardFocus = keyboardFocusStandard
-		_ = u.applySecuritySettingsLive()
+		prefs.KeyboardFocus = keyboardFocusStandard
 	}
 	for u.settingsKeyboardFocusProminent.Clicked(gtx) {
-		u.settingsDraft.Accessibility.KeyboardFocus = keyboardFocusProminent
-		_ = u.applySecuritySettingsLive()
+		prefs.KeyboardFocus = keyboardFocusProminent
+	}
+	if prefs != u.accessibilityPrefs {
+		densityChanged := prefs.DisplayDensity != u.accessibilityPrefs.DisplayDensity
+		next := u.currentUIPreferences()
+		next.DisplayDensity, next.Contrast = prefs.DisplayDensity, prefs.Contrast
+		next.ReducedMotion, next.KeyboardFocus = prefs.ReducedMotion, prefs.KeyboardFocus
+		next.DenseLayout = prefs.DisplayDensity == displayDensityDense
+		if !u.writeLiveUIPreferences(next) {
+			return
+		}
+		u.applyAccessibilityPreferences(prefs)
+		if densityChanged {
+			// Keep the explicit-save form's density value in step with the live choice.
+			u.settingsDenseLayout.Value = u.denseLayout
+		}
 	}
 }
 
 func (u *ui) handleSettingsSyncDefaultClicks(gtx layout.Context) {
+	source, direction := u.syncDefaultSourceMode, u.syncDefaultDirection
 	for u.showSettingsSyncLocal.Clicked(gtx) {
-		u.settingsDraft.Sync.SourceDefault = syncSourceLocal
-		_ = u.applySecuritySettingsLive()
+		source = syncSourceLocal
 	}
 	for u.showSettingsSyncRemote.Clicked(gtx) {
-		u.settingsDraft.Sync.SourceDefault = syncSourceRemote
-		_ = u.applySecuritySettingsLive()
+		source = syncSourceRemote
 	}
 	for u.showSettingsSyncPull.Clicked(gtx) {
-		u.settingsDraft.Sync.DirectionDefault = syncDirectionPull
-		_ = u.applySecuritySettingsLive()
+		direction = syncDirectionPull
 	}
 	for u.showSettingsSyncPush.Clicked(gtx) {
-		u.settingsDraft.Sync.DirectionDefault = syncDirectionPush
-		_ = u.applySecuritySettingsLive()
+		direction = syncDirectionPush
+	}
+	if source != u.syncDefaultSourceMode || direction != u.syncDefaultDirection {
+		settings := u.currentSettings()
+		settings.Sync.SourceDefault = string(source)
+		settings.Sync.DirectionDefault = string(direction)
+		if err := u.saveSettings(settings); err != nil {
+			u.state.ErrorMessage = u.describeActionError("save sync defaults", err)
+			return
+		}
+		u.syncDefaultSourceMode, u.syncDefaultDirection = source, direction
 	}
 }
 
@@ -1042,6 +1065,9 @@ func (u *ui) handleLifecycleModeClicks(gtx layout.Context) {
 	for u.showRemoteLifecycle.Clicked(gtx) {
 		if !u.lifecycleBusy() {
 			u.lifecycleMode = "remote"
+			if u.selectedRemoteConnection {
+				u.settingsVaultSelectionChanged()
+			}
 			u.selectedRemoteConnection = false
 			u.requestMasterPassFocus = true
 		}
@@ -1090,6 +1116,9 @@ func (u *ui) handleApprovalClicks(gtx layout.Context) {
 		})
 	}
 	for u.allowApprovalPermanent.Clicked(gtx) {
+		if u.isVaultLocked() {
+			continue
+		}
 		u.runAction("allow API request permanently", func() error {
 			return u.resolvePendingApproval(apiapproval.OutcomeAllowPermanent)
 		})
@@ -1100,6 +1129,9 @@ func (u *ui) handleApprovalClicks(gtx layout.Context) {
 		})
 	}
 	for u.denyApprovalPermanent.Clicked(gtx) {
+		if u.isVaultLocked() {
+			continue
+		}
 		u.runAction("deny API request permanently", func() error {
 			return u.resolvePendingApproval(apiapproval.OutcomeDenyPermanent)
 		})
@@ -1209,6 +1241,7 @@ func (u *ui) handleClearSelectionClicks(gtx layout.Context) {
 			u.switchToLifecycleSelection("remote")
 			continue
 		}
+		u.settingsVaultSelectionChanged()
 		u.selectedRemoteConnection = false
 		u.remoteBaseURL.SetText("")
 		u.remotePath.SetText("")
@@ -1337,12 +1370,18 @@ func (u *ui) handleGroupClicks(gtx layout.Context) {
 		u.filter()
 	}
 	for u.toggleGroupControls.Clicked(gtx) {
-		u.groupControlsHidden = !u.groupControlsHidden
-		u.saveUIPreferences()
+		prefs := u.currentUIPreferences()
+		prefs.GroupControlsHidden = !prefs.GroupControlsHidden
+		if u.writeLiveUIPreferences(prefs) {
+			u.groupControlsHidden = prefs.GroupControlsHidden
+		}
 	}
 	for u.toggleHistory.Clicked(gtx) {
-		u.historyHidden = !u.historyHidden
-		u.saveUIPreferences()
+		prefs := u.currentUIPreferences()
+		prefs.HistoryHidden = !prefs.HistoryHidden
+		if u.writeLiveUIPreferences(prefs) {
+			u.historyHidden = prefs.HistoryHidden
+		}
 	}
 	for u.renameGroup.Clicked(gtx) {
 		u.clearDeleteGroupConfirmation()
@@ -1362,24 +1401,37 @@ func (u *ui) handleGroupClicks(gtx layout.Context) {
 	}
 }
 
-func (u *ui) handleInputUpdates(gtx layout.Context) {
-	if u.securityDialogOpen {
-		if _, changed := u.securityCipher.Update(gtx); changed {
-			_ = u.applySecuritySettingsLive()
-		}
-		if _, changed := u.securityKDF.Update(gtx); changed {
-			_ = u.applySecuritySettingsLive()
-		}
-		if _, changed := u.autofillBrowserAllowlist.Update(gtx); changed {
-			u.saveUIPreferences()
-		}
-		if _, changed := u.autofillAppAllowlist.Update(gtx); changed {
-			u.saveUIPreferences()
-		}
-		if _, changed := u.autofillPackageRules.Update(gtx); changed {
-			u.saveUIPreferences()
+func (u *ui) handleSettingsInputUpdates(gtx layout.Context) {
+	if !u.securityDialogOpen {
+		return
+	}
+	// Drain input before Save reads the draft, including any final IME edit.
+	for _, editor := range []*widget.Editor{u.settingsCipher, u.settingsKDF} {
+		for _, ok := editor.Update(gtx); ok; _, ok = editor.Update(gtx) {
 		}
 	}
+	for _, control := range []*widget.Bool{
+		&u.settingsGroupControls, &u.settingsLifecycleAdvanced, &u.settingsHistory,
+		&u.settingsDebugHeaderBounds, &u.settingsMobileSuffixQuickUnlock, &u.settingsAutoSaveRemote,
+	} {
+		control.Update(gtx)
+	}
+
+	// Autofill rules are live preferences, separate from the staged vault fields.
+	autofillChanged := false
+	for _, editor := range []*widget.Editor{&u.autofillBrowserAllowlist, &u.autofillAppAllowlist, &u.autofillPackageRules} {
+		for event, ok := editor.Update(gtx); ok; event, ok = editor.Update(gtx) {
+			if _, changed := event.(widget.ChangeEvent); changed {
+				autofillChanged = true
+			}
+		}
+	}
+	if autofillChanged {
+		u.saveUIPreferences()
+	}
+}
+
+func (u *ui) handleInputUpdates(gtx layout.Context) {
 	for u.togglePassword.Clicked(gtx) {
 		u.toggleDetailPasswordReveal()
 	}

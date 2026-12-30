@@ -4,14 +4,61 @@ import (
 	"bytes"
 	"errors"
 	"os"
+	"path/filepath"
 	"slices"
 	"testing"
 
 	"gioui.org/layout"
+	"gioui.org/op"
 	"git.julianfamily.org/keepassgo/internal/appstate"
 	"git.julianfamily.org/keepassgo/internal/session"
 	"git.julianfamily.org/keepassgo/internal/vault"
 )
+
+func TestUICreateVaultUsesDefaultsAfterLeavingPreviousVault(t *testing.T) {
+	paths := defaultStatePaths(t.TempDir())
+	var manager session.Manager
+	bellagio := filepath.Join(t.TempDir(), "bellagio.kdbx")
+	key := vault.MasterKey{Password: "Bellagio night shift"}
+	nondefault := vault.SecuritySettings{Cipher: vault.CipherAES256, KDF: vault.KDFAES}
+	if _, err := manager.CreateLocal(bellagio, key, nondefault, false); err != nil {
+		t.Fatal(err)
+	}
+	u := newUIWithState("desktop", &manager, paths)
+	u.setSelectedVaultPath(bellagio)
+	u.masterPassword.SetText(key.Password)
+	if err := u.openVaultAction(); err != nil {
+		t.Fatal(err)
+	}
+	if err := u.lockAction(); err != nil {
+		t.Fatal(err)
+	}
+	gtx := layout.Context{Ops: new(op.Ops)}
+	u.clearVaultSelection.Click()
+	u.handleClearSelectionClicks(gtx)
+	u.openSecuritySettings.Click()
+	u.handleHeaderAndDialogClicks(gtx)
+	want := vault.SecuritySettings{Cipher: vault.CipherChaCha20, KDF: vault.KDFArgon2}
+	if got := (vault.SecuritySettings{Cipher: u.settingsCipher.Text(), KDF: u.settingsKDF.Text()}); got != want {
+		t.Fatalf("Settings in the new vault chooser = %+v, want %+v", got, want)
+	}
+	u.settingsCipher.SetText(nondefault.Cipher)
+	u.settingsKDF.SetText(nondefault.KDF)
+	u.closeSecuritySettings.Click()
+	u.handleHeaderAndDialogClicks(gtx)
+	mirageKey := vault.MasterKey{Password: "Mirage night shift"}
+	u.masterPassword.SetText(mirageKey.Password)
+	if err := u.createVaultAction(); err != nil {
+		t.Fatal(err)
+	}
+	var reopened session.Manager
+	if err := reopened.Open(u.selectedLocalVaultPath, mirageKey); err != nil {
+		t.Fatal(err)
+	}
+	if got := reopened.SecuritySettings(); got != want {
+		t.Errorf("reopened new vault settings = %+v, want chooser defaults %+v", got, want)
+	}
+}
 
 func TestUICreateVaultAfterOpeningDifferentVault(t *testing.T) {
 	for _, mode := range []string{"desktop", "phone", "tablet"} {

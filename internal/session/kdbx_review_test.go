@@ -3,6 +3,7 @@ package session
 import (
 	"bytes"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
@@ -142,6 +143,82 @@ func TestRemoteSecuritySaveIsRetryable(t *testing.T) {
 	}
 	if manager.SecuritySettings() != requested || manager.remoteVersion.ETag != `"rehearsal-v2"` || puts.Load() != 2 {
 		t.Error("retry did not commit security settings using the original ETag")
+	}
+}
+
+func TestRemoteSyncPersistsPendingSecuritySettings(t *testing.T) {
+	key := vault.MasterKey{Password: "bellagio-rehearsal"}
+	initial := vault.SecuritySettings{Cipher: vault.CipherChaCha20, KDF: vault.KDFAES}
+	config, err := vault.NewSecurityConfig(initial)
+	if err != nil {
+		t.Fatal(err)
+	}
+	image, err := encodeModelWithConfig(vault.Model{}, key, config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	type remoteRevision struct {
+		image []byte
+		etag  string
+	}
+	var revision atomic.Pointer[remoteRevision]
+	revision.Store(&remoteRevision{image: image, etag: `"bellagio-v1"`})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		current := revision.Load()
+		switch r.Method {
+		case http.MethodGet:
+			w.Header().Set("ETag", current.etag)
+			_, _ = w.Write(current.image)
+		case http.MethodPut:
+			if r.Header.Get("If-Match") != current.etag {
+				w.WriteHeader(http.StatusPreconditionFailed)
+				return
+			}
+			image, err := io.ReadAll(r.Body)
+			if err != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			revision.Store(&remoteRevision{image: image, etag: `"bellagio-v2"`})
+			w.Header().Set("ETag", `"bellagio-v2"`)
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			w.WriteHeader(http.StatusMethodNotAllowed)
+		}
+	}))
+	t.Cleanup(server.Close)
+	client := webdav.Client{BaseURL: server.URL}
+	var manager Manager
+	if err := manager.OpenRemote(client, "bellagio.kdbx", key); err != nil {
+		t.Fatal(err)
+	}
+	_, selection := manager.SecuritySettingsSnapshot()
+	requested := vault.SecuritySettings{Cipher: vault.CipherAES256, KDF: initial.KDF}
+	if change, err := manager.SaveSecuritySettings(selection, requested, false); err != nil || change != SecuritySettingsModified {
+		t.Fatalf("remote Settings save with autosave off = (%v, %v), want modified only", change, err)
+	}
+	if revision.Load().etag != `"bellagio-v1"` {
+		t.Fatal("remote Settings save with autosave off unexpectedly wrote the vault")
+	}
+	prepared, err := PrepareSynchronization(manager.SnapshotForSynchronization())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := manager.QuickLock(); err != nil {
+		t.Fatal(err)
+	}
+	if err := manager.ApplyPreparedSynchronization(prepared); err != nil {
+		t.Fatal(err)
+	}
+	if got := manager.SecuritySettings(); got != requested || !manager.QuickUnlockAvailable() {
+		t.Errorf("locked Bellagio settings after sync = %+v, want %+v and Quick Lock intact", got, requested)
+	}
+	var reopened Manager
+	if err := reopened.OpenRemote(client, "bellagio.kdbx", key); err != nil {
+		t.Fatal(err)
+	}
+	if got := reopened.SecuritySettings(); got != requested {
+		t.Errorf("reopened Bellagio settings = %+v, want %+v", got, requested)
 	}
 }
 

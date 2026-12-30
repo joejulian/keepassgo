@@ -12,6 +12,7 @@ import (
 	"git.julianfamily.org/keepassgo/internal/apiaudit"
 	"git.julianfamily.org/keepassgo/internal/apitokens"
 	"git.julianfamily.org/keepassgo/internal/passkey"
+	"git.julianfamily.org/keepassgo/internal/session"
 	"git.julianfamily.org/keepassgo/internal/vault"
 	"git.julianfamily.org/keepassgo/internal/vaultview"
 	"git.julianfamily.org/keepassgo/internal/webdav"
@@ -121,6 +122,11 @@ type SecurityConfigurableSession interface {
 	ConfigureSecurity(vault.SecuritySettings) error
 	ConfigureSecurityAndSave(vault.SecuritySettings) error
 	SecuritySettings() vault.SecuritySettings
+}
+
+type securitySettingsDraftSession interface {
+	SecuritySettingsSnapshot() (vault.SecuritySettings, session.VaultSelection)
+	SaveSecuritySettings(session.VaultSelection, vault.SecuritySettings, bool) (session.SecuritySettingsChange, error)
 }
 
 type PasskeySession interface {
@@ -326,11 +332,11 @@ type tokenMutationResult struct {
 }
 
 func (s *State) mutateAPITokens(eventType apiaudit.EventType, message string, mutate func(*vault.Model) (tokenMutationResult, error)) (tokenMutationResult, error) {
-	session, ok := s.Session.(MutableSession)
+	sess, ok := s.Session.(MutableSession)
 	if !ok {
 		return tokenMutationResult{}, fmt.Errorf("session is not mutable")
 	}
-	model, err := session.Current()
+	model, revision, err := snapshotEdit(sess)
 	if err != nil {
 		return tokenMutationResult{}, err
 	}
@@ -338,7 +344,9 @@ func (s *State) mutateAPITokens(eventType apiaudit.EventType, message string, mu
 	if err != nil {
 		return tokenMutationResult{}, err
 	}
-	session.Replace(model)
+	if err := replaceEdit(sess, revision, model); err != nil {
+		return tokenMutationResult{}, err
+	}
 	result.applied = true
 	if err := s.markDirtyAndAutoSave(); err != nil {
 		if eventType == apiaudit.EventTokenIssued {
@@ -377,6 +385,35 @@ func (s *State) SecuritySettings() (vault.SecuritySettings, error) {
 		return vault.SecuritySettings{}, fmt.Errorf("session does not expose security settings")
 	}
 	return security.SecuritySettings(), nil
+}
+
+// SecuritySettingsSnapshot reads the settings and selection for a new draft.
+// A session that does not expose security settings returns zero values.
+func (s *State) SecuritySettingsSnapshot() (vault.SecuritySettings, session.VaultSelection) {
+	if security, ok := s.Session.(securitySettingsDraftSession); ok {
+		return security.SecuritySettingsSnapshot()
+	}
+	return vault.SecuritySettings{}, session.VaultSelection{}
+}
+
+// SaveSecuritySettings applies a draft to its original selection and updates
+// Dirty only when the manager reports a change.
+func (s *State) SaveSecuritySettings(selection session.VaultSelection, settings vault.SecuritySettings) error {
+	security, ok := s.Session.(securitySettingsDraftSession)
+	if !ok {
+		return fmt.Errorf("session does not expose security settings")
+	}
+	change, err := security.SaveSecuritySettings(selection, settings, s.AutoSaveRemote)
+	if err != nil {
+		return err
+	}
+	switch change {
+	case session.SecuritySettingsModified:
+		s.Dirty = true
+	case session.SecuritySettingsPersisted:
+		s.Dirty = false
+	}
+	return nil
 }
 
 func (s *State) ConfigureSecurity(settings vault.SecuritySettings) error {
@@ -872,7 +909,7 @@ func (s *State) DeleteSelectedEntry() error {
 		return fmt.Errorf("session is not mutable")
 	}
 
-	model, err := session.Current()
+	model, revision, err := snapshotEdit(session)
 	if err != nil {
 		return err
 	}
@@ -881,7 +918,9 @@ func (s *State) DeleteSelectedEntry() error {
 		return err
 	}
 
-	session.Replace(model)
+	if err := replaceEdit(session, revision, model); err != nil {
+		return err
+	}
 	s.SelectedEntryID = ""
 	return s.markDirtyAndAutoSave()
 }
@@ -892,7 +931,7 @@ func (s *State) RestoreEntry(id string) error {
 		return fmt.Errorf("session is not mutable")
 	}
 
-	model, err := session.Current()
+	model, revision, err := snapshotEdit(session)
 	if err != nil {
 		return err
 	}
@@ -901,7 +940,9 @@ func (s *State) RestoreEntry(id string) error {
 		return err
 	}
 
-	session.Replace(model)
+	if err := replaceEdit(session, revision, model); err != nil {
+		return err
+	}
 	return s.markDirtyAndAutoSave()
 }
 
@@ -915,7 +956,7 @@ func (s *State) RepairEntryIDs() error {
 		return nil
 	}
 
-	model, err := session.Current()
+	model, revision, err := snapshotEdit(session)
 	if err != nil {
 		return err
 	}
@@ -930,11 +971,7 @@ func (s *State) RepairEntryIDs() error {
 		return nil
 	}
 
-	session.Replace(model)
-	wasDirty := s.Dirty
-	if err := s.markDirtyAndAutoSave(); err != nil {
-		session.Replace(original)
-		s.Dirty = wasDirty
+	if err := s.commitEdit(session, revision, model, original, true); err != nil {
 		return fmt.Errorf("save repaired entry IDs: %w", err)
 	}
 	return nil
@@ -961,7 +998,7 @@ func (s *State) upsertEntry(entry vault.Entry, autoSave bool) error {
 		return fmt.Errorf("session is not mutable")
 	}
 
-	model, err := session.Current()
+	model, revision, err := snapshotEdit(session)
 	if err != nil {
 		return err
 	}
@@ -977,21 +1014,12 @@ func (s *State) upsertEntry(entry vault.Entry, autoSave bool) error {
 	if previous, err := original.EntryByID(entry.ID); err == nil {
 		entry.Attachments = previous.Attachments
 	}
-	wasDirty := s.Dirty
 	entry = vaultview.VaultRoot(model).ToPhysicalEntry(entryForModel(model, entry))
 	if err := model.ValidateEntryPath(entry.Path); err != nil {
 		return err
 	}
 	model.UpsertEntry(entry)
-	session.Replace(model)
-	if !autoSave {
-		s.SelectedEntryID = entry.ID
-		s.Dirty = true
-		return nil
-	}
-	if err := s.markDirtyAndAutoSave(); err != nil {
-		session.Replace(original)
-		s.Dirty = wasDirty
+	if err := s.commitEdit(session, revision, model, original, autoSave); err != nil {
 		return fmt.Errorf("save entry: %w", err)
 	}
 	s.SelectedEntryID = entry.ID
@@ -1013,7 +1041,7 @@ func (s *State) AssociateAndroidApp(entryID, rawTarget string) (string, bool, er
 	if !ok {
 		return "", false, fmt.Errorf("session is not mutable")
 	}
-	model, err := session.Current()
+	model, revision, err := snapshotEdit(session)
 	if err != nil {
 		return "", false, err
 	}
@@ -1045,17 +1073,13 @@ func (s *State) AssociateAndroidApp(entryID, rawTarget string) (string, bool, er
 	}
 
 	original := model.Clone()
-	wasDirty := s.Dirty
 	entry.Fields = maps.Clone(entry.Fields)
 	if entry.Fields == nil {
 		entry.Fields = make(map[string]string)
 	}
 	entry.Fields[field] = target
 	model.UpsertEntry(entry)
-	session.Replace(model)
-	if err := s.markDirtyAndAutoSave(); err != nil {
-		session.Replace(original)
-		s.Dirty = wasDirty
+	if err := s.commitEdit(session, revision, model, original, true); err != nil {
 		return "", false, fmt.Errorf("save Android app association: %w", err)
 	}
 	return field, true, nil
@@ -1109,7 +1133,7 @@ func (s *State) upsertTemplate(entry vault.Entry, autoSave bool) error {
 		return fmt.Errorf("session is not mutable")
 	}
 
-	model, err := session.Current()
+	model, revision, err := snapshotEdit(session)
 	if err != nil {
 		return err
 	}
@@ -1129,17 +1153,8 @@ func (s *State) upsertTemplate(entry vault.Entry, autoSave bool) error {
 			break
 		}
 	}
-	wasDirty := s.Dirty
 	model.UpsertTemplate(vaultview.VaultTemplates(model).ToPhysicalEntry(templateEntryForModel(entry)))
-	session.Replace(model)
-	if !autoSave {
-		s.SelectedEntryID = entry.ID
-		s.Dirty = true
-		return nil
-	}
-	if err := s.markDirtyAndAutoSave(); err != nil {
-		session.Replace(original)
-		s.Dirty = wasDirty
+	if err := s.commitEdit(session, revision, model, original, autoSave); err != nil {
 		return fmt.Errorf("save template: %w", err)
 	}
 	s.SelectedEntryID = entry.ID
@@ -1152,7 +1167,7 @@ func (s *State) InstantiateTemplate(templateID string, overrides vault.Entry) (v
 		return vault.Entry{}, fmt.Errorf("session is not mutable")
 	}
 
-	model, err := session.Current()
+	model, revision, err := snapshotEdit(session)
 	if err != nil {
 		return vault.Entry{}, err
 	}
@@ -1162,7 +1177,9 @@ func (s *State) InstantiateTemplate(templateID string, overrides vault.Entry) (v
 		return vault.Entry{}, err
 	}
 
-	session.Replace(model)
+	if err := replaceEdit(session, revision, model); err != nil {
+		return vault.Entry{}, err
+	}
 	s.SelectedEntryID = entry.ID
 	if err := s.markDirtyAndAutoSave(); err != nil {
 		return vault.Entry{}, err
@@ -1176,7 +1193,7 @@ func (s *State) DeleteTemplate(id string) error {
 		return fmt.Errorf("session is not mutable")
 	}
 
-	model, err := session.Current()
+	model, revision, err := snapshotEdit(session)
 	if err != nil {
 		return err
 	}
@@ -1185,7 +1202,9 @@ func (s *State) DeleteTemplate(id string) error {
 		return err
 	}
 
-	session.Replace(model)
+	if err := replaceEdit(session, revision, model); err != nil {
+		return err
+	}
 	if s.SelectedEntryID == id {
 		s.SelectedEntryID = ""
 	}
@@ -1198,7 +1217,7 @@ func (s *State) DuplicateSelectedEntry() (vault.Entry, error) {
 		return vault.Entry{}, fmt.Errorf("session is not mutable")
 	}
 
-	model, err := session.Current()
+	model, revision, err := snapshotEdit(session)
 	if err != nil {
 		return vault.Entry{}, err
 	}
@@ -1208,7 +1227,9 @@ func (s *State) DuplicateSelectedEntry() (vault.Entry, error) {
 		return vault.Entry{}, err
 	}
 
-	session.Replace(model)
+	if err := replaceEdit(session, revision, model); err != nil {
+		return vault.Entry{}, err
+	}
 	s.SelectedEntryID = duplicate.ID
 	if err := s.markDirtyAndAutoSave(); err != nil {
 		return vault.Entry{}, err
@@ -1222,7 +1243,7 @@ func (s *State) RestoreSelectedEntryVersion(historyIndex int) error {
 		return fmt.Errorf("session is not mutable")
 	}
 
-	model, err := session.Current()
+	model, revision, err := snapshotEdit(session)
 	if err != nil {
 		return err
 	}
@@ -1231,7 +1252,9 @@ func (s *State) RestoreSelectedEntryVersion(historyIndex int) error {
 		return err
 	}
 
-	session.Replace(model)
+	if err := replaceEdit(session, revision, model); err != nil {
+		return err
+	}
 	return s.markDirtyAndAutoSave()
 }
 
@@ -1298,6 +1321,55 @@ func (s *State) Save() error {
 	}
 
 	s.Dirty = false
+	return nil
+}
+
+type revisionedEditSession interface {
+	MutationSnapshot() (vault.Model, session.MutationRevision, error)
+	CommitMutation(session.MutationRevision, vault.Model) (vault.Model, session.MutationRevision, error)
+	CommitEdit(session.MutationRevision, vault.Model, bool, bool) (bool, error)
+}
+
+func snapshotEdit(sess MutableSession) (vault.Model, session.MutationRevision, error) {
+	if manager, ok := sess.(revisionedEditSession); ok {
+		return manager.MutationSnapshot()
+	}
+	model, err := sess.Current()
+	return model, session.MutationRevision{}, err
+}
+
+// replaceEdit preserves the caller's existing apply-then-autosave behavior
+// without publishing an edit derived from a stale vault model.
+func replaceEdit(sess MutableSession, revision session.MutationRevision, model vault.Model) error {
+	if manager, ok := sess.(revisionedEditSession); ok {
+		_, _, err := manager.CommitMutation(revision, model)
+		return err
+	}
+	sess.Replace(model)
+	return nil
+}
+
+func (s *State) commitEdit(sess MutableSession, revision session.MutationRevision, model, original vault.Model, autoSave bool) error {
+	if manager, ok := sess.(revisionedEditSession); ok {
+		saved, err := manager.CommitEdit(revision, model, autoSave, s.AutoSaveRemote)
+		if err != nil {
+			return err
+		}
+		s.Dirty = !saved
+		return nil
+	}
+
+	wasDirty := s.Dirty
+	sess.Replace(model)
+	if !autoSave {
+		s.Dirty = true
+		return nil
+	}
+	if err := s.markDirtyAndAutoSave(); err != nil {
+		sess.Replace(original)
+		s.Dirty = wasDirty
+		return err
+	}
 	return nil
 }
 
@@ -1528,7 +1600,7 @@ func (s *State) ConfigureRemoteBinding(input RemoteBindingInput) (RemoteBinding,
 		return RemoteBinding{}, fmt.Errorf("session is not mutable")
 	}
 
-	model, err := session.Current()
+	model, revision, err := snapshotEdit(session)
 	if err != nil {
 		return RemoteBinding{}, err
 	}
@@ -1538,7 +1610,9 @@ func (s *State) ConfigureRemoteBinding(input RemoteBindingInput) (RemoteBinding,
 		return RemoteBinding{}, err
 	}
 
-	session.Replace(model)
+	if err := replaceEdit(session, revision, model); err != nil {
+		return RemoteBinding{}, err
+	}
 	if err := s.markDirtyAndAutoSave(); err != nil {
 		return RemoteBinding{}, err
 	}
@@ -1552,7 +1626,7 @@ func (s *State) RestoreRemoteProfile(profile vault.RemoteProfile) error {
 	if !ok {
 		return fmt.Errorf("session is not mutable")
 	}
-	model, err := session.Current()
+	model, revision, err := snapshotEdit(session)
 	if err != nil {
 		return err
 	}
@@ -1560,7 +1634,9 @@ func (s *State) RestoreRemoteProfile(profile vault.RemoteProfile) error {
 		return nil
 	}
 	model.UpsertRemoteProfile(profile)
-	session.Replace(model)
+	if err := replaceEdit(session, revision, model); err != nil {
+		return err
+	}
 	return s.markDirtyAndAutoSave()
 }
 
@@ -1570,7 +1646,7 @@ func (s *State) RemoveRemoteBinding(binding RemoteBinding) error {
 		return fmt.Errorf("session is not mutable")
 	}
 
-	model, err := session.Current()
+	model, revision, err := snapshotEdit(session)
 	if err != nil {
 		return err
 	}
@@ -1579,7 +1655,9 @@ func (s *State) RemoveRemoteBinding(binding RemoteBinding) error {
 		return err
 	}
 
-	session.Replace(model)
+	if err := replaceEdit(session, revision, model); err != nil {
+		return err
+	}
 	return s.markDirtyAndAutoSave()
 }
 
@@ -1589,7 +1667,7 @@ func (s *State) CreateGroup(name string) error {
 		return fmt.Errorf("session is not mutable")
 	}
 
-	model, err := session.Current()
+	model, revision, err := snapshotEdit(session)
 	if err != nil {
 		return err
 	}
@@ -1598,7 +1676,9 @@ func (s *State) CreateGroup(name string) error {
 	if err := model.CreateGroup(view.ToPhysicalPath(sectionGroupViewPath(model, s.Section, s.CurrentPath)), name); err != nil {
 		return err
 	}
-	session.Replace(model)
+	if err := replaceEdit(session, revision, model); err != nil {
+		return err
+	}
 	return s.markDirtyAndAutoSave()
 }
 
@@ -1607,7 +1687,7 @@ func (s *State) MoveCurrentGroup(parent []string) error {
 	if !ok {
 		return fmt.Errorf("session is not mutable")
 	}
-	model, err := session.Current()
+	model, revision, err := snapshotEdit(session)
 	if err != nil {
 		return err
 	}
@@ -1618,7 +1698,9 @@ func (s *State) MoveCurrentGroup(parent []string) error {
 	if err := model.MoveGroup(view.ToPhysicalPath(currentViewPath), view.ToPhysicalPath(parentViewPath)); err != nil {
 		return err
 	}
-	session.Replace(model)
+	if err := replaceEdit(session, revision, model); err != nil {
+		return err
+	}
 	if len(currentViewPath) > 0 {
 		s.CurrentPath = sectionGroupLogicalPath(model, s.Section, append(append([]string(nil), parentViewPath...), currentViewPath[len(currentViewPath)-1]))
 	}
@@ -1631,7 +1713,7 @@ func (s *State) RenameCurrentGroup(newName string) error {
 		return fmt.Errorf("session is not mutable")
 	}
 
-	model, err := session.Current()
+	model, revision, err := snapshotEdit(session)
 	if err != nil {
 		return err
 	}
@@ -1641,7 +1723,9 @@ func (s *State) RenameCurrentGroup(newName string) error {
 		return err
 	}
 
-	session.Replace(model)
+	if err := replaceEdit(session, revision, model); err != nil {
+		return err
+	}
 	if len(s.CurrentPath) > 0 {
 		s.CurrentPath = append(append([]string(nil), s.CurrentPath[:len(s.CurrentPath)-1]...), newName)
 	}
@@ -1654,7 +1738,7 @@ func (s *State) MoveSelectedEntry(path []string) error {
 		return fmt.Errorf("session is not mutable")
 	}
 
-	model, err := session.Current()
+	model, revision, err := snapshotEdit(session)
 	if err != nil {
 		return err
 	}
@@ -1663,7 +1747,9 @@ func (s *State) MoveSelectedEntry(path []string) error {
 		return err
 	}
 
-	session.Replace(model)
+	if err := replaceEdit(session, revision, model); err != nil {
+		return err
+	}
 	return s.markDirtyAndAutoSave()
 }
 
@@ -1673,7 +1759,7 @@ func (s *State) DeleteCurrentGroup() error {
 		return fmt.Errorf("session is not mutable")
 	}
 
-	model, err := session.Current()
+	model, revision, err := snapshotEdit(session)
 	if err != nil {
 		return err
 	}
@@ -1683,7 +1769,9 @@ func (s *State) DeleteCurrentGroup() error {
 		return err
 	}
 
-	session.Replace(model)
+	if err := replaceEdit(session, revision, model); err != nil {
+		return err
+	}
 	if len(s.CurrentPath) > 0 {
 		s.CurrentPath = append([]string(nil), s.CurrentPath[:len(s.CurrentPath)-1]...)
 	}
@@ -1697,7 +1785,7 @@ func (s *State) AddAttachmentToSelectedEntry(name string, content []byte) error 
 		return fmt.Errorf("session is not mutable")
 	}
 
-	model, err := session.Current()
+	model, revision, err := snapshotEdit(session)
 	if err != nil {
 		return err
 	}
@@ -1713,7 +1801,9 @@ func (s *State) AddAttachmentToSelectedEntry(name string, content []byte) error 
 			return ErrAttachmentAlreadyExists
 		}
 		model.Entries[i].Attachments[name] = append([]byte(nil), content...)
-		session.Replace(model)
+		if err := replaceEdit(session, revision, model); err != nil {
+			return err
+		}
 		return s.markDirtyAndAutoSave()
 	}
 
@@ -1726,7 +1816,7 @@ func (s *State) ReplaceAttachmentOnSelectedEntry(name string, content []byte) er
 		return fmt.Errorf("session is not mutable")
 	}
 
-	model, err := session.Current()
+	model, revision, err := snapshotEdit(session)
 	if err != nil {
 		return err
 	}
@@ -1739,7 +1829,9 @@ func (s *State) ReplaceAttachmentOnSelectedEntry(name string, content []byte) er
 			return ErrAttachmentNotFound
 		}
 		model.Entries[i].Attachments[name] = append([]byte(nil), content...)
-		session.Replace(model)
+		if err := replaceEdit(session, revision, model); err != nil {
+			return err
+		}
 		return s.markDirtyAndAutoSave()
 	}
 
@@ -1752,7 +1844,7 @@ func (s *State) DeleteAttachmentFromSelectedEntry(name string) error {
 		return fmt.Errorf("session is not mutable")
 	}
 
-	model, err := session.Current()
+	model, revision, err := snapshotEdit(session)
 	if err != nil {
 		return err
 	}
@@ -1768,7 +1860,9 @@ func (s *State) DeleteAttachmentFromSelectedEntry(name string) error {
 		if len(model.Entries[i].Attachments) == 0 {
 			model.Entries[i].Attachments = nil
 		}
-		session.Replace(model)
+		if err := replaceEdit(session, revision, model); err != nil {
+			return err
+		}
 		return s.markDirtyAndAutoSave()
 	}
 

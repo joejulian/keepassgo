@@ -1367,11 +1367,11 @@ func (u *ui) quickUnlockPanel(gtx layout.Context) layout.Dimensions {
 					u.theme,
 					"Last 3 Password Characters",
 					"One incorrect attempt ends Quick Unlock and requires the full master key.",
-					&u.quickUnlockSuffix,
+					u.quickUnlockSuffix,
 					true,
 				)(gtx)
 				if u.requestQuickUnlockFocus {
-					gtx.Execute(key.FocusCmd{Tag: &u.quickUnlockSuffix})
+					gtx.Execute(key.FocusCmd{Tag: u.quickUnlockSuffix})
 					gtx.Execute(op.InvalidateCmd{})
 					u.requestQuickUnlockFocus = false
 				}

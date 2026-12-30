@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"gioui.org/io/input"
 	"gioui.org/io/key"
 	"gioui.org/layout"
 	"gioui.org/op"
@@ -1802,10 +1803,19 @@ func TestUILifecycleActionsCreateSaveOpenLockAndUnlockLocalVault(t *testing.T) {
 func TestUICreateVaultUsesSelectedSecuritySettings(t *testing.T) {
 	t.Parallel()
 
-	u := newUIWithSession("desktop", &session.Manager{})
-	u.securityCipher.SetText(vault.CipherAES256)
-	u.securityKDF.SetText(vault.KDFAES)
-	u.masterPassword.SetText("correct horse battery staple")
+	u := newUIWithState("desktop", &session.Manager{}, defaultStatePaths(t.TempDir()))
+	gtx := layout.Context{Ops: new(op.Ops)}
+	u.openSecuritySettings.Click()
+	u.handleHeaderAndDialogClicks(gtx)
+	u.settingsCipher.SetText(vault.CipherAES256)
+	u.settingsKDF.SetText(vault.KDFAES)
+	u.saveSecuritySettings.Click()
+	u.handleHeaderAndDialogClicks(gtx)
+	if u.securityDialogOpen || u.state.ErrorMessage != "" {
+		t.Fatalf("Save Settings before Create Vault: open=%t, error=%q; want closed without error", u.securityDialogOpen, u.state.ErrorMessage)
+	}
+	key := vault.MasterKey{Password: "Bellagio night shift"}
+	u.masterPassword.SetText(key.Password)
 
 	if err := u.createVaultAction(); err != nil {
 		t.Fatalf("createVaultAction() error = %v", err)
@@ -1818,7 +1828,7 @@ func TestUICreateVaultUsesSelectedSecuritySettings(t *testing.T) {
 	}
 
 	var reopened session.Manager
-	if err := reopened.Open(path, vault.MasterKey{Password: "correct horse battery staple"}); err != nil {
+	if err := reopened.Open(path, key); err != nil {
 		t.Fatalf("Open() error = %v", err)
 	}
 	got := reopened.SecuritySettings()
@@ -1841,8 +1851,9 @@ func TestUISaveSecuritySettingsUpdatesExistingVault(t *testing.T) {
 	if err := u.createVaultAction(); err != nil {
 		t.Fatalf("createVaultAction() error = %v", err)
 	}
-	u.securityCipher.SetText(vault.CipherAES256)
-	u.securityKDF.SetText(vault.KDFAES)
+	u.loadSettingsDraft()
+	u.settingsCipher.SetText(vault.CipherAES256)
+	u.settingsKDF.SetText(vault.KDFAES)
 	if err := u.saveSecuritySettingsAction(); err != nil {
 		t.Fatalf("saveSecuritySettingsAction() error = %v", err)
 	}
@@ -1932,7 +1943,6 @@ func TestUIPreferencesSaveLeavesOpenedKDBX41SecurityUnchanged(t *testing.T) {
 		SettingsPath:      filepath.Join(dir, "settings.json"),
 		UIPreferencesPath: filepath.Join(dir, "ui-preferences.json"),
 	})
-	u.loadSecuritySettingsFromSession()
 	u.loadSettingsDraft()
 	u.settingsDenseLayout.Value = true
 	if err := u.saveSecuritySettingsAction(); err != nil {
@@ -5307,6 +5317,68 @@ func TestUIApprovalDialogVisibleForPendingRequest(t *testing.T) {
 	}
 }
 
+func TestUILockedApprovalOnlyOffersOneTimeDecisions(t *testing.T) {
+	sess := &uiSession{model: vault.Model{Entries: []vault.Entry{{ID: "linus", Title: "Bellagio route"}}}}
+	u := newUIWithState("desktop", sess, statePaths{})
+	manager := &mainStubApprovalManager{pending: []apiapproval.Request{{ID: "bellagio-approval", Operation: apitokens.OperationManageVault}}}
+	u.state.Approvals = manager
+
+	var router input.Router
+	var ops op.Ops
+	labels := func() []string {
+		ops.Reset()
+		u.approvalDialogContent(layout.Context{
+			Ops: &ops, Source: router.Source(),
+			Constraints: layout.Exact(image.Pt(900, 900)),
+			Metric:      unit.Metric{PxPerDp: 1, PxPerSp: 1},
+		})
+		router.Frame(&ops)
+		var out []string
+		for _, node := range router.AppendSemantics(nil) {
+			out = append(out, node.Desc.Label)
+		}
+		return out
+	}
+	for _, label := range []string{"Allow Permanently", "Deny Permanently"} {
+		if !slices.Contains(labels(), label) {
+			t.Errorf("unlocked Bellagio approval did not expose %q", label)
+		}
+	}
+	u.allowApprovalPermanent.Click()
+	u.denyApprovalPermanent.Click()
+	sess.locked = true
+	lockedLabels := labels()
+	for _, label := range []string{"Allow Permanently", "Deny Permanently"} {
+		if slices.Contains(lockedLabels, label) {
+			t.Errorf("locked Bellagio approval exposed %q", label)
+		}
+	}
+	for _, label := range []string{"Allow Once", "Deny Once", "Cancel"} {
+		if !slices.Contains(lockedLabels, label) {
+			t.Errorf("locked Bellagio approval hid %q", label)
+		}
+	}
+	u.handleApprovalClicks(layout.Context{})
+	if manager.lastOutcome != "" || u.state.StatusMessage != "" {
+		t.Errorf("queued permanent clicks while locked: outcome=%q, status=%q; want no dispatch or success", manager.lastOutcome, u.state.StatusMessage)
+	}
+	u.allowApprovalOnce.Click()
+	u.handleApprovalClicks(layout.Context{})
+	if manager.lastOutcome != apiapproval.OutcomeAllowOnce {
+		t.Errorf("locked Allow Once dispatched %q, want Allow Once", manager.lastOutcome)
+	}
+	u.denyApprovalOnce.Click()
+	u.handleApprovalClicks(layout.Context{})
+	if manager.lastOutcome != apiapproval.OutcomeDenyOnce {
+		t.Errorf("locked Deny Once dispatched %q, want Deny Once", manager.lastOutcome)
+	}
+	sess.locked = false
+	u.handleApprovalClicks(layout.Context{})
+	if manager.lastOutcome != apiapproval.OutcomeDenyOnce {
+		t.Errorf("unlock replayed a discarded permanent click: outcome=%q", manager.lastOutcome)
+	}
+}
+
 func TestUIApprovalButtonsResolveAllOutcomes(t *testing.T) {
 	t.Parallel()
 
@@ -6063,7 +6135,9 @@ func TestUISyncDefaultsPersistInSettings(t *testing.T) {
 	})
 	first.syncDefaultSourceMode = syncSourceRemote
 	first.syncDefaultDirection = syncDirectionPush
-	first.saveSettings()
+	if err := first.saveSettings(first.currentSettings()); err != nil {
+		t.Fatal(err)
+	}
 
 	second := newUIWithSession("desktop", &session.Manager{}, statePaths{
 		SettingsPath: configPath,
@@ -6090,7 +6164,9 @@ func TestUIRemoteAutosavePersistsInSettings(t *testing.T) {
 	})
 	first.autoSaveRemote = true
 	first.state.AutoSaveRemote = true
-	first.saveSettings()
+	if err := first.saveSettings(first.currentSettings()); err != nil {
+		t.Fatal(err)
+	}
 
 	second := newUIWithSession("desktop", &session.Manager{}, statePaths{
 		SettingsPath: configPath,
@@ -6116,7 +6192,9 @@ func TestUIDebugHeaderBoundsPersistInSettings(t *testing.T) {
 		SettingsPath: configPath,
 	})
 	first.debugLogHeaderBounds = true
-	first.saveSettings()
+	if err := first.saveSettings(first.currentSettings()); err != nil {
+		t.Fatal(err)
+	}
 
 	second := newUIWithSession("phone", &session.Manager{}, statePaths{
 		SettingsPath: configPath,
@@ -6198,11 +6276,12 @@ func TestUISaveSecuritySettingsPersistsSyncDefaults(t *testing.T) {
 	if err := u.createVaultAction(); err != nil {
 		t.Fatalf("createVaultAction() error = %v", err)
 	}
-	u.securityCipher.SetText(vault.CipherAES256)
-	u.securityKDF.SetText(vault.KDFAES)
 	u.loadSettingsDraft()
-	u.settingsDraft.Sync.SourceDefault = syncSourceRemote
-	u.settingsDraft.Sync.DirectionDefault = syncDirectionPush
+	u.settingsCipher.SetText(vault.CipherAES256)
+	u.settingsKDF.SetText(vault.KDFAES)
+	u.showSettingsSyncRemote.Click()
+	u.showSettingsSyncPush.Click()
+	u.handleSettingsSyncDefaultClicks(layout.Context{Ops: new(op.Ops)})
 	u.settingsAutoSaveRemote.Value = true
 
 	if err := u.saveSecuritySettingsAction(); err != nil {
@@ -6242,9 +6321,9 @@ func TestUISaveSecuritySettingsPersistsDebugHeaderBounds(t *testing.T) {
 	if err := u.createVaultAction(); err != nil {
 		t.Fatalf("createVaultAction() error = %v", err)
 	}
-	u.securityCipher.SetText(vault.CipherAES256)
-	u.securityKDF.SetText(vault.KDFAES)
 	u.loadSettingsDraft()
+	u.settingsCipher.SetText(vault.CipherAES256)
+	u.settingsKDF.SetText(vault.KDFAES)
 	u.settingsDebugHeaderBounds.Value = true
 
 	if err := u.saveSecuritySettingsAction(); err != nil {

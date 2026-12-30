@@ -81,10 +81,7 @@ func run(w *app.Window, mode string, paths statePaths, grpcAddr string) error {
 		ui.state.AuditLog = ui.auditLog
 		ui.grpcAddress = host.Address()
 		ui.state.Approvals = &uiApprovalManager{server: host.Server()}
-		host.Server().SetChangeNotifier(func() {
-			ui.state.Dirty = true
-			ui.invalidate()
-		})
+		host.Server().SetChangeNotifier(ui.noteHostedChange)
 		host.Server().ApprovalBroker().SetChangeNotifier(ui.invalidate)
 		defer func() { _ = host.Stop() }()
 	}
@@ -102,6 +99,20 @@ func run(w *app.Window, mode string, paths statePaths, grpcAddr string) error {
 			platform.ProcessClipboardWrites(gtx, ui.clipboardWriter)
 			e.Frame(gtx.Ops)
 		}
+	}
+}
+
+// Hosted callbacks publish a notification; only the UI thread owns Dirty.
+func (u *ui) noteHostedChange() {
+	u.hostedChangePending.Store(true)
+	if u.invalidate != nil {
+		u.invalidate()
+	}
+}
+
+func (u *ui) consumeHostedChange() {
+	if u.hostedChangePending.Swap(false) {
+		u.state.Dirty = true
 	}
 }
 

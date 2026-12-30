@@ -22,6 +22,11 @@ var (
 
 type Outcome string
 
+// IsPermanent reports whether the decision needs a persisted policy rule.
+func (o Outcome) IsPermanent() bool {
+	return o == OutcomeAllowPermanent || o == OutcomeDenyPermanent
+}
+
 // Action identifies the user-visible purpose of an authorization request.
 // It is presentation metadata and never becomes part of a permanent policy.
 type Action string

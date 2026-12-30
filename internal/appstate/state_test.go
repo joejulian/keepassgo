@@ -1,7 +1,10 @@
 package appstate
 
 import (
+	"bytes"
 	"errors"
+	"io"
+	"net/http"
 	"slices"
 	"testing"
 	"time"
@@ -13,6 +16,128 @@ import (
 	"git.julianfamily.org/keepassgo/internal/vault"
 	"git.julianfamily.org/keepassgo/internal/webdav"
 )
+
+type autosaveRoundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f autosaveRoundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+type editSnapshotHook struct {
+	*session.Manager
+	afterSnapshot func(vault.Model, session.MutationRevision) error
+}
+
+func (s *editSnapshotHook) MutationSnapshot() (vault.Model, session.MutationRevision, error) {
+	model, revision, err := s.Manager.MutationSnapshot()
+	if err == nil && s.afterSnapshot != nil {
+		hook := s.afterSnapshot
+		s.afterSnapshot = nil
+		err = hook(model.Clone(), revision)
+	}
+	return model, revision, err
+}
+
+func TestCreateGroupDoesNotOverwriteConcurrentPermanentApproval(t *testing.T) {
+	manager := new(session.Manager)
+	if err := manager.Create(vault.Model{}, vault.MasterKey{Password: "Bellagio rehearsal"}); err != nil {
+		t.Fatal(err)
+	}
+	state := State{Session: manager}
+	token, _, err := state.IssueAPIToken("Linus", "Bellagio browser", nil, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	state.Dirty = false
+	state.Session = &editSnapshotHook{Manager: manager, afterSnapshot: func(current vault.Model, revision session.MutationRevision) error {
+		token.Policies = append(token.Policies, apitokens.PolicyRule{
+			Effect: apitokens.EffectAllow, Operation: apitokens.OperationListEntries,
+			Resource: apitokens.Resource{Kind: apitokens.ResourceGroup, Path: []string{"Root", "Crew"}},
+		})
+		if err := apitokens.Upsert(&current, token); err != nil {
+			return err
+		}
+		_, _, err := manager.CommitMutation(revision, current)
+		return err
+	}}
+	if err := state.CreateGroup("Lookouts"); !errors.Is(err, session.ErrVaultSelectionChanged) || state.Dirty {
+		t.Errorf("CreateGroup after permanent approval = %v, dirty=%t; want conflict with no group write", err, state.Dirty)
+	}
+	if err := state.CreateGroup("Lookouts"); err != nil {
+		t.Fatalf("CreateGroup retry on the current revision: %v", err)
+	}
+	current, err := manager.Current()
+	if err != nil {
+		t.Fatal(err)
+	}
+	retained, err := apitokens.Find(current, token.ID)
+	if err != nil || len(retained.Policies) != 1 {
+		t.Errorf("Linus token after CreateGroup retry = %d rules, %v; want permanent rule retained", len(retained.Policies), err)
+	}
+}
+
+func TestRemoteEntryAutosaveConflictDoesNotUnlockOrRestore(t *testing.T) {
+	key := vault.MasterKey{Password: "Bellagio rehearsal"}
+	config, err := vault.NewSecurityConfig(vault.SecuritySettings{Cipher: vault.CipherAES256, KDF: vault.KDFAES})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var image bytes.Buffer
+	initial := vault.Model{Entries: []vault.Entry{{ID: "linus", Title: "Linus's blueprint"}}}
+	if err := vault.SaveKDBXWithConfigAndKey(&image, initial, key, config); err != nil {
+		t.Fatal(err)
+	}
+	var manager session.Manager
+	gets := 0
+	client := webdav.Client{BaseURL: "https://bellagio.example.invalid", HTTPClient: &http.Client{
+		Transport: autosaveRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+			if r.Method != http.MethodGet {
+				t.Error("stale Bellagio edit attempted a PUT")
+				return nil, errors.New("unexpected PUT")
+			}
+			headers := make(http.Header)
+			gets++
+			if gets == 2 {
+				locked := make(chan error, 1)
+				go func() { locked <- manager.QuickLock() }()
+				select {
+				case err := <-locked:
+					if err != nil {
+						return nil, err
+					}
+				case <-time.After(5 * time.Second):
+					return nil, errors.New("Bellagio verification blocked Quick Lock")
+				}
+				headers.Set("ETag", `"bellagio-v1"`)
+			}
+			return &http.Response{StatusCode: http.StatusOK, Header: headers, Body: io.NopCloser(bytes.NewReader(image.Bytes()))}, nil
+		}),
+	}}
+	if err := manager.OpenRemote(client, "bellagio.kdbx", key); err != nil {
+		t.Fatal(err)
+	}
+	// A pending cipher change requires verifying the GET-only ETag at save.
+	_, selection := manager.SecuritySettingsSnapshot()
+	if _, err := manager.SaveSecuritySettings(selection, vault.SecuritySettings{Cipher: vault.CipherChaCha20}, false); err != nil {
+		t.Fatal(err)
+	}
+	model, err := manager.Current()
+	if err != nil || len(model.Entries) != 1 {
+		t.Fatalf("initial Bellagio model: entries=%d, err=%v", len(model.Entries), err)
+	}
+	draft := model.Entries[0]
+	draft.Title = "Linus's revised blueprint"
+	state := State{Session: &manager, AutoSaveRemote: true, Dirty: true}
+	if err := state.UpsertEntry(draft); !errors.Is(err, session.ErrVaultSelectionChanged) || !manager.QuickUnlockAvailable() || !state.Dirty {
+		t.Errorf("stale autosave: err=%v, quick-lock=%t, dirty=%t; want selection conflict, locked and dirty",
+			err, manager.QuickUnlockAvailable(), state.Dirty)
+	}
+	if err := manager.QuickUnlock(); err != nil {
+		t.Fatal(err)
+	}
+	model, err = manager.Current()
+	if err != nil || len(model.Entries) != 1 || model.Entries[0].Title != "Linus's blueprint" {
+		t.Errorf("Quick Unlock after rejected autosave did not preserve the original Bellagio entry: %v", err)
+	}
+}
 
 func TestVisibleEntriesFollowsCurrentPathWithoutSearch(t *testing.T) {
 	t.Parallel()
@@ -181,6 +306,69 @@ func TestIssueRotateDisableRevokeAndDeleteAPIToken(t *testing.T) {
 	}
 	if events[4].TokenName != "CLI" || events[4].ClientName != "grpc-cli" {
 		t.Fatalf("issued audit event = %#v, want CLI/grpc-cli metadata", events[4])
+	}
+}
+
+func TestTokenMutationDoesNotOverwriteConcurrentPermanentApproval(t *testing.T) {
+	manager := new(session.Manager)
+	if err := manager.Create(vault.Model{}, vault.MasterKey{Password: "Bellagio rehearsal"}); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 3, 29, 12, 0, 0, 0, time.UTC)
+	state := State{Session: manager, AuditLog: apiaudit.New(10)}
+	existing, _, err := state.IssueAPIToken("Linus", "Bellagio browser", nil, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := state.mutateAPITokens(apiaudit.EventTokenIssued, "issued API token", func(staged *vault.Model) (tokenMutationResult, error) {
+		// Commit the rule after the editor snapshot but before its issuance.
+		current, rev, err := manager.MutationSnapshot()
+		if err != nil {
+			return tokenMutationResult{}, err
+		}
+		token, err := apitokens.Find(current, existing.ID)
+		if err != nil {
+			return tokenMutationResult{}, err
+		}
+		token.Policies = append(token.Policies, apitokens.PolicyRule{
+			Effect: apitokens.EffectAllow, Operation: apitokens.OperationListEntries,
+			Resource: apitokens.Resource{Kind: apitokens.ResourceGroup, Path: []string{"Root", "Bellagio"}},
+		})
+		if err := apitokens.Upsert(&current, token); err != nil {
+			return tokenMutationResult{}, err
+		}
+		if _, _, err := manager.CommitMutation(rev, current); err != nil {
+			return tokenMutationResult{}, err
+		}
+		newToken, secret, err := apitokens.Issue("Rusty", "Mirage browser", nil, now)
+		if err != nil {
+			return tokenMutationResult{}, err
+		}
+		return tokenMutationResult{token: newToken, secret: secret}, apitokens.Upsert(staged, newToken)
+	})
+	if !errors.Is(err, session.ErrVaultSelectionChanged) || result.applied || result.secret != "" {
+		t.Errorf("stale issuance = %v, applied=%t, returned secret=%t; want rejection without issuance", err, result.applied, result.secret != "")
+	}
+	tokens, err := state.APITokens()
+	if err != nil || len(tokens) != 1 || len(tokens[0].Policies) != 1 {
+		t.Fatalf("tokens after stale issuance: count=%d, err=%v; want only the earlier token with its permanent rule", len(tokens), err)
+	}
+	if got := len(state.AuditLog.Events()); got != 1 {
+		t.Errorf("audit events after stale issuance = %d, want only the earlier issuance", got)
+	}
+	token, secret, err := state.IssueAPITokenWithOptions(APITokenIssueOptions{Name: "Rusty", ClientName: "Mirage browser", Disabled: true}, now)
+	if err != nil || !token.Disabled || secret == "" {
+		t.Errorf("retry issuance = %v, disabled=%t, returned secret=%t; want one disabled issuance", err, token.Disabled, secret != "")
+	}
+	if events := state.AuditLog.Events(); len(events) != 2 || events[0].Type != apiaudit.EventTokenIssued || events[0].TokenID != token.ID {
+		t.Error("retry did not record exactly one audit event for the newly issued token")
+	}
+	current, err := manager.Current()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if retained, err := apitokens.Find(current, existing.ID); err != nil || len(retained.Policies) != 1 {
+		t.Errorf("existing Bellagio token after retry = %d rules, err=%v; want its permanent rule retained", len(retained.Policies), err)
 	}
 }
 

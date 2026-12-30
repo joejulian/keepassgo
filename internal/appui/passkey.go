@@ -16,6 +16,7 @@ import (
 	"gioui.org/widget/material"
 	"git.julianfamily.org/keepassgo/internal/passkey"
 	"git.julianfamily.org/keepassgo/internal/session"
+	"git.julianfamily.org/keepassgo/internal/vault"
 	"git.julianfamily.org/keepassgo/internal/webauthn"
 )
 
@@ -41,10 +42,13 @@ const (
 )
 
 type pendingPasskeyFlow struct {
-	kind       passkeyFlowKind
-	ceremony   webauthn.Ceremony
-	enrollment passkey.Enrollment
-	path       string
+	kind        passkeyFlowKind
+	ceremony    webauthn.Ceremony
+	enrollment  passkey.Enrollment
+	path        string
+	selection   session.VaultSelection
+	uiSelection uint64
+	encoded     []byte
 }
 
 func (u *ui) refreshPasskeyAvailability() {
@@ -115,13 +119,20 @@ func (u *ui) startPasskeyUnlockAction() {
 	}
 
 	manager, managerOK := u.state.Session.(*session.Manager)
-	if managerOK && manager.HasVault() && manager.IsLocked() {
-		options, err := u.state.PasskeyUnlockOptions()
+	if !managerOK {
+		u.state.ErrorMessage = "The current vault session does not support passkey unlock."
+		return
+	}
+	encoded, selection := manager.PasswordUnlockSnapshot()
+	flow := pendingPasskeyFlow{selection: selection, uiSelection: u.vaultSelectionGeneration}
+	if manager.HasVault() && manager.IsLocked() {
+		options, err := vault.PasskeyUnlockOptions(bytes.NewReader(encoded))
 		if err != nil {
 			u.state.ErrorMessage = u.describeActionError("unlock vault with passkey", err)
 			return
 		}
-		u.beginPasskeyAuthentication(passkeyFlowUnlockCurrent, options, "")
+		flow.kind, flow.encoded = passkeyFlowUnlockCurrent, encoded
+		u.beginPasskeyAuthentication(flow, options)
 		return
 	}
 
@@ -139,16 +150,18 @@ func (u *ui) startPasskeyUnlockAction() {
 		u.state.ErrorMessage = u.describeActionError("unlock vault with passkey", err)
 		return
 	}
-	u.beginPasskeyAuthentication(passkeyFlowOpenLocal, options, path)
+	flow.kind, flow.path = passkeyFlowOpenLocal, path
+	u.beginPasskeyAuthentication(flow, options)
 }
 
-func (u *ui) beginPasskeyAuthentication(kind passkeyFlowKind, options []passkey.Enrollment, path string) {
+func (u *ui) beginPasskeyAuthentication(flow pendingPasskeyFlow, options []passkey.Enrollment) {
 	ceremony, err := webauthn.NewAuthentication(options, rand.Reader)
 	if err != nil {
 		u.state.ErrorMessage = u.describeActionError("unlock vault with passkey", err)
 		return
 	}
-	u.passkeyFlow = pendingPasskeyFlow{kind: kind, ceremony: ceremony, path: path}
+	flow.ceremony = ceremony
+	u.passkeyFlow = flow
 	if err := u.passkeyBridge.RequestPasskeyGet(ceremony.RequestJSON); err != nil {
 		u.clearPasskeyFlow()
 		u.state.ErrorMessage = u.describeActionError("unlock vault with passkey", err)
@@ -282,8 +295,7 @@ func (u *ui) removePasskeyAction(enrollment passkey.Enrollment) {
 }
 
 func (u *ui) completePasskeyUnlock(result webauthn.Result) {
-	kind := u.passkeyFlow.kind
-	path := u.passkeyFlow.path
+	flow := u.passkeyFlow
 	credentialID := slices.Clone(result.CredentialID)
 	prfOutput := slices.Clone(result.PRFOutput)
 	clear(result.PRFOutput)
@@ -295,36 +307,35 @@ func (u *ui) completePasskeyUnlock(result webauthn.Result) {
 		u.state.ErrorMessage = "The current vault session does not support passkey unlock."
 		return
 	}
-	if kind == passkeyFlowOpenLocal {
-		u.openLocalVaultWithPasskey(manager, path, credentialID, prfOutput)
+	if flow.kind == passkeyFlowOpenLocal {
+		u.openLocalVaultWithPasskey(manager, flow, credentialID, prfOutput)
 		return
 	}
-	u.unlockCurrentVaultWithPasskey(manager, credentialID, prfOutput)
+	u.unlockCurrentVaultWithPasskey(manager, flow, credentialID, prfOutput)
 }
 
-func (u *ui) unlockCurrentVaultWithPasskey(manager *session.Manager, credentialID, prfOutput []byte) {
-	encoded := manager.EncodedBytes()
+func (u *ui) unlockCurrentVaultWithPasskey(manager *session.Manager, flow pendingPasskeyFlow, credentialID, prfOutput []byte) {
 	u.runBackgroundAction("unlock vault with passkey", func() (func() error, error) {
 		defer clear(prfOutput)
-		prepared, err := session.PreparePasskeyUnlock(encoded, credentialID, prfOutput)
+		prepared, err := session.PreparePasskeyUnlock(flow.encoded, credentialID, prfOutput)
 		if err != nil {
 			return nil, err
 		}
 		return func() error {
-			if u.state.Session != manager {
+			if u.state.Session != manager || !manager.ApplyPreparedLockedUnlock(flow.selection, flow.encoded, prepared) {
 				return errors.New("the selected vault changed during passkey unlock")
 			}
-			manager.ApplyPreparedUnlock(prepared)
+			u.settingsVaultSelectionChanged()
 			u.consumeSessionWarning()
 			u.resetPasswordPeek()
 			u.adoptStateCurrentPath()
-			u.loadSecuritySettingsFromSession()
 			return u.finishOpeningVault()
 		}, nil
 	})
 }
 
-func (u *ui) openLocalVaultWithPasskey(manager *session.Manager, path string, credentialID, prfOutput []byte) {
+func (u *ui) openLocalVaultWithPasskey(manager *session.Manager, flow pendingPasskeyFlow, credentialID, prfOutput []byte) {
+	path := flow.path
 	u.lastLifecycleAction = "open vault"
 	u.runBackgroundAction("open vault with passkey", func() (func() error, error) {
 		defer clear(prfOutput)
@@ -333,10 +344,13 @@ func (u *ui) openLocalVaultWithPasskey(manager *session.Manager, path string, cr
 			return nil, err
 		}
 		return func() error {
-			if u.state.Session != manager {
+			if u.state.Session != manager || u.vaultSelectionGeneration != flow.uiSelection || strings.TrimSpace(u.vaultPath.Text()) != path {
 				return errors.New("the selected vault changed during passkey unlock")
 			}
-			manager.ApplyPreparedLocalOpen(prepared)
+			if err := manager.ApplyPreparedLocalPasskeyOpen(flow.selection, prepared); err != nil {
+				return err
+			}
+			u.settingsVaultSelectionChanged()
 			u.consumeSessionWarning()
 			u.noteRecentVault(path)
 			u.resetPasswordPeek()
@@ -346,7 +360,6 @@ func (u *ui) openLocalVaultWithPasskey(manager *session.Manager, path string, cr
 			if err := u.synchronizeSelectedRemoteBindingOnOpen(); err != nil {
 				u.showStatusMessage("Remote sync on open failed: " + err.Error())
 			}
-			u.loadSecuritySettingsFromSession()
 			if err := u.finishOpeningVault(); err != nil {
 				return err
 			}
