@@ -75,7 +75,7 @@ func (u *ui) syncDiagnosticBinding() (appstate.RemoteBinding, bool) {
 		LocalVaultPath:    record.LocalVaultPath,
 		RemoteProfileID:   record.RemoteProfileID,
 		CredentialEntryID: record.CredentialEntryID,
-		SyncMode:          normalizeUISyncMode(record.SyncMode),
+		SyncMode:          normalizeUISyncMode(appstate.SyncMode(record.SyncMode)),
 	}, true
 }
 
