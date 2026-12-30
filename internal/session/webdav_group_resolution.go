@@ -4,6 +4,7 @@ import (
 	"errors"
 	"slices"
 
+	"git.julianfamily.org/keepassgo/internal/apitokens"
 	"git.julianfamily.org/keepassgo/internal/vault"
 	"git.julianfamily.org/keepassgo/internal/webdav"
 )
@@ -60,6 +61,9 @@ func diagnosticCollisionDisplay(result WebDAVGroupDiagnostic) (vault.GroupPathCo
 }
 
 func (m *Manager) resolvedWebDAVGroupModels(local, peer vault.Model, display vault.GroupPathCollisionDisplay, choice vault.GroupConflictChoice) (vault.Model, vault.Model, error) {
+	if hasGroupResolutionPolicy(local) || hasGroupResolutionPolicy(peer) {
+		return vault.Model{}, vault.Model{}, ErrGroupResolutionUnavailable
+	}
 	local, err := vault.ResolveGroupConflict(local, peer, display, choice)
 	if err != nil {
 		return vault.Model{}, vault.Model{}, err
@@ -80,70 +84,97 @@ func (m *Manager) resolvedWebDAVGroupModels(local, peer vault.Model, display vau
 	return merged, local, nil
 }
 
+// A group policy follows names, not the folder UUID. Reassigning even a
+// single path can grant a remote credential to an existing token.
+func hasGroupResolutionPolicy(model vault.Model) bool {
+	tokens, err := apitokens.Entries(model)
+	if err != nil {
+		return true
+	}
+	for _, token := range tokens {
+		for _, rule := range token.Policies {
+			if rule.Resource.Kind == apitokens.ResourceGroup {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // ResolveWebDAVGroupConflict applies an explicitly reviewed folder choice.
 // No writes occur unless both the local revision and remote ETag still match.
 func (m *Manager) ResolveWebDAVGroupConflict(
 	revision MutationRevision, client webdav.Client, path string,
 	diagnostic WebDAVGroupDiagnostic, choice vault.GroupConflictChoice,
 ) error {
+	_, err := m.ResolveWebDAVGroupConflictWithRevision(revision, client, path, diagnostic, choice)
+	return err
+}
+
+// ResolveWebDAVGroupConflictWithRevision includes the committed revision so
+// callers can distinguish a successful write from a subsequently edited vault.
+func (m *Manager) ResolveWebDAVGroupConflictWithRevision(
+	revision MutationRevision, client webdav.Client, path string,
+	diagnostic WebDAVGroupDiagnostic, choice vault.GroupConflictChoice,
+) (MutationRevision, error) {
 	snapshot := m.SnapshotForSynchronization()
 	if snapshot.SyncDiagnosticRevision() != revision || diagnostic.revision != revision ||
 		snapshot.locked || !diagnostic.HasStrongRemoteVersion() {
-		return ErrVaultSelectionChanged
+		return MutationRevision{}, ErrVaultSelectionChanged
 	}
 	client, ok := diagnosticWebDAVClient(client, path)
 	if !ok || diagnostic.remoteTarget != diagnosticWebDAVTarget(client, path) {
-		return ErrGroupResolutionUnavailable
+		return MutationRevision{}, ErrGroupResolutionUnavailable
 	}
 	display, ok := diagnosticCollisionDisplay(diagnostic)
 	if !ok {
-		return ErrGroupResolutionUnavailable
+		return MutationRevision{}, ErrGroupResolutionUnavailable
 	}
 	localPath, checkCache, err := snapshot.prepareRemoteBindingCacheCheck()
 	if err != nil {
 		if errors.Is(err, ErrVaultSelectionChanged) {
-			return ErrVaultSelectionChanged
+			return MutationRevision{}, ErrVaultSelectionChanged
 		}
-		return ErrGroupResolutionUnavailable
+		return MutationRevision{}, ErrGroupResolutionUnavailable
 	}
 	peer, config, version, err := loadRemoteSource(client, path, snapshot.key)
 	if err != nil {
-		return ErrGroupResolutionUnavailable
+		return MutationRevision{}, ErrGroupResolutionUnavailable
 	}
 	if !diagnostic.MatchesRemoteVersion(version) {
-		return webdav.ErrConflict
+		return MutationRevision{}, webdav.ErrConflict
 	}
 	local, err := snapshot.currentModelForPersistence()
 	if err != nil {
-		return ErrGroupResolutionUnavailable
+		return MutationRevision{}, ErrGroupResolutionUnavailable
 	}
 	peer = normalizeUnderRoot(peer, snapshot.vaultRoot)
 	preview := vault.PreviewGroupConflict(local, peer, display)
 	if (choice == vault.GroupConflictKeepBoth && (preview.KeepBothName == "" || preview.KeepBothName != diagnostic.Resolution.KeepBothName)) ||
 		(choice == vault.GroupConflictMerge && (!preview.CanMerge || !diagnostic.Resolution.CanMerge)) {
-		return ErrGroupResolutionUnavailable
+		return MutationRevision{}, ErrGroupResolutionUnavailable
 	}
 	merged, current, err := snapshot.resolvedWebDAVGroupModels(local, peer, display, choice)
 	if err != nil {
-		return ErrGroupResolutionUnavailable
+		return MutationRevision{}, ErrGroupResolutionUnavailable
 	}
 	write, err := snapshot.prepareMergedRemoteBindingWrite(client, path, localPath, checkCache, merged, current, config, version)
 	if err != nil {
-		return ErrGroupResolutionUnavailable
+		return MutationRevision{}, ErrGroupResolutionUnavailable
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.locked || m.mutationRevision() != revision {
-		return ErrVaultSelectionChanged
+		return MutationRevision{}, ErrVaultSelectionChanged
 	}
 	err = m.applyPreparedSynchronization(PreparedSynchronization{snapshot: snapshot, write: write})
-	for _, safe := range []error{ErrVaultSelectionChanged, webdav.ErrConflict, ErrRemoteSyncCacheUpdate} {
+	for _, safe := range []error{ErrRemoteSyncCacheUpdate, ErrVaultSelectionChanged, webdav.ErrConflict} {
 		if errors.Is(err, safe) {
-			return safe
+			return MutationRevision{}, safe
 		}
 	}
 	if err != nil {
-		return ErrGroupResolutionUnavailable
+		return MutationRevision{}, ErrGroupResolutionUnavailable
 	}
-	return nil
+	return m.mutationRevision(), nil
 }

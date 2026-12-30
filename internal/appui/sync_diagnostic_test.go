@@ -60,3 +60,14 @@ func TestRemoteSyncOnOpenStillReportsOtherFailures(t *testing.T) {
 		t.Errorf("StatusMessage = %q, want nonfatal WebDAV unavailable notice", got)
 	}
 }
+
+func TestBackgroundOpenPreservesFolderConflict(t *testing.T) {
+	u := newUIWithState("desktop", new(session.Manager), defaultStatePaths(t.TempDir()))
+	u.applyBackgroundResult(backgroundActionResult{label: "open vault", apply: func() error {
+		u.showRemoteSyncOnOpenError(vault.ErrGroupIdentityConflict)
+		return nil
+	}})
+	if got := u.state.ErrorMessage; got != syncGroupConflictMessage {
+		t.Errorf("background Open conflict banner = %q, want %q", got, syncGroupConflictMessage)
+	}
+}

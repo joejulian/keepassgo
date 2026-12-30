@@ -11,6 +11,7 @@ import (
 	"gioui.org/widget"
 	"gioui.org/widget/material"
 	"git.julianfamily.org/keepassgo/internal/appstate"
+	"git.julianfamily.org/keepassgo/internal/clipboard"
 	"git.julianfamily.org/keepassgo/internal/session"
 	"git.julianfamily.org/keepassgo/internal/vault"
 	"git.julianfamily.org/keepassgo/internal/webdav"
@@ -38,7 +39,19 @@ type syncDiagnosticPanel struct {
 	merge      widget.Clickable
 	apply      widget.Clickable
 	back       widget.Clickable
-	applied    <-chan error
+	applied    <-chan syncResolutionResult
+}
+
+func (u *ui) diagnosticMatchesSavedTarget(profile vault.RemoteProfile) bool {
+	record, ok := u.boundRecentRemoteForLocalVault(u.vaultPath.Text())
+	return ok && record.BaseURL != "" && record.Path != "" &&
+		strings.TrimRight(strings.TrimSpace(record.BaseURL), "/") == strings.TrimRight(strings.TrimSpace(profile.BaseURL), "/") &&
+		strings.TrimLeft(strings.TrimSpace(record.Path), "/") == strings.TrimLeft(strings.TrimSpace(profile.Path), "/")
+}
+
+type syncResolutionResult struct {
+	revision session.MutationRevision
+	err      error
 }
 
 func (u *ui) showRemoteSyncOnOpenError(err error) {
@@ -89,6 +102,10 @@ func (u *ui) startSyncDiagnostic() {
 	resolved, err := binding.Resolve(model)
 	if err != nil {
 		u.state.ErrorMessage = "The saved WebDAV connection is incomplete. Open Sync settings and check the saved connection and sign-in entry."
+		return
+	}
+	if !u.diagnosticMatchesSavedTarget(resolved.Profile) {
+		u.state.ErrorMessage = "The saved WebDAV address changed. Review and save the intended address in Sync settings before checking the conflict."
 		return
 	}
 	client := webdav.Client{
@@ -150,7 +167,11 @@ func (u *ui) layoutSyncDiagnostic(gtx layout.Context) layout.Dimensions {
 	u.handleSyncResolutionClicks(gtx, p)
 	if p.copyReport.Clicked(gtx) && p.result.Report != "" && p.applied == nil {
 		p.status = "Redacted report copied."
-		if u.clipboardWriter == nil || u.clipboardWriter.WriteText(p.result.Report) != nil {
+		write := clipboard.WriteText
+		if u.clipboardWriter != nil {
+			write = u.clipboardWriter.WriteText
+		}
+		if write(p.result.Report) != nil {
 			p.status = "Couldn't copy the report to the clipboard."
 		}
 	}
@@ -286,11 +307,11 @@ func (u *ui) startSyncResolution(p *syncDiagnosticPanel) {
 		return
 	}
 	resolved, err := p.binding.Resolve(model)
-	if err != nil {
+	if err != nil || !u.diagnosticMatchesSavedTarget(resolved.Profile) {
 		p.status = "Check the saved WebDAV connection and sign-in entry in Sync settings."
 		return
 	}
-	done := make(chan error, 1)
+	done := make(chan syncResolutionResult, 1)
 	p.applied = done
 	client := webdav.Client{
 		BaseURL: resolved.Profile.BaseURL, Username: resolved.Credentials.Username, Password: resolved.Credentials.Password,
@@ -298,7 +319,8 @@ func (u *ui) startSyncResolution(p *syncDiagnosticPanel) {
 	manager, revision, diagnostic, choice := p.manager, p.revision, p.result, p.choice
 	path, invalidate := resolved.Profile.Path, u.invalidate
 	go func() {
-		done <- manager.ResolveWebDAVGroupConflict(revision, client, path, diagnostic, choice)
+		revision, err := manager.ResolveWebDAVGroupConflictWithRevision(revision, client, path, diagnostic, choice)
+		done <- syncResolutionResult{revision: revision, err: err}
 		if invalidate != nil {
 			invalidate()
 		}
@@ -307,19 +329,20 @@ func (u *ui) startSyncResolution(p *syncDiagnosticPanel) {
 
 func (u *ui) finishSyncResolution(p *syncDiagnosticPanel) bool {
 	select {
-	case err := <-p.applied:
+	case outcome := <-p.applied:
 		p.applied = nil
 		if u.state.Session != p.manager || u.vaultSelectionGeneration != p.generation || p.manager.IsLocked() {
 			u.syncDiagnostic = nil
 			return true
 		}
-		if err != nil {
+		if err := outcome.err; err != nil {
 			p.confirm = false
 			p.result.Resolution.KeepBothName = ""
 			p.result.Resolution.CanMerge = false
 			switch {
 			case errors.Is(err, session.ErrRemoteSyncCacheUpdate):
 				p.status = "WebDAV was updated, but the local vault couldn't be saved. Keep both copies and check Sync again before making more changes."
+				u.state.ErrorMessage = p.status
 			case errors.Is(err, webdav.ErrConflict), errors.Is(err, session.ErrVaultSelectionChanged):
 				p.status = "A vault changed after you reviewed the folders. Close this window, then check Sync again."
 			default:
@@ -328,8 +351,11 @@ func (u *ui) finishSyncResolution(p *syncDiagnosticPanel) bool {
 			return false
 		}
 		u.syncDiagnostic = nil
-		u.state.Dirty = false
 		u.state.ErrorMessage = ""
+		if p.manager.SyncDiagnosticIsCurrent(outcome.revision) {
+			u.state.Dirty = false
+		}
+		u.consumeHostedChange()
 		u.filter()
 		u.loadSelectedEntryIntoEditor()
 		u.syncAutofillCache()

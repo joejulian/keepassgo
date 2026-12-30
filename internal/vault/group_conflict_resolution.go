@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+
+	"github.com/tobischo/gokeepasslib/v3"
 )
 
 // GroupConflictChoice selects an explicit resolution for a group collision.
@@ -64,6 +66,14 @@ func prepareGroupKeepBoth(local, peer Model, display GroupPathCollisionDisplay) 
 		return Model{}, "", fmt.Errorf("group collision crosses lineages or touches a special group: %w", ErrGroupIdentityConflict)
 	}
 	if err := validateKeepBothBranches(local, peer, key); err != nil {
+		return Model{}, "", err
+	}
+	// Renaming stamps the new placement, but stale copies still have the
+	// original stamp. Reconciliation requires both stamps to order a move.
+	if local.groupRecords[key].location.IsZero() {
+		return Model{}, "", fmt.Errorf("stale placement of the local group cannot be ordered: %w", ErrGroupIdentityConflict)
+	}
+	if err := validateKeepBothEntries(local, peer); err != nil {
 		return Model{}, "", err
 	}
 	var fresh GroupPathCollisionDisplay
@@ -156,6 +166,43 @@ func validateKeepBothBranches(local, peer Model, key string) error {
 				if match.key != path || !match.location.Equal(group.location) || hasPreviousGroupParent(group) {
 					return fmt.Errorf("collision has ambiguous group ancestry: %w", ErrGroupIdentityConflict)
 				}
+			}
+		}
+	}
+	return nil
+}
+
+// validateKeepBothEntries checks the entire vault because the sync writes all
+// collections. Histories are versions of live entries, not separate objects.
+func validateKeepBothEntries(local, peer Model) error {
+	type entryPlacement struct {
+		id         string
+		collection groupCollection
+		snapshot   int
+	}
+	seen := make(map[gokeepasslib.UUID]entryPlacement)
+	snapshots := [2]Model{local, peer}
+	for side, model := range snapshots {
+		other := snapshots[1-side]
+		for collection, entries := range [...][]Entry{
+			groupCollectionEntries:    model.Entries,
+			groupCollectionTemplates:  model.Templates,
+			groupCollectionRecycleBin: model.RecycleBin,
+		} {
+			for _, entry := range entries {
+				if entry.ID == "" {
+					return fmt.Errorf("entry is missing its identity: %w", ErrGroupIdentityConflict)
+				}
+				uuid := uuidForEntryID(entry.ID)
+				if other.hasDeletion(uuid) {
+					return fmt.Errorf("live entry conflicts with deletion evidence: %w", ErrGroupIdentityConflict)
+				}
+				placement := entryPlacement{id: entry.ID, collection: groupCollection(collection), snapshot: side}
+				if prior, exists := seen[uuid]; exists &&
+					(prior.snapshot == side || prior.collection != placement.collection || prior.id != placement.id) {
+					return fmt.Errorf("entry UUID has ambiguous ownership: %w", ErrGroupIdentityConflict)
+				}
+				seen[uuid] = placement
 			}
 		}
 	}
