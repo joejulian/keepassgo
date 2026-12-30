@@ -89,6 +89,7 @@ func run(w *app.Window, mode string, paths statePaths, grpcAddr string) error {
 		defer func() { _ = host.Stop() }()
 		if supportsDesktopApprovalAttention() {
 			attention.pendingInterval = broker.PendingInterval
+			attention.queueRevision = broker.QueueRevision
 			notify, stop := attention.watchWakeups(w.Invalidate)
 			defer stop()
 			broker.SetChangeNotifier(notify)
@@ -123,7 +124,7 @@ func run(w *app.Window, mode string, paths statePaths, grpcAddr string) error {
 		case approvalAttentionRaise:
 			w.Perform(system.ActionRaise)
 		case approvalAttentionNotify:
-			waylandNotifier.request(attention.lastInterval.Load(), attention.pendingInterval)
+			waylandNotifier.request(attention.lastInterval, attention.pendingInterval)
 		}
 	}
 }

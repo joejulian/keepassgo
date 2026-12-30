@@ -17,12 +17,13 @@ const (
 )
 
 // The window event loop owns the view and records attention and repaint
-// separately. The wakeup worker reads those acknowledgments and the broker.
+// separately. The wakeup worker only tracks queue revisions and repaint.
 type desktopApprovalAttention struct {
 	view            approvalAttentionKind
 	pendingInterval func() uint64
-	lastInterval    atomic.Uint64
-	paintedInterval atomic.Uint64
+	queueRevision   func() uint64
+	lastInterval    uint64
+	paintedRevision atomic.Uint64
 }
 
 func supportsDesktopApprovalAttention() bool {
@@ -39,25 +40,21 @@ func (a *desktopApprovalAttention) next() approvalAttentionKind {
 		return approvalAttentionNone
 	}
 	interval := a.pendingInterval()
-	if interval == 0 || interval == a.lastInterval.Load() {
+	if interval == 0 || interval == a.lastInterval {
 		return approvalAttentionNone
 	}
-	a.lastInterval.Store(interval)
+	a.lastInterval = interval
 	return a.view
 }
 
 func (a *desktopApprovalAttention) submitFrame(layoutAndSubmit func()) {
-	var interval uint64
-	if a.pendingInterval != nil {
-		interval = a.pendingInterval()
+	var revision uint64
+	if a.queueRevision != nil {
+		revision = a.queueRevision()
 	}
 	layoutAndSubmit()
 	// An arrival after layout started may still need its first repaint.
-	a.paintedInterval.Store(interval)
-}
-
-func (a *desktopApprovalAttention) needsWakeup(interval uint64) bool {
-	return interval != a.lastInterval.Load() || interval != a.paintedInterval.Load()
+	a.paintedRevision.Store(revision)
 }
 
 func (a *desktopApprovalAttention) watchWakeups(invalidate func()) (notify, stop func()) {
@@ -94,16 +91,16 @@ func (a *desktopApprovalAttention) retryWakeups(ctx context.Context, changes <-c
 				return
 			}
 			invalidate()
-			interval := a.pendingInterval()
-			if interval != 0 && interval != lastRetried && a.needsWakeup(interval) {
-				lastRetried = interval
-				a.retryWakeup(ctx, interval, invalidate)
+			revision := a.queueRevision()
+			if revision != lastRetried && revision != a.paintedRevision.Load() {
+				lastRetried = revision
+				a.retryWakeup(ctx, revision, invalidate)
 			}
 		}
 	}
 }
 
-func (a *desktopApprovalAttention) retryWakeup(ctx context.Context, interval uint64, invalidate func()) {
+func (a *desktopApprovalAttention) retryWakeup(ctx context.Context, revision uint64, invalidate func()) {
 	// Gio can coalesce an invalidation into an event the client is already
 	// handling. Retry briefly in case the window then went idle without a frame.
 	ctx, cancel := context.WithTimeout(ctx, time.Second)
@@ -115,7 +112,7 @@ func (a *desktopApprovalAttention) retryWakeup(ctx context.Context, interval uin
 		case <-ctx.Done():
 			return
 		case <-ticks.C:
-			if ctx.Err() != nil || interval != a.pendingInterval() || !a.needsWakeup(interval) {
+			if ctx.Err() != nil || revision != a.queueRevision() || revision == a.paintedRevision.Load() {
 				return
 			}
 			invalidate()

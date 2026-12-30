@@ -13,6 +13,7 @@ import (
 	"gioui.org/op"
 	"gioui.org/unit"
 	"git.julianfamily.org/keepassgo/internal/apiapproval"
+	"git.julianfamily.org/keepassgo/internal/apitokens"
 )
 
 func TestDesktopApprovalAttentionOnlyOncePerPendingInterval(t *testing.T) {
@@ -45,6 +46,7 @@ func TestDesktopApprovalAttentionRetriesCoalescedWakeupUntilHandled(t *testing.T
 		attention := desktopApprovalAttention{
 			view:            approvalAttentionRaise,
 			pendingInterval: func() uint64 { return 1 },
+			queueRevision:   func() uint64 { return 1 },
 		}
 		wakeups := 0
 		notify, stop := attention.watchWakeups(func() { wakeups++ })
@@ -76,7 +78,9 @@ func TestDesktopApprovalAttentionRetriesCoalescedWakeupUntilHandled(t *testing.T
 func TestDesktopApprovalAttentionRepaintsRequestArrivingAfterLayout(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		var pending atomic.Uint64
-		attention := desktopApprovalAttention{view: approvalAttentionRaise, pendingInterval: pending.Load}
+		attention := desktopApprovalAttention{
+			view: approvalAttentionRaise, pendingInterval: pending.Load, queueRevision: pending.Load,
+		}
 		wakeups := 0
 		notify, stop := attention.watchWakeups(func() { wakeups++ })
 		defer stop()
@@ -121,6 +125,108 @@ func TestDesktopApprovalAttentionRepaintsRequestArrivingAfterLayout(t *testing.T
 			t.Errorf("wakeups after painting Bellagio = %d, want 2 total", wakeups)
 		}
 	})
+}
+
+func TestDesktopApprovalAttentionRepaintsLateRemoval(t *testing.T) {
+	for _, tt := range []struct {
+		name        string
+		replacement bool
+	}{
+		{name: "Mirage replaces Bellagio in the same interval", replacement: true},
+		{name: "Bellagio removal empties the queue"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				broker := apiapproval.NewBroker(time.Minute)
+				start := func(target string) context.CancelFunc {
+					ctx, cancel := context.WithCancel(t.Context())
+					go func() {
+						_, _ = broker.Request(ctx, apitokens.Token{}, apitokens.OperationReadEntry,
+							apitokens.Resource{Kind: apitokens.ResourceEntry, EntryID: target})
+					}()
+					synctest.Wait()
+					return cancel
+				}
+				cancelBellagio := start("Bellagio")
+				defer cancelBellagio()
+				interval := broker.PendingInterval()
+				initialRevision := broker.QueueRevision()
+				if interval == 0 || initialRevision == 0 {
+					t.Fatalf("Bellagio arrival: interval=%d, revision=%d; want both nonzero", interval, initialRevision)
+				}
+				if tt.replacement {
+					cancelMirage := start("Mirage")
+					defer cancelMirage()
+					if got := broker.QueueRevision(); got != initialRevision+1 {
+						t.Errorf("QueueRevision() after Mirage joined = %d, want %d", got, initialRevision+1)
+					}
+				}
+
+				attention := desktopApprovalAttention{
+					view: approvalAttentionRaise, pendingInterval: broker.PendingInterval, queueRevision: broker.QueueRevision,
+				}
+				if got := attention.next(); got != approvalAttentionRaise {
+					t.Fatalf("next() for Bellagio = %v, want %v", got, approvalAttentionRaise)
+				}
+				wakeups := 0
+				notify, stop := attention.watchWakeups(func() { wakeups++ })
+				defer stop()
+				broker.SetChangeNotifier(notify)
+				u := newUIWithState("desktop", &uiSession{}, statePaths{})
+				u.state.Approvals = broker
+				gtx := layout.Context{
+					Ops: new(op.Ops), Constraints: layout.Exact(image.Pt(900, 900)),
+					Metric: unit.Metric{PxPerDp: 1, PxPerSp: 1},
+				}
+				before := broker.QueueRevision()
+				var oldHead string
+				attention.submitFrame(func() {
+					u.approvalDialogOverlay(gtx)
+					if head, ok := u.pendingApproval(); !ok || head.Resource.EntryID != "Bellagio" {
+						t.Fatalf("pendingApproval() before removal = %q, want Bellagio", head.Resource.EntryID)
+					} else {
+						oldHead = head.ID
+					}
+					cancelBellagio()
+					synctest.Wait()
+				})
+				if got := broker.QueueRevision(); got != before+1 {
+					t.Errorf("QueueRevision() after Bellagio removal = %d, want %d", got, before+1)
+				}
+				var wantInterval uint64
+				if tt.replacement {
+					wantInterval = interval
+				}
+				if got := broker.PendingInterval(); got != wantInterval {
+					t.Errorf("PendingInterval() after Bellagio removal = %d, want %d", got, wantInterval)
+				}
+				if got := attention.next(); got != approvalAttentionNone {
+					t.Errorf("next() after Bellagio removal = %v, want no new attention", got)
+				}
+				time.Sleep(approvalWakeupRetry)
+				synctest.Wait()
+				if wakeups != 2 {
+					t.Fatalf("wakeups for Bellagio removal = %d, want 2 (initial and retry)", wakeups)
+				}
+				attention.submitFrame(func() {
+					gtx.Ops.Reset()
+					u.approvalDialogOverlay(gtx)
+				})
+				if controls := u.approvalControls; tt.replacement {
+					if controls == nil || controls.requestID == oldHead {
+						t.Error("approvalDialogOverlay() after the retry did not replace Bellagio with Mirage")
+					}
+				} else if controls != nil {
+					t.Error("approvalDialogOverlay() after the retry still shows the removed Bellagio request")
+				}
+				time.Sleep(2 * approvalWakeupRetry)
+				synctest.Wait()
+				if wakeups != 2 {
+					t.Errorf("wakeups after repainting Bellagio removal = %d, want 2 total", wakeups)
+				}
+			})
+		})
+	}
 }
 
 func TestApprovalNotificationUsesGenericTextAndDeadline(t *testing.T) {

@@ -74,6 +74,7 @@ type Broker struct {
 	mu              sync.Mutex
 	pending         map[string]*pendingRequest
 	pendingInterval uint64
+	queueRevision   uint64
 	timeout         time.Duration
 	now             func() time.Time
 	nextID          func() string
@@ -148,6 +149,14 @@ func (b *Broker) PendingInterval() uint64 {
 	return b.pendingInterval
 }
 
+// QueueRevision advances on every insertion and removal, including when the
+// last pending request is removed. It carries no request data.
+func (b *Broker) QueueRevision() uint64 {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.queueRevision
+}
+
 func (b *Broker) SetChangeNotifier(notify func()) {
 	if b == nil {
 		return
@@ -193,6 +202,7 @@ func (b *Broker) RequestWithDetails(
 		b.pendingInterval++
 	}
 	b.pending[pending.request.ID] = pending
+	b.queueRevision++
 	notify := b.notify
 	b.mu.Unlock()
 	if notify != nil {
@@ -202,6 +212,7 @@ func (b *Broker) RequestWithDetails(
 	defer func() {
 		b.mu.Lock()
 		delete(b.pending, pending.request.ID)
+		b.queueRevision++
 		notify := b.notify
 		b.mu.Unlock()
 		if notify != nil {
