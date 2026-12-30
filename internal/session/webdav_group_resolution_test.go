@@ -11,9 +11,28 @@ import (
 	"sync"
 	"testing"
 
+	"git.julianfamily.org/keepassgo/internal/apitokens"
 	"git.julianfamily.org/keepassgo/internal/vault"
 	"git.julianfamily.org/keepassgo/internal/webdav"
 )
+
+func TestGroupResolutionRefusesRestoringRemovedAPIToken(t *testing.T) {
+	token := apitokens.Token{
+		ID: "bellagio-token", Name: "Rusty's rehearsal",
+		Policies: []apitokens.PolicyRule{{
+			Effect: apitokens.EffectAllow, Operation: apitokens.OperationReadEntry,
+			Resource: apitokens.Resource{Kind: apitokens.ResourceEntry, EntryID: "crew-entry"},
+		}},
+	}
+	empty := vault.Model{}
+	stale := vault.Model{Entries: []vault.Entry{token.Entry([]string{"keepass"})}}
+	if !safeGroupResolutionPolicies(stale, stale) {
+		t.Fatal("safeGroupResolutionPolicies(equal entry-scoped tokens) = false, want true")
+	}
+	if safeGroupResolutionPolicies(empty, stale) || safeGroupResolutionPolicies(stale, empty) {
+		t.Fatal("safeGroupResolutionPolicies(token missing on either side) = true, want false")
+	}
+}
 
 func TestResolveWebDAVGroupConflictKeepsBothAfterReopenAndRepeatSync(t *testing.T) {
 	live, _, peer, _ := webDAVGroupDiagnosticFixture(t)

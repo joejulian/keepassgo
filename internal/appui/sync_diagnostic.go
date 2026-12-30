@@ -45,8 +45,8 @@ type syncDiagnosticPanel struct {
 func (u *ui) diagnosticMatchesSavedTarget(profile vault.RemoteProfile) bool {
 	record, ok := u.boundRecentRemoteForLocalVault(u.vaultPath.Text())
 	return ok && record.BaseURL != "" && record.Path != "" &&
-		strings.TrimRight(strings.TrimSpace(record.BaseURL), "/") == strings.TrimRight(strings.TrimSpace(profile.BaseURL), "/") &&
-		strings.TrimLeft(strings.TrimSpace(record.Path), "/") == strings.TrimLeft(strings.TrimSpace(profile.Path), "/")
+		strings.TrimRight(record.BaseURL, "/") == strings.TrimRight(profile.BaseURL, "/") &&
+		strings.TrimLeft(record.Path, "/") == strings.TrimLeft(profile.Path, "/")
 }
 
 type syncResolutionResult struct {
@@ -352,9 +352,12 @@ func (u *ui) finishSyncResolution(p *syncDiagnosticPanel) bool {
 		}
 		u.syncDiagnostic = nil
 		u.state.ErrorMessage = ""
-		if p.manager.SyncDiagnosticIsCurrent(outcome.revision) {
-			u.state.Dirty = false
+		if !p.manager.SyncDiagnosticIsCurrent(outcome.revision) {
+			u.consumeHostedChange()
+			u.showStatusMessage("Folder conflict resolved. Newer vault edits still need to sync.")
+			return true
 		}
+		u.state.Dirty = false
 		u.consumeHostedChange()
 		u.filter()
 		u.loadSelectedEntryIntoEditor()

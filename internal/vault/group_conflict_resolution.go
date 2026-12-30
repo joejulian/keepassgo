@@ -150,12 +150,12 @@ func validateKeepBothBranches(local, peer Model, key string) error {
 			return fmt.Errorf("collision group is missing: %w", ErrGroupIdentityConflict)
 		}
 		for path, group := range current.groupRecords {
+			if current.hasDeletion(group.uuid) || other.hasDeletion(group.uuid) || otherEntries[group.uuid] {
+				return fmt.Errorf("group has deletion evidence or a reused UUID: %w", ErrGroupIdentityConflict)
+			}
 			inBranch := groupKeyWithin(path, key)
 			if !inBranch && !groupKeyWithin(key, path) && path != "" {
 				continue
-			}
-			if current.hasDeletion(group.uuid) || other.hasDeletion(group.uuid) || otherEntries[group.uuid] {
-				return fmt.Errorf("group has deletion evidence or a reused UUID: %w", ErrGroupIdentityConflict)
 			}
 			if inBranch {
 				if _, shared := otherIDs[group.uuid]; shared || hasPreviousGroupParent(group) {

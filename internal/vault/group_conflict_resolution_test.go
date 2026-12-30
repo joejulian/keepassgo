@@ -203,6 +203,22 @@ func TestGroupConflictKeepBothRejectsMovedIdentity(t *testing.T) {
 	}
 }
 
+func TestGroupConflictKeepBothRejectsDeletionOutsideCollidingBranches(t *testing.T) {
+	local, peer, display := groupConflictFixture(t)
+	path := []string{keepassRoot, "Vending Room"}
+	if err := peer.CreateGroup(path[:1], path[1]); err != nil {
+		t.Fatalf("CreateGroup(Vending Room) = %v, want success", err)
+	}
+	id := peer.groupRecords[logicalGroupKey(path[1:])].uuid
+	if isZeroUUID(id) {
+		t.Fatal("Vending Room has no UUID")
+	}
+	local.deletedObjects = rememberDeletion(local.deletedObjects, id, time.Now())
+	if got := PreviewGroupConflict(local, peer, display); got.KeepBothName != "" {
+		t.Errorf("PreviewGroupConflict(unrelated deleted folder) = %+v, want no keep-both option", got)
+	}
+}
+
 func TestGroupConflictKeepBothRejectsEntryTombstonesAcrossSnapshots(t *testing.T) {
 	for collection, name := range [...]string{"ordinary", "templates", "recycle bin"} {
 		for _, onPeer := range []bool{false, true} {

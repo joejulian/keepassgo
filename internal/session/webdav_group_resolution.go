@@ -2,6 +2,7 @@ package session
 
 import (
 	"errors"
+	"reflect"
 	"slices"
 
 	"git.julianfamily.org/keepassgo/internal/apitokens"
@@ -61,7 +62,7 @@ func diagnosticCollisionDisplay(result WebDAVGroupDiagnostic) (vault.GroupPathCo
 }
 
 func (m *Manager) resolvedWebDAVGroupModels(local, peer vault.Model, display vault.GroupPathCollisionDisplay, choice vault.GroupConflictChoice) (vault.Model, vault.Model, error) {
-	if hasGroupResolutionPolicy(local) || hasGroupResolutionPolicy(peer) {
+	if !safeGroupResolutionPolicies(local, peer) {
 		return vault.Model{}, vault.Model{}, ErrGroupResolutionUnavailable
 	}
 	local, err := vault.ResolveGroupConflict(local, peer, display, choice)
@@ -81,24 +82,31 @@ func (m *Manager) resolvedWebDAVGroupModels(local, peer vault.Model, display vau
 	if err := cache.ValidateGroupMerge(); err != nil {
 		return vault.Model{}, vault.Model{}, err
 	}
+	// Encoding would repair conflicting or missing IDs independently in the
+	// two outputs, including a history record colliding with a live entry.
+	repairCheck := merged.Clone()
+	if count, err := repairCheck.RepairEntryIDs(); err != nil || count != 0 {
+		return vault.Model{}, vault.Model{}, ErrGroupResolutionUnavailable
+	}
 	return merged, local, nil
 }
 
 // A group policy follows names, not the folder UUID. Reassigning even a
 // single path can grant a remote credential to an existing token.
-func hasGroupResolutionPolicy(model vault.Model) bool {
-	tokens, err := apitokens.Entries(model)
-	if err != nil {
-		return true
+func safeGroupResolutionPolicies(local, peer vault.Model) bool {
+	tokens, err := apitokens.Entries(local)
+	other, otherErr := apitokens.Entries(peer)
+	if err != nil || otherErr != nil || !reflect.DeepEqual(tokens, other) {
+		return false
 	}
 	for _, token := range tokens {
 		for _, rule := range token.Policies {
 			if rule.Resource.Kind == apitokens.ResourceGroup {
-				return true
+				return false
 			}
 		}
 	}
-	return false
+	return true
 }
 
 // ResolveWebDAVGroupConflict applies an explicitly reviewed folder choice.
