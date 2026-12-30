@@ -1,6 +1,6 @@
 CC ?= cc
 PYTHON ?= /usr/bin/python3
-CFLAGS ?= -O2 -Wall -Wextra -Werror -fstack-protector-strong -D_FORTIFY_SOURCE=3
+CFLAGS ?= -O2 -Wall -Wextra -Werror -fstack-protector-strong
 LDFLAGS ?= -Wl,-z,relro,-z,now
 
 .PHONY: all test install

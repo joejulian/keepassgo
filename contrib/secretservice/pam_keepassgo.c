@@ -1,4 +1,7 @@
 #define _GNU_SOURCE
+#ifndef _FORTIFY_SOURCE
+#define _FORTIFY_SOURCE 3
+#endif
 #include <security/pam_modules.h>
 #include <security/pam_ext.h>
 #include <arpa/inet.h>
