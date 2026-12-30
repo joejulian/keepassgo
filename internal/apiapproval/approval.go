@@ -71,12 +71,13 @@ type Result struct {
 }
 
 type Broker struct {
-	mu      sync.Mutex
-	pending map[string]*pendingRequest
-	timeout time.Duration
-	now     func() time.Time
-	nextID  func() string
-	notify  func()
+	mu              sync.Mutex
+	pending         map[string]*pendingRequest
+	pendingInterval uint64
+	timeout         time.Duration
+	now             func() time.Time
+	nextID          func() string
+	notify          func()
 }
 
 type pendingRequest struct {
@@ -135,6 +136,18 @@ func (b *Broker) Pending() []Request {
 	return requests
 }
 
+// PendingInterval returns an opaque counter for the current uninterrupted
+// nonempty interval, or zero if there are no pending requests. Each new
+// interval gets a different counter; it carries no request data.
+func (b *Broker) PendingInterval() uint64 {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if len(b.pending) == 0 {
+		return 0
+	}
+	return b.pendingInterval
+}
+
 func (b *Broker) SetChangeNotifier(notify func()) {
 	if b == nil {
 		return
@@ -176,6 +189,9 @@ func (b *Broker) RequestWithDetails(
 	}
 
 	b.mu.Lock()
+	if len(b.pending) == 0 {
+		b.pendingInterval++
+	}
 	b.pending[pending.request.ID] = pending
 	notify := b.notify
 	b.mu.Unlock()

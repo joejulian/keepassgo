@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"gioui.org/app"
+	"gioui.org/io/system"
 	"gioui.org/op"
 	"gioui.org/unit"
 	"gioui.org/x/explorer"
@@ -65,6 +66,8 @@ func defaultGRPCAddr(goos string) string {
 func run(w *app.Window, mode string, paths statePaths, grpcAddr string) error {
 	ensureBrowserNativeHosts()
 	var ops op.Ops
+	var attention desktopApprovalAttention
+	var waylandNotifier waylandApprovalNotifier
 	manager := &session.Manager{}
 	ui := newUIWithSession(mode, manager, paths)
 	ui.fileExplorer = explorer.NewExplorer(w)
@@ -82,9 +85,18 @@ func run(w *app.Window, mode string, paths statePaths, grpcAddr string) error {
 		ui.grpcAddress = host.Address()
 		ui.state.Approvals = &uiApprovalManager{server: host.Server()}
 		host.Server().SetChangeNotifier(ui.noteHostedChange)
-		host.Server().ApprovalBroker().SetChangeNotifier(ui.invalidate)
+		broker := host.Server().ApprovalBroker()
 		defer func() { _ = host.Stop() }()
+		if supportsDesktopApprovalAttention() {
+			attention.pendingInterval = broker.PendingInterval
+			notify, stop := attention.watchWakeups(w.Invalidate)
+			defer stop()
+			broker.SetChangeNotifier(notify)
+		} else {
+			broker.SetChangeNotifier(ui.invalidate)
+		}
 	}
+	defer waylandNotifier.close()
 	for {
 		e := w.Event()
 		ui.fileExplorer.ListenEvents(e)
@@ -92,12 +104,24 @@ func run(w *app.Window, mode string, paths statePaths, grpcAddr string) error {
 		case app.DestroyEvent:
 			ui.stopMobileSession()
 			return e.Err
+		case *app.ClosingEvent:
+			continue
+		case app.ViewEvent:
+			attention.view = approvalAttentionForView(e)
 		case app.FrameEvent:
 			gtx := app.NewContext(&ops, e)
 			ui.processBackgroundActions()
 			ui.layout(gtx)
 			platform.ProcessClipboardWrites(gtx, ui.clipboardWriter)
 			e.Frame(gtx.Ops)
+		}
+		// Invalidate wakes Event even without a frame. Perform on this event
+		// loop only, with a valid view and no outstanding frame to submit.
+		switch attention.next() {
+		case approvalAttentionRaise:
+			w.Perform(system.ActionRaise)
+		case approvalAttentionNotify:
+			waylandNotifier.request(attention.lastInterval.Load(), attention.pendingInterval)
 		}
 	}
 }
