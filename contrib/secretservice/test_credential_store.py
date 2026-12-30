@@ -163,6 +163,13 @@ class CredentialStoreTests(unittest.TestCase):
                 store.terminal_secret("Login password")
             prompt.assert_not_called()
 
+    def test_password_entry_aborts_if_terminal_echo_cannot_be_disabled(self):
+        with patch.object(store.sys, "stdin") as input_stream, patch.object(store.sys, "stderr") as output_stream, patch.object(store.getpass, "getpass", side_effect=store.getpass.GetPassWarning("Echo could not be disabled")):
+            input_stream.isatty.return_value = True
+            output_stream.isatty.return_value = True
+            with self.assertRaises(store.CredentialError):
+                store.terminal_secret("Login password")
+
     def test_rejected_pam_authentication_cannot_replace_store(self):
         self.save()
         before = self.path.read_bytes()

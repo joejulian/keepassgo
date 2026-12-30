@@ -15,6 +15,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import warnings
 
 from cryptography.fernet import Fernet, InvalidToken
 from cryptography.hazmat.primitives.kdf.scrypt import Scrypt
@@ -280,7 +281,12 @@ def valid_api_key(token):
 def terminal_secret(prompt):
     if not sys.stdin.isatty() or not sys.stderr.isatty():
         raise CredentialError("Run credential enrollment or unlock in your local terminal")
-    return getpass.getpass(prompt)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", getpass.GetPassWarning)
+        try:
+            return getpass.getpass(prompt)
+        except getpass.GetPassWarning:
+            raise CredentialError("Secure password entry is unavailable on this terminal") from None
 
 
 def enroll():
