@@ -823,6 +823,7 @@ func (u *ui) handleLifecycleClicks(gtx layout.Context) {
 }
 
 func (u *ui) handleHeaderAndDialogClicks(gtx layout.Context) {
+	u.handleSyncDiagnosticOpenClicks(gtx)
 	u.handleHeaderActionClicks(gtx)
 	u.handleSettingsInputUpdates(gtx)
 	u.handleDialogControlClicks(gtx)
@@ -830,11 +831,6 @@ func (u *ui) handleHeaderAndDialogClicks(gtx layout.Context) {
 }
 
 func (u *ui) handleHeaderActionClicks(gtx layout.Context) {
-	for u.openSyncDiagnostic.Clicked(gtx) {
-		if u.state.ErrorMessage == syncGroupConflictMessage || u.syncMenuOpen {
-			u.startSyncDiagnostic()
-		}
-	}
 	for u.saveVault.Clicked(gtx) {
 		u.runAction("save vault", u.saveAction)
 	}

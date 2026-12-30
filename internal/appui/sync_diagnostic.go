@@ -88,6 +88,14 @@ func (u *ui) canDiagnoseSync() bool {
 	return ok
 }
 
+func (u *ui) handleSyncDiagnosticOpenClicks(gtx layout.Context) {
+	for u.openSyncDiagnostic.Clicked(gtx) {
+		if u.state.ErrorMessage == syncGroupConflictMessage || u.syncMenuOpen {
+			u.startSyncDiagnostic()
+		}
+	}
+}
+
 func (u *ui) startSyncDiagnostic() {
 	if u.syncDiagnostic != nil || !u.canDiagnoseSync() {
 		return

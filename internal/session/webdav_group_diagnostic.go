@@ -164,6 +164,7 @@ func diagnosticWebDAVClient(client webdav.Client, path string) (webdav.Client, b
 
 func verifiedDiagnosticTransport(transport http.RoundTripper) bool {
 	tls, ok := transport.(*http.Transport)
+	//nolint:staticcheck // Deprecated custom TLS dialers can still bypass verification.
 	return ok && tls != nil && tls.DialTLS == nil && tls.DialTLSContext == nil &&
 		(tls.TLSClientConfig == nil || !tls.TLSClientConfig.InsecureSkipVerify)
 }

@@ -2796,9 +2796,10 @@ func (u *ui) banner(gtx layout.Context) layout.Dimensions {
 									return layout.Dimensions{}
 								}
 								click := &u.cancelLifecycleProgress
-								if primaryAction == resolveSyncConflictLabel {
+								switch primaryAction {
+								case resolveSyncConflictLabel:
 									click = &u.openSyncDiagnostic
-								} else if primaryAction == "Retry" {
+								case "Retry":
 									click = &u.retryLifecycleOpen
 								}
 								return tonedButton(gtx, u.theme, click, primaryAction)
