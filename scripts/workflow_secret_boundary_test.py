@@ -44,7 +44,7 @@ GIO_CHECKOUTS = {
     "gogio": ("gogio", "gio-cmd-patched"),
 }
 EXPECTED_BUILD_JOBS = {
-    WORKFLOW: {"release-plan", "lint-test", "build"},
+    WORKFLOW: {"release-plan", "secret-service", "lint-test", "build"},
     REBUILD_WORKFLOW: {"build-historical"},
 }
 
@@ -106,7 +106,8 @@ def assert_required_validation(lint_job: str, build_job: str) -> None:
     if "PRIOR_JOB_STATUS: ${{ job.status }}\n" not in gate:
         raise AssertionError("gate does not check for other earlier failures")
     build_gate = step_block(build_job, "Require completed validation")
-    if "needs: lint-test\n" not in build_job or not build_job.split("    steps:\n", 1)[1].startswith(build_gate):
+    dependencies = "    needs:\n      - lint-test\n      - secret-service\n"
+    if dependencies not in build_job or not build_job.split("    steps:\n", 1)[1].startswith(build_gate):
         raise AssertionError("build must check validation before any work")
     if "VALIDATED: ${{ needs.lint-test.outputs.validated }}\n" not in build_gate:
         raise AssertionError("build does not consume the lint-test gate outcome")
@@ -402,6 +403,13 @@ def main() -> None:
         raise AssertionError("lint-test does not skip CI-generated tag runs")
     assert_required_validation(lint_job, jobs["build"])
 
+    secret_service = jobs["secret-service"]
+    if "needs: release-plan" not in secret_service or GENERATED_TAG_SKIP_GUARD not in secret_service:
+        raise AssertionError("Secret Service checks must follow the release plan")
+    component_checks = step_block(secret_service, "Test and build Secret Service and PAM credentials")
+    if "make -C contrib/secretservice test" not in component_checks or "make -C contrib/secretservice\n" not in component_checks:
+        raise AssertionError("Secret Service tests and native builds are required")
+
     for job_name in ("lint-test", "build"):
         job = jobs[job_name]
         for name in GIO_CHECKOUTS:
@@ -425,7 +433,7 @@ def main() -> None:
         raise AssertionError("publish-release does not depend on the release plan")
 
     for path, expected_setup_go_steps, expected_checkout_steps, bundled_node in (
-        (WORKFLOW, 2, 8, 26),
+        (WORKFLOW, 2, 9, 26),
         (REBUILD_WORKFLOW, 1, 5, 24),
     ):
         contents = path.read_text(encoding="utf-8")

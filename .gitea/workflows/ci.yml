@@ -26,7 +26,7 @@ env:
 jobs:
   release-plan:
     runs-on: keepassgo-android
-    container:
+    container: &build_container
       image: ghcr.io/joejulian/container-images/android-actions-runner:1.29.0-node26.12.1.buildtools.37.0.0.sdk.36.ndk.30.0.16248370@sha256:4c9f0e8e447775dbcdf89028798820b238bb916f7c8e32984b07f0c56938ead5
     outputs:
       mode: ${{ steps.plan.outputs.mode }}
@@ -56,6 +56,36 @@ jobs:
               ;;
           esac
           printf 'mode=%s\n' "${plan}" >> "${GITHUB_OUTPUT}"
+
+  secret-service:
+    needs: release-plan
+    if: needs.release-plan.outputs.mode != 'skip-generated-tag'
+    runs-on: keepassgo-android
+    container: *build_container
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Install Secret Service and PAM dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          export DEBIAN_FRONTEND=noninteractive
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            build-essential libpam0g-dev libpam-modules \
+            python3-cryptography python3-dbus python3-gi \
+            gir1.2-glib-2.0 libsecret-tools keyutils dbus
+
+      - name: Test and build Secret Service and PAM credentials
+        shell: bash
+        run: |
+          set -euo pipefail
+          make -C contrib/secretservice test
+          make -C contrib/secretservice
 
   lint-test:
     needs: release-plan
@@ -184,16 +214,6 @@ jobs:
             zsh \
             python3 \
             pkg-config \
-            build-essential \
-            libpam0g-dev \
-            libpam-modules \
-            python3-cryptography \
-            python3-dbus \
-            python3-gi \
-            gir1.2-glib-2.0 \
-            libsecret-tools \
-            keyutils \
-            dbus \
             libx11-dev \
             libx11-xcb-dev \
             libxkbcommon-dev \
@@ -208,13 +228,6 @@ jobs:
         id: keepass_interop
         shell: bash
         run: hack/kdbx-interop-test.sh
-
-      - name: Test and build Secret Service and PAM credentials
-        shell: bash
-        run: |
-          set -euo pipefail
-          make -C contrib/secretservice test
-          make -C contrib/secretservice
 
       - name: Install web-ext
         shell: bash
@@ -269,7 +282,9 @@ jobs:
           printf 'validated=true\n' >> "$GITHUB_OUTPUT"
 
   build:
-    needs: lint-test
+    needs:
+      - lint-test
+      - secret-service
     runs-on: keepassgo-android
     container:
       image: ghcr.io/joejulian/container-images/android-actions-runner:1.29.0-node26.12.1.buildtools.37.0.0.sdk.36.ndk.30.0.16248370@sha256:4c9f0e8e447775dbcdf89028798820b238bb916f7c8e32984b07f0c56938ead5
