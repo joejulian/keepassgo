@@ -32,6 +32,11 @@ func TestGroupResolutionRefusesRestoringRemovedAPIToken(t *testing.T) {
 	if safeGroupResolutionPolicies(empty, stale) || safeGroupResolutionPolicies(stale, empty) {
 		t.Fatal("safeGroupResolutionPolicies(token missing on either side) = true, want false")
 	}
+	other := stale.Clone()
+	other.Entries[0].ID = "duplicated-rehearsal-token-entry"
+	if safeGroupResolutionPolicies(stale, other) {
+		t.Fatal("safeGroupResolutionPolicies(same token, different backing entry) = true, want false")
+	}
 }
 
 func TestResolveWebDAVGroupConflictKeepsBothAfterReopenAndRepeatSync(t *testing.T) {

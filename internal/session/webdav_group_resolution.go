@@ -2,6 +2,7 @@ package session
 
 import (
 	"errors"
+	"maps"
 	"reflect"
 	"slices"
 
@@ -77,6 +78,9 @@ func (m *Manager) resolvedWebDAVGroupModels(local, peer vault.Model, display vau
 	if err != nil {
 		return vault.Model{}, vault.Model{}, err
 	}
+	if !safeGroupResolutionPolicies(local, merged) {
+		return vault.Model{}, vault.Model{}, ErrGroupResolutionUnavailable
+	}
 	cache := merged
 	copyTreeLayout(&cache, local)
 	if err := cache.ValidateGroupMerge(); err != nil {
@@ -99,6 +103,11 @@ func safeGroupResolutionPolicies(local, peer vault.Model) bool {
 	if err != nil || otherErr != nil || !reflect.DeepEqual(tokens, other) {
 		return false
 	}
+	localEntries, localOK := tokenEntryIDs(local)
+	peerEntries, peerOK := tokenEntryIDs(peer)
+	if !localOK || !peerOK || !maps.Equal(localEntries, peerEntries) {
+		return false
+	}
 	for _, token := range tokens {
 		for _, rule := range token.Policies {
 			if rule.Resource.Kind == apitokens.ResourceGroup {
@@ -107,6 +116,21 @@ func safeGroupResolutionPolicies(local, peer vault.Model) bool {
 		}
 	}
 	return true
+}
+
+func tokenEntryIDs(model vault.Model) (map[string]string, bool) {
+	ids := make(map[string]string)
+	for _, entry := range model.Entries {
+		if entry.Fields[apitokens.FieldType] != apitokens.EntryTypeAPIToken {
+			continue
+		}
+		id := entry.Fields[apitokens.FieldTokenID]
+		if _, duplicate := ids[id]; id == "" || entry.ID == "" || duplicate {
+			return nil, false
+		}
+		ids[id] = entry.ID
+	}
+	return ids, true
 }
 
 // ResolveWebDAVGroupConflict applies an explicitly reviewed folder choice.
