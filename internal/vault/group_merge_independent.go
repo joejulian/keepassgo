@@ -8,10 +8,10 @@ import (
 	"github.com/tobischo/gokeepasslib/v3"
 )
 
-func reconcileIndependentGroupTrees(base, local, peer Model, localIDs, peerIDs map[gokeepasslib.UUID]placedGroup) (GroupMerge, error) {
-	aliases := independentGroupAliases(base, local, peer, localIDs, peerIDs)
+func reconcileIndependentGroupTrees(base, local, peer Model, original groupPlacementInputs, display *GroupPathCollisionDisplay) (GroupMerge, error) {
+	aliases := independentGroupAliases(base, local, peer, original.local, original.peer)
 	if len(aliases) == 0 {
-		return reconcileIndexedGroupTrees(base, local, peer, nil, localIDs, peerIDs)
+		return reconcileIndexedGroupTrees(base, local, peer, nil, original, original, display)
 	}
 	base = base.withGroupAliases(aliases, peer.groupRecords)
 	local = local.withGroupAliases(aliases, peer.groupRecords)
@@ -20,11 +20,11 @@ func reconcileIndependentGroupTrees(base, local, peer Model, localIDs, peerIDs m
 	if err != nil {
 		return GroupMerge{}, err
 	}
-	peerIDs, err = indexGroupRecords(peer.groupRecords)
+	peerIDs, err := indexGroupRecords(peer.groupRecords)
 	if err != nil {
 		return GroupMerge{}, err
 	}
-	return reconcileIndexedGroupTrees(base, local, peer, nil, localIDs, peerIDs)
+	return reconcileIndexedGroupTrees(base, local, peer, nil, groupPlacementInputs{local: localIDs, peer: peerIDs}, original, display)
 }
 
 // independentGroupAliases is a compatibility rule for combining independently

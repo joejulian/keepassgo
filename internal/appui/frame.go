@@ -38,9 +38,17 @@ func (u *ui) bannerSurface() uiBanner {
 		}
 	case strings.TrimSpace(u.state.ErrorMessage) != "" &&
 		(!u.securityDialogOpen || (u.state.ErrorMessage != u.settingsSaveError && u.state.ErrorMessage != u.uiPreferencesSaveError)):
+		detail := ""
+		if u.state.ErrorMessage == syncGroupConflictMessage {
+			detail = "Your local vault is still available. Review the folder conflict before syncing again."
+			if !u.canDiagnoseSync() {
+				detail = "Open the local vault and select its saved WebDAV connection in Sync settings to review the conflict."
+			}
+		}
 		return uiBanner{
 			Kind:        bannerError,
 			Message:     strings.TrimSpace(u.state.ErrorMessage),
+			Detail:      detail,
 			Dismissable: true,
 		}
 	default:
@@ -219,6 +227,9 @@ func isAutofillOperation(operation apitokens.Operation) bool {
 }
 
 func (u *ui) bannerActionLabels(banner uiBanner) (primary, secondary string) {
+	if banner.Kind == bannerError && banner.Message == syncGroupConflictMessage && u.canDiagnoseSync() {
+		return resolveSyncConflictLabel, ""
+	}
 	if !u.shouldShowLifecycleSetup() {
 		if banner.Dismissable {
 			return "", "Dismiss"
@@ -717,6 +728,13 @@ func (u *ui) layout(gtx layout.Context) layout.Dimensions {
 	u.phoneMainMenuCall = op.CallOp{}
 	u.syncHostedAPI()
 	u.filter()
+	if u.syncDiagnostic != nil {
+		if u.syncDiagnostic.applied == nil && !u.syncDiagnostic.current(u) {
+			u.syncDiagnostic = nil
+		} else {
+			return u.layoutSyncDiagnostic(gtx)
+		}
+	}
 	if u.loadingActionLabel == "synchronize vault" {
 		gtx = gtx.Disabled()
 	}
@@ -812,6 +830,11 @@ func (u *ui) handleHeaderAndDialogClicks(gtx layout.Context) {
 }
 
 func (u *ui) handleHeaderActionClicks(gtx layout.Context) {
+	for u.openSyncDiagnostic.Clicked(gtx) {
+		if u.state.ErrorMessage == syncGroupConflictMessage || u.syncMenuOpen {
+			u.startSyncDiagnostic()
+		}
+	}
 	for u.saveVault.Clicked(gtx) {
 		u.runAction("save vault", u.saveAction)
 	}

@@ -120,6 +120,11 @@ func (u *ui) syncMenuActionRows(model syncmodel.MenuModel) []layout.Widget {
 			return tonedButton(gtx, u.theme, &u.openAdvancedSync, "Open Advanced Sync")
 		},
 	}
+	if u.canDiagnoseSync() {
+		rows = append(rows, func(gtx layout.Context) layout.Dimensions {
+			return tonedButton(gtx, u.theme, &u.openSyncDiagnostic, "Check Sync")
+		})
+	}
 	if model.ShowShare {
 		rows = append(rows, func(gtx layout.Context) layout.Dimensions {
 			return tonedButton(gtx, u.theme, &u.shareCurrentVault, "Share Vault")
@@ -172,6 +177,10 @@ func (u *ui) syncMenuPrimaryRows(model syncmodel.MenuModel, actionWidth int) []l
 		}))
 	}
 	rows = append(rows, u.syncMenuActionRow(actionWidth, &u.openAdvancedSync, "Open Advanced Sync"))
+	if u.canDiagnoseSync() {
+		rows = append(rows, layout.Rigid(layout.Spacer{Height: unit.Dp(6)}.Layout))
+		rows = append(rows, u.syncMenuActionRow(actionWidth, &u.openSyncDiagnostic, "Check Sync"))
+	}
 	if model.ShowRemoteSyncSetupShortcut() {
 		rows = append(rows, layout.Rigid(layout.Spacer{Height: unit.Dp(6)}.Layout))
 		rows = append(rows, u.syncMenuActionRow(actionWidth, &u.useSavedAdvancedSyncRemote, model.RemoteSyncSetupShortcutLabel()))

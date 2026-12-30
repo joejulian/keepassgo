@@ -358,7 +358,7 @@ func (u *ui) openLocalVaultWithPasskey(manager *session.Manager, flow pendingPas
 			u.restoreRecentVaultGroup(path)
 			u.syncSavedRemoteBindingSelection()
 			if err := u.synchronizeSelectedRemoteBindingOnOpen(); err != nil {
-				u.showStatusMessage("Remote sync on open failed: " + err.Error())
+				u.showRemoteSyncOnOpenError(err)
 			}
 			if err := u.finishOpeningVault(); err != nil {
 				return err

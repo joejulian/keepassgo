@@ -1764,6 +1764,10 @@ func (u *ui) describeActionError(label string, err error) string {
 	if err == nil {
 		return ""
 	}
+	if errors.Is(err, vault.ErrGroupIdentityConflict) &&
+		(label == "synchronize vault" || label == "advanced synchronize vault") {
+		return syncGroupConflictMessage
+	}
 	if errors.Is(err, webdav.ErrConflict) || strings.Contains(err.Error(), webdav.ErrConflict.Error()) {
 		if label == "issue API token" {
 			return "API token issued in memory, but the remote vault changed. Resolve the conflict without discarding the current vault before saving. Do not issue the token again."

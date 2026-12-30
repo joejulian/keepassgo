@@ -285,6 +285,8 @@ type ui struct {
 	toggleSyncMenu                       widget.Clickable
 	toggleMainMenu                       widget.Clickable
 	openAdvancedSync                     widget.Clickable
+	openSyncDiagnostic                   widget.Clickable
+	syncDiagnostic                       *syncDiagnosticPanel
 	useSavedAdvancedSyncRemote           widget.Clickable
 	openSelectedVaultRemote              widget.Clickable
 	saveCurrentRemoteBinding             widget.Clickable
@@ -2794,7 +2796,9 @@ func (u *ui) banner(gtx layout.Context) layout.Dimensions {
 									return layout.Dimensions{}
 								}
 								click := &u.cancelLifecycleProgress
-								if primaryAction == "Retry" {
+								if primaryAction == resolveSyncConflictLabel {
+									click = &u.openSyncDiagnostic
+								} else if primaryAction == "Retry" {
 									click = &u.retryLifecycleOpen
 								}
 								return tonedButton(gtx, u.theme, click, primaryAction)

@@ -37,10 +37,11 @@ var (
 // Manager owns the active vault shared by UI and hosted lifecycle calls.
 // Its zero value is ready to use. A Manager must not be copied after first use.
 type Manager struct {
-	mu              sync.Mutex
-	vaultGeneration uint64
-	syncRevision    uint64
-	syncOrigin      vaultAttachment // Set only on synchronization snapshots.
+	mu               sync.Mutex
+	vaultGeneration  uint64
+	syncRevision     uint64
+	syncOrigin       vaultAttachment // Set only on synchronization snapshots.
+	diagnosticOrigin MutationRevision
 	managerState
 }
 
@@ -728,6 +729,13 @@ func (m *Manager) prepareRemoteBindingWrite(client webdav.Client, path, localPat
 	if err != nil {
 		return nil, err
 	}
+	return m.prepareMergedRemoteBindingWrite(client, path, localPath, checkCache, merged, current, config, version)
+}
+
+func (m *Manager) prepareMergedRemoteBindingWrite(
+	client webdav.Client, path, localPath string, checkCache func() error,
+	merged, current vault.Model, config *vault.KDBXConfig, version webdav.Version,
+) (func() error, error) {
 	if err := m.checkSynchronizationDraft(merged); err != nil {
 		return nil, err
 	}
@@ -752,7 +760,7 @@ func (m *Manager) prepareRemoteBindingWrite(client webdav.Client, path, localPat
 			return fmt.Errorf("save synchronized remote %s: %w", path, err)
 		}
 		if err := replaceFileAtomicallyChecked(localPath, encodedLocal, checkCache); err != nil {
-			return fmt.Errorf("remote sync succeeded but updating the local cache failed: %w", err)
+			return fmt.Errorf("%w: %w", ErrRemoteSyncCacheUpdate, err)
 		}
 		m.model, m.locked = local, false
 		m.setPersistedBytes(encodedLocal)
@@ -778,6 +786,10 @@ func isStrongWebDAVETag(tag string) bool {
 func (m *Manager) ApplyPreparedSynchronization(prepared PreparedSynchronization) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	return m.applyPreparedSynchronization(prepared)
+}
+
+func (m *Manager) applyPreparedSynchronization(prepared PreparedSynchronization) error {
 	if prepared.write == nil || prepared.snapshot.syncOrigin != m.vaultAttachment() {
 		return ErrVaultSelectionChanged
 	}
@@ -864,10 +876,12 @@ func (m *Manager) cloneForBackground() *Manager {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	origin := m.syncOrigin
+	diagnosticOrigin := m.diagnosticOrigin
 	if origin.manager == nil {
 		origin = m.vaultAttachment()
+		diagnosticOrigin = m.mutationRevision()
 	}
-	clone := &Manager{managerState: m.managerState, syncOrigin: origin}
+	clone := &Manager{managerState: m.managerState, syncOrigin: origin, diagnosticOrigin: diagnosticOrigin}
 	clone.model = cloneModel(m.model)
 	clone.encoded = slices.Clone(m.encoded)
 	clone.key.KeyFileData = slices.Clone(m.key.KeyFileData)
@@ -1856,7 +1870,7 @@ func (m *Manager) mergedToPeer(other vault.Model) (vault.Model, vault.Model, err
 	if err != nil {
 		return vault.Model{}, vault.Model{}, err
 	}
-	tree, err := m.reconcilePeerGroupTrees(current, other)
+	tree, err := m.reconcilePeerGroupTrees(current, other, nil)
 	if err != nil {
 		return vault.Model{}, vault.Model{}, err
 	}
@@ -1880,7 +1894,7 @@ func (m *Manager) mergedForWebDAVPush(other vault.Model) (vault.Model, vault.Mod
 	if err != nil {
 		return vault.Model{}, vault.Model{}, err
 	}
-	tree, err := m.reconcilePeerGroupTrees(current, other)
+	tree, err := m.reconcilePeerGroupTrees(current, other, nil)
 	if err != nil {
 		return vault.Model{}, vault.Model{}, err
 	}
@@ -1918,7 +1932,7 @@ func (m *Manager) mergedFromPeer(other vault.Model) (vault.Model, error) {
 	if err != nil {
 		return vault.Model{}, err
 	}
-	tree, err := m.reconcilePeerGroupTrees(current, other)
+	tree, err := m.reconcilePeerGroupTrees(current, other, nil)
 	if err != nil {
 		return vault.Model{}, err
 	}
@@ -1931,15 +1945,19 @@ func (m *Manager) mergedFromPeer(other vault.Model) (vault.Model, error) {
 	return checkedGroupMerge(merged)
 }
 
-func (m *Manager) reconcilePeerGroupTrees(current, peer vault.Model) (vault.GroupMerge, error) {
+func (m *Manager) reconcilePeerGroupTrees(current, peer vault.Model, display *vault.GroupPathCollisionDisplay) (vault.GroupMerge, error) {
+	return reconcilePeerGroupsWithBaseline(current, peer, m.baseModel, display)
+}
+
+func reconcilePeerGroupsWithBaseline(current, peer vault.Model, readBase func() (vault.Model, error), display *vault.GroupPathCollisionDisplay) (vault.GroupMerge, error) {
 	if !peer.HasGroupRoot() || current.SharesGroupRoot(peer) {
-		return vault.ReconcileGroupTrees(vault.Model{}, current, peer, false)
+		return reconcileWebDAVGroupTrees(vault.Model{}, current, peer, display)
 	}
-	base, err := m.baseModel()
+	base, err := readBase()
 	if err != nil {
 		return vault.GroupMerge{}, err
 	}
-	return vault.ReconcileGroupTrees(base, current, peer, false)
+	return reconcileWebDAVGroupTrees(base, current, peer, display)
 }
 
 func copyTreeLayout(destination *vault.Model, source vault.Model) {
