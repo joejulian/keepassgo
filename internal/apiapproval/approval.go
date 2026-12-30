@@ -71,12 +71,14 @@ type Result struct {
 }
 
 type Broker struct {
-	mu      sync.Mutex
-	pending map[string]*pendingRequest
-	timeout time.Duration
-	now     func() time.Time
-	nextID  func() string
-	notify  func()
+	mu              sync.Mutex
+	pending         map[string]*pendingRequest
+	pendingInterval uint64
+	queueRevision   uint64
+	timeout         time.Duration
+	now             func() time.Time
+	nextID          func() string
+	notify          func()
 }
 
 type pendingRequest struct {
@@ -135,6 +137,26 @@ func (b *Broker) Pending() []Request {
 	return requests
 }
 
+// PendingInterval returns an opaque counter for the current uninterrupted
+// nonempty interval, or zero if there are no pending requests. Each new
+// interval gets a different counter; it carries no request data.
+func (b *Broker) PendingInterval() uint64 {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if len(b.pending) == 0 {
+		return 0
+	}
+	return b.pendingInterval
+}
+
+// QueueRevision advances on every insertion and removal, including when the
+// last pending request is removed. It carries no request data.
+func (b *Broker) QueueRevision() uint64 {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.queueRevision
+}
+
 func (b *Broker) SetChangeNotifier(notify func()) {
 	if b == nil {
 		return
@@ -176,7 +198,11 @@ func (b *Broker) RequestWithDetails(
 	}
 
 	b.mu.Lock()
+	if len(b.pending) == 0 {
+		b.pendingInterval++
+	}
 	b.pending[pending.request.ID] = pending
+	b.queueRevision++
 	notify := b.notify
 	b.mu.Unlock()
 	if notify != nil {
@@ -186,6 +212,7 @@ func (b *Broker) RequestWithDetails(
 	defer func() {
 		b.mu.Lock()
 		delete(b.pending, pending.request.ID)
+		b.queueRevision++
 		notify := b.notify
 		b.mu.Unlock()
 		if notify != nil {

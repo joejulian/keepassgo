@@ -28,6 +28,14 @@ The browser integration uses:
 
 The browser feature intentionally stays on the same secure gRPC surface used by other trusted automation.
 
+## Desktop Approval Prompts
+
+When a request needs approval, KeePassGO asks the desktop to bring its window
+forward where supported. The desktop can refuse that request under its focus
+policy. On Wayland, KeePassGO can show a generic desktop notification when
+`notify-send` and a desktop notification service are available. You can then
+switch to KeePassGO to see the request details and make a decision.
+
 ## Default Listener
 
 On desktop KeePassGO listens on a Unix socket by default:

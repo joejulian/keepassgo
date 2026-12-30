@@ -5274,23 +5274,6 @@ func TestUIPendingApprovalUsesFirstPendingRequest(t *testing.T) {
 	}
 }
 
-func TestUIResolvePendingApprovalDelegatesToApprovalManager(t *testing.T) {
-	t.Parallel()
-
-	manager := &mainStubApprovalManager{
-		pending: []apiapproval.Request{{ID: "approval-1"}},
-	}
-	u := newUIWithModel("desktop", vault.Model{})
-	u.state.Approvals = manager
-
-	if err := u.resolvePendingApproval(apiapproval.OutcomeDenyPermanent); err != nil {
-		t.Fatalf("resolvePendingApproval() error = %v", err)
-	}
-	if manager.lastID != "approval-1" || manager.lastOutcome != apiapproval.OutcomeDenyPermanent {
-		t.Fatalf("resolvePendingApproval() delegated (%q, %q), want (approval-1, deny-permanent)", manager.lastID, manager.lastOutcome)
-	}
-}
-
 func TestUIApprovalDialogVisibleForPendingRequest(t *testing.T) {
 	t.Parallel()
 
@@ -5308,12 +5291,12 @@ func TestUIApprovalDialogVisibleForPendingRequest(t *testing.T) {
 		}},
 	}
 
-	dims := u.approvalDialogContent(layout.Context{
+	dims := u.approvalDialogOverlay(layout.Context{
 		Ops:         new(op.Ops),
 		Constraints: layout.Exact(image.Pt(800, 600)),
 	})
 	if dims.Size.X == 0 || dims.Size.Y == 0 {
-		t.Fatalf("approvalDialogContent() = %v, want visible dimensions for pending approval", dims.Size)
+		t.Fatalf("approvalDialogOverlay() = %v, want visible dimensions for pending approval", dims.Size)
 	}
 }
 
@@ -5327,7 +5310,7 @@ func TestUILockedApprovalOnlyOffersOneTimeDecisions(t *testing.T) {
 	var ops op.Ops
 	labels := func() []string {
 		ops.Reset()
-		u.approvalDialogContent(layout.Context{
+		u.approvalDialogOverlay(layout.Context{
 			Ops: &ops, Source: router.Source(),
 			Constraints: layout.Exact(image.Pt(900, 900)),
 			Metric:      unit.Metric{PxPerDp: 1, PxPerSp: 1},
@@ -5344,8 +5327,8 @@ func TestUILockedApprovalOnlyOffersOneTimeDecisions(t *testing.T) {
 			t.Errorf("unlocked Bellagio approval did not expose %q", label)
 		}
 	}
-	u.allowApprovalPermanent.Click()
-	u.denyApprovalPermanent.Click()
+	u.approvalControls.allowPermanent.Click()
+	u.approvalControls.denyPermanent.Click()
 	sess.locked = true
 	lockedLabels := labels()
 	for _, label := range []string{"Allow Permanently", "Deny Permanently"} {
@@ -5362,12 +5345,12 @@ func TestUILockedApprovalOnlyOffersOneTimeDecisions(t *testing.T) {
 	if manager.lastOutcome != "" || u.state.StatusMessage != "" {
 		t.Errorf("queued permanent clicks while locked: outcome=%q, status=%q; want no dispatch or success", manager.lastOutcome, u.state.StatusMessage)
 	}
-	u.allowApprovalOnce.Click()
+	u.approvalControls.allowOnce.Click()
 	u.handleApprovalClicks(layout.Context{})
 	if manager.lastOutcome != apiapproval.OutcomeAllowOnce {
 		t.Errorf("locked Allow Once dispatched %q, want Allow Once", manager.lastOutcome)
 	}
-	u.denyApprovalOnce.Click()
+	u.approvalControls.denyOnce.Click()
 	u.handleApprovalClicks(layout.Context{})
 	if manager.lastOutcome != apiapproval.OutcomeDenyOnce {
 		t.Errorf("locked Deny Once dispatched %q, want Deny Once", manager.lastOutcome)
@@ -5391,7 +5374,7 @@ func TestUIApprovalButtonsResolveAllOutcomes(t *testing.T) {
 		{
 			name: "allow once",
 			click: func(u *ui) {
-				u.allowApprovalOnce.Click()
+				u.approvalControls.allowOnce.Click()
 			},
 			want:    apiapproval.OutcomeAllowOnce,
 			wantMsg: "allow API request complete",
@@ -5399,7 +5382,7 @@ func TestUIApprovalButtonsResolveAllOutcomes(t *testing.T) {
 		{
 			name: "allow permanently",
 			click: func(u *ui) {
-				u.allowApprovalPermanent.Click()
+				u.approvalControls.allowPermanent.Click()
 			},
 			want:    apiapproval.OutcomeAllowPermanent,
 			wantMsg: "allow API request permanently complete",
@@ -5407,7 +5390,7 @@ func TestUIApprovalButtonsResolveAllOutcomes(t *testing.T) {
 		{
 			name: "deny once",
 			click: func(u *ui) {
-				u.denyApprovalOnce.Click()
+				u.approvalControls.denyOnce.Click()
 			},
 			want:    apiapproval.OutcomeDenyOnce,
 			wantMsg: "deny API request complete",
@@ -5415,7 +5398,7 @@ func TestUIApprovalButtonsResolveAllOutcomes(t *testing.T) {
 		{
 			name: "deny permanently",
 			click: func(u *ui) {
-				u.denyApprovalPermanent.Click()
+				u.approvalControls.denyPermanent.Click()
 			},
 			want:    apiapproval.OutcomeDenyPermanent,
 			wantMsg: "deny API request permanently complete",
@@ -5423,7 +5406,7 @@ func TestUIApprovalButtonsResolveAllOutcomes(t *testing.T) {
 		{
 			name: "cancel",
 			click: func(u *ui) {
-				u.cancelApproval.Click()
+				u.approvalControls.cancel.Click()
 			},
 			want:    apiapproval.OutcomeCancel,
 			wantMsg: "cancel API request complete",
@@ -5446,6 +5429,11 @@ func TestUIApprovalButtonsResolveAllOutcomes(t *testing.T) {
 			u := newUIWithModel("desktop", vault.Model{})
 			u.state.Approvals = manager
 
+			u.approvalDialogOverlay(layout.Context{
+				Ops:         new(op.Ops),
+				Constraints: layout.Exact(image.Pt(900, 900)),
+				Metric:      unit.Metric{PxPerDp: 1, PxPerSp: 1},
+			})
 			tt.click(u)
 			u.handleApprovalClicks(layout.Context{})
 

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"slices"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"git.julianfamily.org/keepassgo/internal/apitokens"
@@ -200,6 +201,60 @@ func TestBrokerNotifiesWhenPendingRequestsChange(t *testing.T) {
 	if !slices.Equal(got, []int{0, 1}) {
 		t.Fatalf("change notifications = %v, want [0 1]", got)
 	}
+}
+
+func TestBrokerPendingIntervalTracksOnlyEmptyToPendingTransitions(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		broker := NewBroker(time.Minute)
+		start := func(target string) context.CancelFunc {
+			t.Helper()
+			ctx, cancel := context.WithCancel(t.Context())
+			go func() {
+				_, _ = broker.Request(ctx, apitokens.Token{}, apitokens.OperationReadEntry,
+					apitokens.Resource{Kind: apitokens.ResourceEntry, EntryID: target})
+			}()
+			synctest.Wait()
+			return cancel
+		}
+
+		if got := broker.PendingInterval(); got != 0 {
+			t.Errorf("PendingInterval() with an empty broker = %d, want 0", got)
+		}
+		cancelBellagio := start("Bellagio")
+		defer cancelBellagio()
+		pending := broker.Pending()
+		if len(pending) != 1 {
+			t.Fatalf("Pending() after Bellagio arrived has %d entries, want 1", len(pending))
+		}
+		bellagio := pending[0].ID
+		first := broker.PendingInterval()
+		if first == 0 {
+			t.Fatal("PendingInterval() after Bellagio arrived = 0, want a nonzero interval")
+		}
+		cancelMirage := start("Mirage")
+		defer cancelMirage()
+		if got := broker.PendingInterval(); got != first {
+			t.Errorf("PendingInterval() after Mirage joined Bellagio = %d, want %d", got, first)
+		}
+		if _, _, err := broker.Resolve(bellagio, OutcomeAllowOnce); err != nil {
+			t.Fatalf("Resolve(Bellagio, allow-once) = %v, want nil", err)
+		}
+		synctest.Wait()
+		if got := broker.PendingInterval(); got != first {
+			t.Errorf("PendingInterval() after resolving Bellagio with Mirage pending = %d, want %d", got, first)
+		}
+		cancelMirage()
+		synctest.Wait()
+		if got := broker.PendingInterval(); got != 0 {
+			t.Errorf("PendingInterval() after canceling the last request = %d, want 0", got)
+		}
+
+		cancelAlhambra := start("Alhambra")
+		defer cancelAlhambra()
+		if got := broker.PendingInterval(); got == 0 || got == first {
+			t.Errorf("PendingInterval() after Alhambra arrived = %d, want a new nonzero interval distinct from %d", got, first)
+		}
+	})
 }
 
 func waitForPending(t *testing.T, broker *Broker, want int) {

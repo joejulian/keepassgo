@@ -366,11 +366,7 @@ type ui struct {
 	showAutofillApprovalAsk              widget.Clickable
 	showAutofillApprovalAllow            widget.Clickable
 	showAutofillApprovalBlock            widget.Clickable
-	allowApprovalOnce                    widget.Clickable
-	allowApprovalPermanent               widget.Clickable
-	denyApprovalOnce                     widget.Clickable
-	denyApprovalPermanent                widget.Clickable
-	cancelApproval                       widget.Clickable
+	approvalControls                     *approvalDialogControls
 	cancelLifecycleProgress              widget.Clickable
 	retryLifecycleOpen                   widget.Clickable
 	syncSetupAutomatic                   widget.Bool
@@ -1513,7 +1509,14 @@ func (u *ui) remotePrefsDialogContent(gtx layout.Context) layout.Dimensions {
 	})
 }
 
-func (u *ui) approvalDialog(gtx layout.Context) layout.Dimensions {
+type approvalDialogControls struct {
+	requestID                 string
+	allowOnce, allowPermanent widget.Clickable
+	denyOnce, denyPermanent   widget.Clickable
+	cancel                    widget.Clickable
+}
+
+func (u *ui) approvalDialog(gtx layout.Context, request apiapproval.Request, controls *approvalDialogControls) layout.Dimensions {
 	return layout.Stack{}.Layout(gtx,
 		layout.Expanded(func(gtx layout.Context) layout.Dimensions {
 			paint.FillShape(gtx.Ops, color.NRGBA{A: 110}, clip.Rect{Max: gtx.Constraints.Max}.Op())
@@ -1530,18 +1533,15 @@ func (u *ui) approvalDialog(gtx layout.Context) layout.Dimensions {
 				}
 				gtx.Constraints.Min.X = width
 				gtx.Constraints.Max.X = width
-				return card(gtx, u.approvalDialogContent)
+				return card(gtx, func(gtx layout.Context) layout.Dimensions {
+					return u.approvalDialogContent(gtx, request, controls)
+				})
 			})
 		}),
 	)
 }
 
-func (u *ui) approvalDialogContent(gtx layout.Context) layout.Dimensions {
-	request, ok := u.pendingApproval()
-	if !ok {
-		return layout.Dimensions{}
-	}
-
+func (u *ui) approvalDialogContent(gtx layout.Context, request apiapproval.Request, controls *approvalDialogControls) layout.Dimensions {
 	prompt := approvalPrompt(request)
 	rows := []layout.Widget{
 		func(gtx layout.Context) layout.Dimensions {
@@ -1598,36 +1598,36 @@ func (u *ui) approvalDialogContent(gtx layout.Context) layout.Dimensions {
 			return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 					if u.isVaultLocked() {
-						return tonedButton(gtx, u.theme, &u.allowApprovalOnce, "Allow Once")
+						return tonedButton(gtx, u.theme, &controls.allowOnce, "Allow Once")
 					}
 					return layout.Flex{Spacing: layout.SpaceStart}.Layout(gtx,
 						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-							return tonedButton(gtx, u.theme, &u.allowApprovalOnce, "Allow Once")
+							return tonedButton(gtx, u.theme, &controls.allowOnce, "Allow Once")
 						}),
 						layout.Rigid(layout.Spacer{Width: unit.Dp(8)}.Layout),
 						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-							return tonedButton(gtx, u.theme, &u.allowApprovalPermanent, "Allow Permanently")
+							return tonedButton(gtx, u.theme, &controls.allowPermanent, "Allow Permanently")
 						}),
 					)
 				}),
 				layout.Rigid(layout.Spacer{Height: unit.Dp(8)}.Layout),
 				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 					if u.isVaultLocked() {
-						return tonedButton(gtx, u.theme, &u.denyApprovalOnce, "Deny Once")
+						return tonedButton(gtx, u.theme, &controls.denyOnce, "Deny Once")
 					}
 					return layout.Flex{Spacing: layout.SpaceStart}.Layout(gtx,
 						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-							return tonedButton(gtx, u.theme, &u.denyApprovalOnce, "Deny Once")
+							return tonedButton(gtx, u.theme, &controls.denyOnce, "Deny Once")
 						}),
 						layout.Rigid(layout.Spacer{Width: unit.Dp(8)}.Layout),
 						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-							return tonedButton(gtx, u.theme, &u.denyApprovalPermanent, "Deny Permanently")
+							return tonedButton(gtx, u.theme, &controls.denyPermanent, "Deny Permanently")
 						}),
 					)
 				}),
 				layout.Rigid(layout.Spacer{Height: unit.Dp(8)}.Layout),
 				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-					return tonedButton(gtx, u.theme, &u.cancelApproval, "Cancel")
+					return tonedButton(gtx, u.theme, &controls.cancel, "Cancel")
 				}),
 			)
 		},
@@ -1643,17 +1643,6 @@ func (u *ui) pendingApproval() (apiapproval.Request, bool) {
 		return apiapproval.Request{}, false
 	}
 	return pending[0], true
-}
-
-func (u *ui) resolvePendingApproval(outcome apiapproval.Outcome) error {
-	if outcome.IsPermanent() && u.isVaultLocked() {
-		return fmt.Errorf("unlock the vault before saving an approval rule")
-	}
-	request, ok := u.pendingApproval()
-	if !ok {
-		return fmt.Errorf("no pending approval")
-	}
-	return u.state.ResolveApproval(request.ID, outcome)
 }
 
 func approvalResourceText(request apiapproval.Request) string {

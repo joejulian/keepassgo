@@ -1110,36 +1110,32 @@ func (u *ui) handleRemoteBindingClicks(gtx layout.Context) {
 }
 
 func (u *ui) handleApprovalClicks(gtx layout.Context) {
-	for u.allowApprovalOnce.Clicked(gtx) {
-		u.runAction("allow API request", func() error {
-			return u.resolvePendingApproval(apiapproval.OutcomeAllowOnce)
-		})
+	controls := u.approvalControls
+	if controls == nil {
+		return
 	}
-	for u.allowApprovalPermanent.Clicked(gtx) {
-		if u.isVaultLocked() {
-			continue
+	for _, action := range [...]struct {
+		button  *widget.Clickable
+		outcome apiapproval.Outcome
+		label   string
+	}{
+		{&controls.allowOnce, apiapproval.OutcomeAllowOnce, "allow API request"},
+		{&controls.allowPermanent, apiapproval.OutcomeAllowPermanent, "allow API request permanently"},
+		{&controls.denyOnce, apiapproval.OutcomeDenyOnce, "deny API request"},
+		{&controls.denyPermanent, apiapproval.OutcomeDenyPermanent, "deny API request permanently"},
+		{&controls.cancel, apiapproval.OutcomeCancel, "cancel API request"},
+	} {
+		for action.button.Clicked(gtx) {
+			if action.outcome.IsPermanent() && u.isVaultLocked() {
+				continue
+			}
+			if head, ok := u.pendingApproval(); !ok || head.ID != controls.requestID {
+				continue
+			}
+			u.runAction(action.label, func() error {
+				return u.state.ResolveApproval(controls.requestID, action.outcome)
+			})
 		}
-		u.runAction("allow API request permanently", func() error {
-			return u.resolvePendingApproval(apiapproval.OutcomeAllowPermanent)
-		})
-	}
-	for u.denyApprovalOnce.Clicked(gtx) {
-		u.runAction("deny API request", func() error {
-			return u.resolvePendingApproval(apiapproval.OutcomeDenyOnce)
-		})
-	}
-	for u.denyApprovalPermanent.Clicked(gtx) {
-		if u.isVaultLocked() {
-			continue
-		}
-		u.runAction("deny API request permanently", func() error {
-			return u.resolvePendingApproval(apiapproval.OutcomeDenyPermanent)
-		})
-	}
-	for u.cancelApproval.Clicked(gtx) {
-		u.runAction("cancel API request", func() error {
-			return u.resolvePendingApproval(apiapproval.OutcomeCancel)
-		})
 	}
 }
 
@@ -1642,8 +1638,15 @@ func (u *ui) remotePrefsDialogOverlay(gtx layout.Context) layout.Dimensions {
 }
 
 func (u *ui) approvalDialogOverlay(gtx layout.Context) layout.Dimensions {
-	if _, ok := u.pendingApproval(); !ok {
+	request, ok := u.pendingApproval()
+	if !ok {
+		u.approvalControls = nil
 		return layout.Dimensions{}
 	}
-	return u.approvalDialog(gtx)
+	if u.approvalControls == nil || u.approvalControls.requestID != request.ID {
+		// Fresh Gio tags prevent an in-flight gesture or queued activation
+		// from the old dialog from targeting the replacement request.
+		u.approvalControls = &approvalDialogControls{requestID: request.ID}
+	}
+	return u.approvalDialog(gtx, request, u.approvalControls)
 }
