@@ -101,7 +101,7 @@ func (u *ui) openVaultAction() error {
 	u.restoreRecentVaultGroup(path)
 	u.syncSavedRemoteBindingSelection()
 	if err := u.synchronizeSelectedRemoteBindingOnOpen(); err != nil {
-		u.showStatusMessage("Remote sync on open failed: " + err.Error())
+		u.showRemoteSyncOnOpenError(err)
 	}
 	if err := u.finishOpeningVault(); err != nil {
 		return err
@@ -147,7 +147,7 @@ func (u *ui) startOpenVaultAction() {
 			u.restoreRecentVaultGroup(path)
 			u.syncSavedRemoteBindingSelection()
 			if err := u.synchronizeSelectedRemoteBindingOnOpen(); err != nil {
-				u.showStatusMessage("Remote sync on open failed: " + err.Error())
+				u.showRemoteSyncOnOpenError(err)
 			}
 			if err := u.finishOpeningVault(); err != nil {
 				return err

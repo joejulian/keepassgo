@@ -34,6 +34,10 @@ type groupAnchor struct {
 // deletion. Explicit merges of independent vaults may share a logical
 // folder when its placement and metadata agree and there is no known lineage.
 func ReconcileGroupTrees(base, local, peer Model, trustBase bool) (GroupMerge, error) {
+	return reconcileGroupTrees(base, local, peer, trustBase, nil)
+}
+
+func reconcileGroupTrees(base, local, peer Model, trustBase bool, display *GroupPathCollisionDisplay) (GroupMerge, error) {
 	if local.groupRecords == nil && peer.groupRecords == nil {
 		return GroupMerge{Base: base, Local: local, Peer: peer}, nil
 	}
@@ -48,18 +52,27 @@ func ReconcileGroupTrees(base, local, peer Model, trustBase bool) (GroupMerge, e
 	if err != nil {
 		return GroupMerge{}, err
 	}
+	inputs := groupPlacementInputs{local: localIDs, peer: peerIDs}
 	if !trustBase {
-		return reconcileIndependentGroupTrees(base, local, peer, localIDs, peerIDs)
+		return reconcileIndependentGroupTrees(base, local, peer, inputs, display)
 	}
 	baseIDs, err := sharedGroupBaseline(base, local, peer)
 	if err != nil {
 		return GroupMerge{}, err
 	}
-	return reconcileIndexedGroupTrees(base, local, peer, baseIDs, localIDs, peerIDs)
+	return reconcileIndexedGroupTrees(base, local, peer, baseIDs, inputs, inputs, display)
 }
 
-func reconcileIndexedGroupTrees(base, local, peer Model, baseIDs, localIDs, peerIDs map[gokeepasslib.UUID]placedGroup) (GroupMerge, error) {
-	placements, records, err := chooseGroupPlacements(baseIDs, localIDs, peerIDs)
+type groupPlacementInputs struct {
+	local, peer map[gokeepasslib.UUID]placedGroup
+}
+
+func reconcileIndexedGroupTrees(base, local, peer Model, baseIDs map[gokeepasslib.UUID]placedGroup, inputs, original groupPlacementInputs, display *GroupPathCollisionDisplay) (GroupMerge, error) {
+	chosen, err := chooseGroupPlacements(baseIDs, inputs.local, inputs.peer)
+	if err != nil {
+		return GroupMerge{}, err
+	}
+	placements, records, err := resolveGroupPaths(chosen, original, display)
 	if err != nil {
 		return GroupMerge{}, err
 	}
@@ -139,7 +152,7 @@ func indexGroupRecords(records map[string]groupRecord) (map[gokeepasslib.UUID]pl
 	return byID, nil
 }
 
-func chooseGroupPlacements(base, local, peer map[gokeepasslib.UUID]placedGroup) (map[gokeepasslib.UUID]placedGroup, map[string]groupRecord, error) {
+func chooseGroupPlacements(base, local, peer map[gokeepasslib.UUID]placedGroup) (map[gokeepasslib.UUID]placedGroup, error) {
 	ids := make(map[gokeepasslib.UUID]struct{}, len(local)+len(peer))
 	for id := range local {
 		ids[id] = struct{}{}
@@ -151,13 +164,13 @@ func chooseGroupPlacements(base, local, peer map[gokeepasslib.UUID]placedGroup) 
 	for id := range ids {
 		winner, err := reconcileGroupRecord(base[id], local[id], peer[id])
 		if err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 		if winner.key != "" {
 			placements[id] = winner
 		}
 	}
-	return resolveGroupPaths(placements)
+	return placements, nil
 }
 
 func reconcileGroupRecord(base, local, peer placedGroup) (placedGroup, error) {
@@ -199,7 +212,7 @@ func sameGroupMetadata(left, right *groupKDBXMetadata) bool {
 	})
 }
 
-func resolveGroupPaths(placements map[gokeepasslib.UUID]placedGroup) (map[gokeepasslib.UUID]placedGroup, map[string]groupRecord, error) {
+func resolveGroupPaths(placements map[gokeepasslib.UUID]placedGroup, original groupPlacementInputs, display *GroupPathCollisionDisplay) (map[gokeepasslib.UUID]placedGroup, map[string]groupRecord, error) {
 	resolved := make(map[gokeepasslib.UUID]placedGroup, len(placements))
 	visiting := make(map[gokeepasslib.UUID]bool)
 	records := make(map[string]groupRecord, len(placements))
@@ -222,8 +235,8 @@ func resolveGroupPaths(placements map[gokeepasslib.UUID]placedGroup) (map[gokeep
 			}
 		}
 		group.key = parent + "\x00" + group.name
-		if _, exists := records[group.key]; exists {
-			return "", fmt.Errorf("%w: different groups occupy the same path", ErrGroupIdentityConflict)
+		if other, exists := records[group.key]; exists {
+			return "", describeGroupPathCollision(other.uuid, id, group.key, original, display)
 		}
 		resolved[id], records[group.key] = group, group.groupRecord
 		delete(visiting, id)

@@ -31,8 +31,7 @@ func mergeWebDAVPush(tree vault.GroupMerge) (vault.Model, error) {
 }
 
 func mergeWebDAVPull(base, local, remote vault.Model) (vault.Model, error) {
-	// The saved local cache can contain changes never published to WebDAV.
-	tree, err := vault.ReconcileGroupTrees(base, local, remote, false)
+	tree, err := reconcileWebDAVGroupTrees(base, local, remote, nil)
 	if err != nil {
 		return vault.Model{}, err
 	}
@@ -46,6 +45,11 @@ func mergeWebDAVPull(base, local, remote vault.Model) (vault.Model, error) {
 		return vault.Model{}, err
 	}
 	return checkedGroupMerge(mergeModels(base, resolved, remote))
+}
+
+func reconcileWebDAVGroupTrees(base, local, remote vault.Model, display *vault.GroupPathCollisionDisplay) (vault.GroupMerge, error) {
+	// The saved local cache can contain changes never published to WebDAV.
+	return vault.ReconcileGroupTreesWithDisplay(base, local, remote, false, display)
 }
 
 func reconcileWebDAVEntries(local, remote vault.Model) (vault.Model, error) {

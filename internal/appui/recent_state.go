@@ -1609,7 +1609,9 @@ func (u *ui) runAction(label string, action func() error) {
 	u.loadingMessage = ""
 	u.loadingActionLabel = ""
 	u.syncAutofillCache()
-	u.state.ErrorMessage = ""
+	if u.state.ErrorMessage != syncGroupConflictMessage || label != "open vault" {
+		u.state.ErrorMessage = ""
+	}
 	if suppressStatusMessage(label) {
 		if strings.TrimSpace(u.state.StatusMessage) == "" {
 			u.statusExpiresAt = time.Time{}
@@ -1671,7 +1673,9 @@ func (u *ui) applyBackgroundResult(result backgroundActionResult) {
 		}
 	}
 	u.syncAutofillCache()
-	u.state.ErrorMessage = ""
+	if u.state.ErrorMessage != syncGroupConflictMessage || !strings.HasPrefix(result.label, "open ") {
+		u.state.ErrorMessage = ""
+	}
 	if suppressStatusMessage(result.label) {
 		if strings.TrimSpace(u.state.StatusMessage) == "" {
 			u.statusExpiresAt = time.Time{}
@@ -1763,6 +1767,10 @@ func actionLoadingLabel(label string) string {
 func (u *ui) describeActionError(label string, err error) string {
 	if err == nil {
 		return ""
+	}
+	if errors.Is(err, vault.ErrGroupIdentityConflict) &&
+		(label == "synchronize vault" || label == "save vault") {
+		return syncGroupConflictMessage
 	}
 	if errors.Is(err, webdav.ErrConflict) || strings.Contains(err.Error(), webdav.ErrConflict.Error()) {
 		if label == "issue API token" {
