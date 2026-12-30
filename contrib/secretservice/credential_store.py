@@ -277,13 +277,19 @@ def valid_api_key(token):
     return result.returncode == 0
 
 
+def terminal_secret(prompt):
+    if not sys.stdin.isatty() or not sys.stderr.isatty():
+        raise CredentialError("Run credential enrollment or unlock in your local terminal")
+    return getpass.getpass(prompt)
+
+
 def enroll():
     print("Create an API token in KeePassGO named Secret Service for the keyring adapter.")
     print("Its entry permissions should target dbus-secrets / " + pwd.getpwuid(os.getuid()).pw_name + ".")
-    adapter_key = getpass.getpass("Secret Service API key (hidden): ").strip()
+    adapter_key = terminal_secret("Secret Service API key (hidden): ").strip()
     if not valid_api_key(adapter_key):
         raise CredentialError("KeePassGO did not recognize the dedicated adapter key")
-    password = getpass.getpass("Login password (hidden; also used to encrypt the keys): ").encode()
+    password = terminal_secret("Login password (hidden; also used to encrypt the keys): ").encode()
     verify_login(password)
     path = credential_path()
     legacy = Path(pwd.getpwuid(os.getuid()).pw_dir) / ".config/keepassgo-grpc/token"
@@ -317,7 +323,7 @@ def main(arguments):
     elif action == "enroll" and len(arguments) == 1:
         enroll()
     elif action == "unlock" and len(arguments) == 1:
-        password = getpass.getpass("Login password (hidden): ").encode()
+        password = terminal_secret("Login password (hidden): ").encode()
         verify_login(password)
         unlock(credential_path(), password, KernelKeys())
         print("API credentials unlocked.")

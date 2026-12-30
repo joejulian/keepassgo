@@ -156,6 +156,13 @@ class CredentialStoreTests(unittest.TestCase):
             store.pam_action("pam-lock", "Ocean")
         self.assertEqual(self.kernel.read(), KEYS)
 
+    def test_interactive_password_entry_never_falls_back_to_visible_input(self):
+        with patch.object(store.sys, "stdin") as input_stream, patch.object(store.getpass, "getpass") as prompt:
+            input_stream.isatty.return_value = False
+            with self.assertRaises(store.CredentialError):
+                store.terminal_secret("Login password")
+            prompt.assert_not_called()
+
     def test_rejected_pam_authentication_cannot_replace_store(self):
         self.save()
         before = self.path.read_bytes()
