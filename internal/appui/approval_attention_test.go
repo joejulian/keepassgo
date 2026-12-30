@@ -2,10 +2,17 @@ package appui
 
 import (
 	"context"
+	"image"
 	"slices"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"gioui.org/layout"
+	"gioui.org/op"
+	"gioui.org/unit"
+	"git.julianfamily.org/keepassgo/internal/apiapproval"
 )
 
 func TestDesktopApprovalAttentionOnlyOncePerPendingInterval(t *testing.T) {
@@ -57,10 +64,61 @@ func TestDesktopApprovalAttentionRetriesCoalescedWakeupUntilHandled(t *testing.T
 		if got := attention.next(); got != approvalAttentionRaise {
 			t.Errorf("next() on the retried Bellagio wakeup = %v, want %v", got, approvalAttentionRaise)
 		}
+		attention.submitFrame(func() {})
 		time.Sleep(2 * approvalWakeupRetry)
 		synctest.Wait()
 		if wakeups != 2 {
 			t.Errorf("watchWakeups() after Bellagio was handled requested %d wakeups, want 2", wakeups)
+		}
+	})
+}
+
+func TestDesktopApprovalAttentionRepaintsRequestArrivingAfterLayout(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var pending atomic.Uint64
+		attention := desktopApprovalAttention{view: approvalAttentionRaise, pendingInterval: pending.Load}
+		wakeups := 0
+		notify, stop := attention.watchWakeups(func() { wakeups++ })
+		defer stop()
+
+		u := newUIWithState("desktop", &uiSession{}, statePaths{})
+		manager := &mainStubApprovalManager{}
+		u.state.Approvals = manager
+		gtx := layout.Context{
+			Ops: new(op.Ops), Constraints: layout.Exact(image.Pt(900, 900)),
+			Metric: unit.Metric{PxPerDp: 1, PxPerSp: 1},
+		}
+		attention.submitFrame(func() {
+			if got := u.approvalDialogOverlay(gtx).Size; got != (image.Point{}) {
+				t.Errorf("approvalDialogOverlay() before Bellagio arrived = %v, want no dialog", got)
+			}
+			manager.pending = []apiapproval.Request{{ID: "bellagio"}}
+			pending.Store(1) // Arrives after layout, before this frame is submitted.
+			notify()
+		})
+		if got := attention.next(); got != approvalAttentionRaise {
+			t.Fatalf("next() after Bellagio's late arrival = %v, want %v", got, approvalAttentionRaise)
+		}
+		synctest.Wait()
+		time.Sleep(approvalWakeupRetry)
+		synctest.Wait()
+		if wakeups != 2 {
+			t.Fatalf("wakeups after Bellagio was raised but not painted = %d, want 2 (initial and retry)", wakeups)
+		}
+		// The retried wakeup produces a frame that can now lay out Bellagio.
+		attention.submitFrame(func() {
+			gtx.Ops.Reset()
+			if got := u.approvalDialogOverlay(gtx).Size; got == (image.Point{}) {
+				t.Errorf("approvalDialogOverlay() on Bellagio's retry = %v, want visible dialog", got)
+			}
+		})
+		if got := attention.next(); got != approvalAttentionNone {
+			t.Errorf("next() after painting Bellagio = %v, want no second raise", got)
+		}
+		time.Sleep(2 * approvalWakeupRetry)
+		synctest.Wait()
+		if wakeups != 2 {
+			t.Errorf("wakeups after painting Bellagio = %d, want 2 total", wakeups)
 		}
 	})
 }

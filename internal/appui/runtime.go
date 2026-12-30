@@ -111,9 +111,11 @@ func run(w *app.Window, mode string, paths statePaths, grpcAddr string) error {
 		case app.FrameEvent:
 			gtx := app.NewContext(&ops, e)
 			ui.processBackgroundActions()
-			ui.layout(gtx)
-			platform.ProcessClipboardWrites(gtx, ui.clipboardWriter)
-			e.Frame(gtx.Ops)
+			attention.submitFrame(func() {
+				ui.layout(gtx)
+				platform.ProcessClipboardWrites(gtx, ui.clipboardWriter)
+				e.Frame(gtx.Ops)
+			})
 		}
 		// Invalidate wakes Event even without a frame. Perform on this event
 		// loop only, with a valid view and no outstanding frame to submit.

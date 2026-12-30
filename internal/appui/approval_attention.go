@@ -16,12 +16,13 @@ const (
 	approvalAttentionNotify
 )
 
-// The window event loop owns the view and acknowledges intervals. The wakeup
-// worker only reads the acknowledgment and the broker's current interval.
+// The window event loop owns the view and records attention and repaint
+// separately. The wakeup worker reads those acknowledgments and the broker.
 type desktopApprovalAttention struct {
 	view            approvalAttentionKind
 	pendingInterval func() uint64
 	lastInterval    atomic.Uint64
+	paintedInterval atomic.Uint64
 }
 
 func supportsDesktopApprovalAttention() bool {
@@ -43,6 +44,20 @@ func (a *desktopApprovalAttention) next() approvalAttentionKind {
 	}
 	a.lastInterval.Store(interval)
 	return a.view
+}
+
+func (a *desktopApprovalAttention) submitFrame(layoutAndSubmit func()) {
+	var interval uint64
+	if a.pendingInterval != nil {
+		interval = a.pendingInterval()
+	}
+	layoutAndSubmit()
+	// An arrival after layout started may still need its first repaint.
+	a.paintedInterval.Store(interval)
+}
+
+func (a *desktopApprovalAttention) needsWakeup(interval uint64) bool {
+	return interval != a.lastInterval.Load() || interval != a.paintedInterval.Load()
 }
 
 func (a *desktopApprovalAttention) watchWakeups(invalidate func()) (notify, stop func()) {
@@ -80,7 +95,7 @@ func (a *desktopApprovalAttention) retryWakeups(ctx context.Context, changes <-c
 			}
 			invalidate()
 			interval := a.pendingInterval()
-			if interval != 0 && interval != lastRetried && interval != a.lastInterval.Load() {
+			if interval != 0 && interval != lastRetried && a.needsWakeup(interval) {
 				lastRetried = interval
 				a.retryWakeup(ctx, interval, invalidate)
 			}
@@ -100,7 +115,7 @@ func (a *desktopApprovalAttention) retryWakeup(ctx context.Context, interval uin
 		case <-ctx.Done():
 			return
 		case <-ticks.C:
-			if ctx.Err() != nil || interval != a.pendingInterval() || interval == a.lastInterval.Load() {
+			if ctx.Err() != nil || interval != a.pendingInterval() || !a.needsWakeup(interval) {
 				return
 			}
 			invalidate()
