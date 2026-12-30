@@ -42,7 +42,7 @@ func TestApprovalControlsDoNotRetargetQueuedClick(t *testing.T) {
 			if manager.lastID != "" {
 				t.Errorf("handleApprovalClicks(old Bellagio activation) resolved %q, want no decision", manager.lastID)
 			}
-			gtx.Ops.Reset()
+			gtx.Reset()
 			u.approvalDialogOverlay(gtx)
 			current := u.approvalControls
 			if current == nil || current == old || current.requestID != mirage.ID {

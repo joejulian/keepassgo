@@ -111,7 +111,7 @@ func TestDesktopApprovalAttentionRepaintsRequestArrivingAfterLayout(t *testing.T
 		}
 		// The retried wakeup produces a frame that can now lay out Bellagio.
 		attention.submitFrame(func() {
-			gtx.Ops.Reset()
+			gtx.Reset()
 			if got := u.approvalDialogOverlay(gtx).Size; got == (image.Point{}) {
 				t.Errorf("approvalDialogOverlay() on Bellagio's retry = %v, want visible dialog", got)
 			}
@@ -209,7 +209,7 @@ func TestDesktopApprovalAttentionRepaintsLateRemoval(t *testing.T) {
 					t.Fatalf("wakeups for Bellagio removal = %d, want 2 (initial and retry)", wakeups)
 				}
 				attention.submitFrame(func() {
-					gtx.Ops.Reset()
+					gtx.Reset()
 					u.approvalDialogOverlay(gtx)
 				})
 				if controls := u.approvalControls; tt.replacement {
