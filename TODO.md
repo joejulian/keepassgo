@@ -8,6 +8,12 @@ The product is not complete until the global exit criteria at the end of this fi
 
 ## Security and Release Infrastructure
 
+- Secret Service and PAM:
+  the standalone adapter and password-encrypted API-key helper are in
+  `contrib/secretservice`, with CI coverage. Add distribution packages for the
+  optional PAM module and user services so installation can use package-managed
+  files on supported Linux distributions.
+
 - Android application identity:
   change the application ID from `org.julianfamily.keepassgo` to
   `name.joejulian.keepassgo`. Update and verify the Java package names,

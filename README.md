@@ -134,6 +134,11 @@ upgrade installations signed by the original certificate.
 Desktop automation is resolved through the secure gRPC API rather than synthetic auto-type.
 See [`docs/desktop-automation.md`](./docs/desktop-automation.md).
 
+A Linux Secret Service adapter and PAM integration for password-encrypted API
+keys are available in [`contrib/secretservice`](./contrib/secretservice/README.md).
+The adapter uses a dedicated key and stores desktop credentials in a per-user
+group through the existing gRPC listener.
+
 On desktop, KeePassGO now listens on a Unix socket by default under the user runtime directory.
 Set `KEEPASSGO_GRPC_ADDR` or `-grpc-addr` to override it, for example `tcp://127.0.0.1:47777`.
 

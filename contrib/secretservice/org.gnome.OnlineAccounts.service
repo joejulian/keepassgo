@@ -1,0 +1,4 @@
+[D-BUS Service]
+Name=org.gnome.OnlineAccounts
+Exec=/usr/lib/goa-daemon
+SystemdService=goa-daemon.service

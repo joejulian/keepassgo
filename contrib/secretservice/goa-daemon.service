@@ -1,0 +1,12 @@
+[Unit]
+Description=GNOME Online Accounts with the KeePassGO keyring
+After=keepassgo-secretservice.service
+BindsTo=keepassgo-secretservice.service
+PartOf=keepassgo-secretservice.service
+
+[Service]
+Type=dbus
+BusName=org.gnome.OnlineAccounts
+ExecStart=/usr/lib/goa-daemon
+Restart=on-failure
+RestartSec=3

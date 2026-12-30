@@ -184,6 +184,16 @@ jobs:
             zsh \
             python3 \
             pkg-config \
+            build-essential \
+            libpam0g-dev \
+            libpam-modules \
+            python3-cryptography \
+            python3-dbus \
+            python3-gi \
+            gir1.2-glib-2.0 \
+            libsecret-tools \
+            keyutils \
+            dbus \
             libx11-dev \
             libx11-xcb-dev \
             libxkbcommon-dev \
@@ -198,6 +208,13 @@ jobs:
         id: keepass_interop
         shell: bash
         run: hack/kdbx-interop-test.sh
+
+      - name: Test and build Secret Service and PAM credentials
+        shell: bash
+        run: |
+          set -euo pipefail
+          make -C contrib/secretservice test
+          make -C contrib/secretservice
 
       - name: Install web-ext
         shell: bash
