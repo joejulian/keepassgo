@@ -121,6 +121,29 @@ func TestWebDAVGroupDiagnosticDoesNotWriteOnSuccessfulReconciliation(t *testing.
 	checkDiagnosticCache(t, live.path, local, before)
 }
 
+func TestFolderCollisionWithoutStrongVersionExplainsBlockedRepair(t *testing.T) {
+	live, _, peer, _ := webDAVGroupDiagnosticFixture(t)
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			t.Errorf("folder diagnostic request = %s, want GET", r.Method)
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		if _, err := w.Write(peer); err != nil {
+			t.Errorf("write Bellagio fixture: %v", err)
+		}
+	}))
+	t.Cleanup(server.Close)
+	result := live.SnapshotForSynchronization().DiagnoseWebDAVGroupsForDisplay(
+		webdav.Client{HTTPClient: server.Client(), BaseURL: server.URL}, diagnosticRoute)
+	if !slices.Equal(result.Resolution.Path, []string{diagnosticGroup}) || result.Resolution.KeepBothName != "" {
+		t.Errorf("no-ETag preview = %+v, want local path and no write action", result.Resolution)
+	}
+	if !strings.Contains(result.Report, "enable strong ETags") || strings.Contains(result.Report, diagnosticGroup) {
+		t.Errorf("no-ETag report = %q, want safe next step and no folder name", result.Report)
+	}
+}
+
 func TestWebDAVGroupDiagnosticRejectsUnsafeTransportAndRedirects(t *testing.T) {
 	live, _, _, _ := webDAVGroupDiagnosticFixture(t)
 	snapshot := live.SnapshotForSynchronization()

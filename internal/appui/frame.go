@@ -40,7 +40,7 @@ func (u *ui) bannerSurface() uiBanner {
 		(!u.securityDialogOpen || (u.state.ErrorMessage != u.settingsSaveError && u.state.ErrorMessage != u.uiPreferencesSaveError)):
 		detail := ""
 		if u.state.ErrorMessage == syncGroupConflictMessage {
-			detail = "Your local vault is still available. Review the folder conflict before syncing again."
+			detail = "Select Check folder conflict below, or open Sync ▾ and select Check Sync. Checking won't change either copy."
 			if !u.canDiagnoseSync() {
 				detail = "Open the local vault and select its saved WebDAV connection in Sync settings to review the conflict."
 			}

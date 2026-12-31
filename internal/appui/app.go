@@ -2762,11 +2762,19 @@ func (u *ui) banner(gtx layout.Context) layout.Dimensions {
 		fg = color.NRGBA{R: 130, G: 36, B: 25, A: 255}
 	}
 	primaryAction, secondaryAction := u.bannerActionLabels(banner)
+	bannerLayout := layout.Flex{Alignment: layout.Middle}
+	messageChild := func(w layout.Widget) layout.FlexChild { return layout.Flexed(1, w) }
+	actionInset := layout.Inset{Left: unit.Dp(10)}
+	if primaryAction == resolveSyncConflictLabel {
+		bannerLayout = layout.Flex{Axis: layout.Vertical}
+		messageChild = layout.Rigid
+		actionInset = layout.Inset{Top: unit.Dp(8)}
+	}
 
 	return layout.Background{}.Layout(gtx, fill(bg), func(gtx layout.Context) layout.Dimensions {
 		return layout.UniformInset(unit.Dp(12)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-			return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
-				layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
+			return bannerLayout.Layout(gtx,
+				messageChild(func(gtx layout.Context) layout.Dimensions {
 					return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 							lbl := material.Label(u.theme, unit.Sp(14), banner.Message)
@@ -2789,7 +2797,7 @@ func (u *ui) banner(gtx layout.Context) layout.Dimensions {
 					if primaryAction == "" && secondaryAction == "" {
 						return layout.Dimensions{}
 					}
-					return layout.Inset{Left: unit.Dp(10)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+					return actionInset.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 						return layout.Flex{Spacing: layout.SpaceStart}.Layout(gtx,
 							layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 								if primaryAction == "" {
