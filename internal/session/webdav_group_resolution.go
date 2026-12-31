@@ -19,23 +19,36 @@ var ErrRemoteSyncCacheUpdate = errors.New("remote sync succeeded but updating th
 // made safely using the current vaults.
 var ErrGroupResolutionUnavailable = errors.New("folder conflict resolution is unavailable")
 
-func (m *Manager) previewWebDAVGroupResolution(local, peer vault.Model, result WebDAVGroupDiagnostic) vault.GroupConflictPreview {
+func (m *Manager) previewWebDAVGroupResolution(local, peer vault.Model, result WebDAVGroupDiagnostic) (vault.GroupConflictPreview, string) {
+	const support = " Leave both copies unchanged and select Copy redacted report below to ask for help."
 	display, ok := diagnosticCollisionDisplay(result)
 	if !ok {
-		return vault.GroupConflictPreview{}
+		return vault.GroupConflictPreview{}, "Opening and syncing found different folder conflicts. KeePassGO can't safely fix them one at a time." + support
+	}
+	pathOnly := vault.GroupConflictPreview{Path: slices.Clone(display.ResolvedPath)}
+	if !result.HasStrongRemoteVersion() {
+		return pathOnly, "WebDAV didn't provide a strong version identifier (ETag). KeePassGO can't check that no one else changed the remote vault before writing. Ask whoever manages WebDAV to enable strong ETags, then run Check Sync again." + support
 	}
 	preview := vault.PreviewGroupConflict(local, peer, display)
-	preview.Path = slices.Clone(display.ResolvedPath)
+	preview.Path = pathOnly.Path
+	if !safeGroupResolutionPolicies(local, peer) {
+		return pathOnly, "Renaming the folder could change which credentials an API token can access, or restore an older token. KeePassGO won't change access as part of a folder repair." + support
+	}
+	if preview.KeepBothName == "" {
+		return pathOnly, "KeePassGO couldn't verify that renaming the local folder would keep both folder trees intact." + support
+	}
+	var blocked string
 	if preview.KeepBothName != "" {
 		if _, _, err := m.resolvedWebDAVGroupModels(local, peer, display, vault.GroupConflictKeepBoth); err != nil {
 			preview.KeepBothName = ""
+			blocked = "The proposed rename didn't pass a trial sync. KeePassGO couldn't verify that both vaults would retain their contents and access rules." + support
 		}
 	}
 	if preview.CanMerge {
 		_, _, err := m.resolvedWebDAVGroupModels(local, peer, display, vault.GroupConflictMerge)
 		preview.CanMerge = err == nil
 	}
-	return preview
+	return preview, blocked
 }
 
 // If two operations found different collisions, don't offer to fix only one.

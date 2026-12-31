@@ -18,7 +18,7 @@ import (
 )
 
 const (
-	resolveSyncConflictLabel = "Resolve folder conflict"
+	resolveSyncConflictLabel = "Check folder conflict"
 	syncGroupConflictMessage = "Sync paused: KeePassGO couldn't safely combine some folders. Nothing was overwritten."
 )
 
@@ -228,18 +228,21 @@ func (u *ui) syncDiagnosticContent(gtx layout.Context, p *syncDiagnosticPanel) l
 		layout.Rigid(layout.Spacer{Height: unit.Dp(12)}.Layout),
 		layout.Rigid(material.Body1(u.theme, "You can share the report below. It contains no vault names, folder names or credentials.").Layout),
 		layout.Rigid(layout.Spacer{Height: unit.Dp(8)}.Layout),
-		layout.Rigid(material.Body2(u.theme, p.result.Report).Layout),
-		layout.Rigid(layout.Spacer{Height: unit.Dp(8)}.Layout),
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 			return tonedButton(gtx, u.theme, &p.copyReport, "Copy redacted report")
 		}),
 		layout.Rigid(material.Body2(u.theme, p.status).Layout),
+		layout.Rigid(layout.Spacer{Height: unit.Dp(8)}.Layout),
+		layout.Rigid(material.Body2(u.theme, p.result.Report).Layout),
 	)
 }
 
 func (u *ui) syncConflictChoices(gtx layout.Context, p *syncDiagnosticPanel) layout.Dimensions {
 	preview := p.result.Resolution
 	if len(preview.Path) == 0 {
+		if p.result.ResolutionBlocked != "" {
+			return material.Body1(u.theme, p.result.ResolutionBlocked).Layout(gtx)
+		}
 		return layout.Dimensions{}
 	}
 	rows := []layout.FlexChild{
@@ -274,7 +277,11 @@ func (u *ui) syncConflictChoiceButtons(p *syncDiagnosticPanel) []layout.FlexChil
 			return tonedButton(gtx, u.theme, &p.keepBoth, "Keep both folders")
 		}))
 	} else {
-		rows = append(rows, layout.Rigid(material.Body1(u.theme, "KeePassGO can't safely rename either folder in this conflict. Leave both copies as they are and share the redacted report for help.").Layout))
+		reason := p.result.ResolutionBlocked
+		if reason == "" {
+			reason = "No safe repair is available for this conflict. Leave both copies unchanged and select Copy redacted report below to ask for help."
+		}
+		rows = append(rows, layout.Rigid(material.Body1(u.theme, reason).Layout))
 	}
 	if preview.CanMerge {
 		rows = append(rows, layout.Rigid(func(gtx layout.Context) layout.Dimensions {

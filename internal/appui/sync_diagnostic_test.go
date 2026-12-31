@@ -36,6 +36,9 @@ func TestGroupSyncErrorOffersResolutionForSavedTarget(t *testing.T) {
 				t.Error("canDiagnoseSync() with an inferred target = true, want false")
 			}
 			u.recentRemotes = []recentRemoteRecord{{LocalVaultPath: path, RemoteProfileID: "bellagio", CredentialEntryID: "rusty"}}
+			if got := u.bannerSurface().Detail; !strings.Contains(got, "Check Sync") || !strings.Contains(got, resolveSyncConflictLabel) {
+				t.Errorf("folder conflict detail = %q, want button and Sync menu instructions", got)
+			}
 			if got, _ := u.bannerActionLabels(u.bannerSurface()); got != resolveSyncConflictLabel {
 				t.Errorf("bannerActionLabels() on open = %q, want %q", got, resolveSyncConflictLabel)
 			}

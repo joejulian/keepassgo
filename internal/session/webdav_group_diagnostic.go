@@ -15,12 +15,14 @@ import (
 // WebDAVGroupDiagnostic separates shareable text from sensitive display data.
 // Only Report should be copied, logged, or shared.
 type WebDAVGroupDiagnostic struct {
-	Report       string
-	LocalOnly    []WebDAVGroupConflictDisplay `json:"-"`
-	Resolution   vault.GroupConflictPreview   `json:"-"`
-	remoteETag   string
-	remoteTarget string
-	revision     MutationRevision
+	// ResolutionBlocked is a fixed, user-facing explanation, never a raw error.
+	ResolutionBlocked string
+	Report            string
+	LocalOnly         []WebDAVGroupConflictDisplay `json:"-"`
+	Resolution        vault.GroupConflictPreview   `json:"-"`
+	remoteETag        string
+	remoteTarget      string
+	revision          MutationRevision
 }
 
 // WebDAVGroupConflictDisplay contains sensitive paths for on-device display.
@@ -126,8 +128,11 @@ func (m *Manager) diagnoseWebDAVGroups(client webdav.Client, path string, includ
 	}, pushDisplay)
 	result.addGroupOutcome(&report, push, err, pushDisplay)
 	result.Report = report.String()
-	if includeDisplay && result.HasStrongRemoteVersion() {
-		result.Resolution = m.previewWebDAVGroupResolution(local, peer, result)
+	if includeDisplay && len(result.LocalOnly) != 0 {
+		result.Resolution, result.ResolutionBlocked = m.previewWebDAVGroupResolution(local, peer, result)
+		if result.ResolutionBlocked != "" {
+			result.Report += "Repair unavailable: " + result.ResolutionBlocked + "\n"
+		}
 	}
 	return result
 }
