@@ -128,13 +128,17 @@ func (m *Manager) diagnoseWebDAVGroups(client webdav.Client, path string, includ
 	}, pushDisplay)
 	result.addGroupOutcome(&report, push, err, pushDisplay)
 	result.Report = report.String()
+	m.addGroupRepairGuidance(local, peer, &result, includeDisplay)
+	return result
+}
+
+func (m *Manager) addGroupRepairGuidance(local, peer vault.Model, result *WebDAVGroupDiagnostic, includeDisplay bool) {
 	if includeDisplay && len(result.LocalOnly) != 0 && result.ResolutionBlocked == "" {
-		result.Resolution, result.ResolutionBlocked = m.previewWebDAVGroupResolution(local, peer, result)
+		result.Resolution, result.ResolutionBlocked = m.previewWebDAVGroupResolution(local, peer, *result)
 	}
 	if result.ResolutionBlocked != "" {
 		result.Report += "Repair unavailable: " + result.ResolutionBlocked + "\n"
 	}
-	return result
 }
 
 func diagnosticWebDAVClient(client webdav.Client, path string) (webdav.Client, bool) {
