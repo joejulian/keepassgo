@@ -10,6 +10,10 @@ that user path. KeePassGO currently uses the vault-wide `manage_vault` operation
 for `SaveVault`; saving is distinct from allowing entry mutations elsewhere.
 API permissions remain subject to KeePassGO's own authorization interface.
 
+Plain Secret Service session ownership is retained as private runtime metadata
+across adapter restarts. Only clients still connected to the same D-Bus are
+restored; sender checks remain enforced. This file contains no credential values.
+
 ## Encrypted API keys
 
 The Codex and Secret Service keys live in one password-encrypted file at
@@ -17,6 +21,10 @@ The Codex and Secret Service keys live in one password-encrypted file at
 Fernet format, with a random salt and a scrypt-derived key from the login
 password. Plaintext API keys are held in the Linux user keyring after unlock.
 The adapter has no fallback to Codex's key or to a plaintext token file.
+
+The user service must remain in the login user namespace. In particular,
+`PrivateTmp=yes` implicitly creates a user namespace for a user unit and makes
+the PAM-unlocked kernel keys invisible to that service.
 
 The optional PAM module caches the authentication token in the PAM handle,
 unlocks after successful authentication when the session opens, and checks

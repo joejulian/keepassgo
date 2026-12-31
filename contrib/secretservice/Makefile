@@ -21,7 +21,7 @@ test:
 
 install: all
 	install -d -m 755 /usr/local/lib/keepassgo-secretservice /usr/local/lib/security /usr/local/libexec /usr/local/bin
-	install -m 644 secretservice-bridge.py credential_store.py install_pam.py /usr/local/lib/keepassgo-secretservice/
+	install -m 644 secretservice-bridge.py credential_store.py install_pam.py session_state.py /usr/local/lib/keepassgo-secretservice/
 	install -m 755 credential_store.py /usr/local/lib/keepassgo-secretservice/credential_store.py
 	install -m 755 build/pam_keepassgo.so /usr/local/lib/security/
 	install -m 755 build/keepassgo-credentials-authenticate /usr/local/libexec/

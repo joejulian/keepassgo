@@ -22,6 +22,7 @@ import dbus.service
 from dbus.mainloop.glib import DBusGMainLoop
 from gi.repository import Gio, GLib
 from credential_store import CredentialError, read_token
+from session_state import SessionState
 
 
 SERVICE = "org.freedesktop.Secret.Service"
@@ -594,6 +595,9 @@ class Bridge(PropertyObject):
         self.bus = bus
         self.backend = Backend()
         self.sessions = {}
+        bus_id = dbus.Interface(bus.get_object("org.freedesktop.DBus", "/org/freedesktop/DBus"),
+                                "org.freedesktop.DBus").GetId()
+        self.session_state = SessionState(bus_id)
         self.collection = Collection(self)
         self.items = Items(self)
         bus.add_signal_receiver(
@@ -601,6 +605,10 @@ class Bridge(PropertyObject):
             dbus_interface="org.freedesktop.DBus", bus_name="org.freedesktop.DBus",
             path="/org/freedesktop/DBus",
         )
+        for path, sender in self.session_state.load().items():
+            if bus.name_has_owner(sender):
+                self.sessions[path] = Session(self, path, sender)
+        self.store_sessions(self.sessions)
 
     def all_properties(self, path):
         return {"Collections": dbus.Array([LOGIN], signature="o")}
@@ -612,14 +620,26 @@ class Bridge(PropertyObject):
         if session.sender != sender:
             denied()
 
+    def store_sessions(self, sessions):
+        try:
+            self.session_state.save({str(path): str(session.sender) for path, session in sessions.items()})
+        except OSError:
+            fail("The Secret Service session state could not be saved")
+
     def close_session(self, path):
+        self.store_sessions({key: session for key, session in self.sessions.items() if key != path})
         self.sessions.pop(path).remove_from_connection()
 
     def name_owner_changed(self, name, previous, current):
         if name.startswith(":") and previous and not current:
             for path, session in list(self.sessions.items()):
                 if session.sender == name:
-                    self.close_session(path)
+                    try:
+                        self.close_session(path)
+                    except ServiceError:
+                        # A disconnected unique bus name cannot be reused; a
+                        # later restart also rejects it during restoration.
+                        self.sessions.pop(path).remove_from_connection()
 
     def new_secret(self, secret, sender):
         session, parameters, value, content_type = secret
@@ -648,7 +668,13 @@ class Bridge(PropertyObject):
         path = ROOT + "/session/s" + uuid.uuid4().hex
         if path in self.sessions:
             fail()
-        self.sessions[path] = Session(self, path, sender)
+        session = Session(self, path, sender)
+        try:
+            self.store_sessions(self.sessions | {path: session})
+        except ServiceError:
+            session.remove_from_connection()
+            raise
+        self.sessions[path] = session
         return dbus.String(""), path
 
     @method(SERVICE, in_signature="a{sv}s", out_signature="oo")
