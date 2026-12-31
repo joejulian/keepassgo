@@ -19,7 +19,7 @@ import (
 
 const (
 	resolveSyncConflictLabel = "Check folder conflict"
-	syncGroupConflictMessage = "Sync paused: KeePassGO couldn't safely combine some folders. Nothing was overwritten."
+	syncGroupConflictMessage = "Sync paused: KeePassGO couldn't safely combine some folders. No changes from this sync were written."
 )
 
 type syncDiagnosticPanel struct {
@@ -30,6 +30,7 @@ type syncDiagnosticPanel struct {
 	result     session.WebDAVGroupDiagnostic
 	revision   session.MutationRevision
 	status     string
+	copyStatus string
 	confirm    bool
 	choice     vault.GroupConflictChoice
 	list       widget.List
@@ -189,10 +190,10 @@ func (u *ui) copySyncDiagnosticReport(gtx layout.Context, p *syncDiagnosticPanel
 		write = u.clipboardWriter.WriteText
 	}
 	if write(p.result.Report) != nil {
-		p.status = "Couldn't copy the report to the clipboard."
+		p.copyStatus = "Couldn't copy the report to the clipboard."
 		return
 	}
-	p.status = "Redacted report copied."
+	p.copyStatus = "Redacted report copied."
 }
 
 func (u *ui) drawSyncDiagnostic(gtx layout.Context, p *syncDiagnosticPanel) layout.Dimensions {
@@ -224,6 +225,7 @@ func (u *ui) syncDiagnosticContent(gtx layout.Context, p *syncDiagnosticPanel) l
 		return material.Body1(u.theme, "Comparing folder information with the saved WebDAV vault. This won't change either copy.").Layout(gtx)
 	}
 	return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+		layout.Rigid(material.Body2(u.theme, p.status).Layout),
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions { return u.syncConflictChoices(gtx, p) }),
 		layout.Rigid(layout.Spacer{Height: unit.Dp(12)}.Layout),
 		layout.Rigid(material.Body1(u.theme, "You can share the report below. It contains no vault names, folder names or credentials.").Layout),
@@ -231,7 +233,7 @@ func (u *ui) syncDiagnosticContent(gtx layout.Context, p *syncDiagnosticPanel) l
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 			return tonedButton(gtx, u.theme, &p.copyReport, "Copy redacted report")
 		}),
-		layout.Rigid(material.Body2(u.theme, p.status).Layout),
+		layout.Rigid(material.Body2(u.theme, p.copyStatus).Layout),
 		layout.Rigid(layout.Spacer{Height: unit.Dp(8)}.Layout),
 		layout.Rigid(material.Body2(u.theme, p.result.Report).Layout),
 	)
@@ -263,7 +265,7 @@ func (u *ui) syncConflictChoices(gtx layout.Context, p *syncDiagnosticPanel) lay
 				return tonedButton(gtx, u.theme, &p.back, "Back")
 			}),
 		)
-	} else {
+	} else if p.status == "" {
 		rows = append(rows, u.syncConflictChoiceButtons(p)...)
 	}
 	return layout.Flex{Axis: layout.Vertical}.Layout(gtx, rows...)
@@ -360,6 +362,7 @@ func (u *ui) finishSyncResolution(p *syncDiagnosticPanel) bool {
 			p.confirm = false
 			p.result.Resolution.KeepBothName = ""
 			p.result.Resolution.CanMerge = false
+			p.result.ResolutionBlocked = ""
 			switch {
 			case errors.Is(err, session.ErrRemoteSyncCacheUpdate):
 				p.status = "WebDAV was updated, but the local vault couldn't be saved. Keep both copies and check Sync again before making more changes."

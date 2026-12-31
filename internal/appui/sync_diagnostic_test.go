@@ -3,10 +3,15 @@ package appui
 import (
 	"errors"
 	"fmt"
+	"image"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"gioui.org/f32"
+	"gioui.org/io/input"
+	"gioui.org/io/semantic"
+	"gioui.org/op/clip"
 	"git.julianfamily.org/keepassgo/internal/session"
 	"git.julianfamily.org/keepassgo/internal/vault"
 )
@@ -29,7 +34,7 @@ func TestGroupSyncErrorOffersResolutionForSavedTarget(t *testing.T) {
 			u.selectedVaultRemoteCredentialEntryID = "rusty"
 			internalError := fmt.Errorf("private Bellagio group path: %w", vault.ErrGroupIdentityConflict)
 			u.showRemoteSyncOnOpenError(internalError)
-			if got := u.bannerSurface(); got.Kind != bannerError || !strings.Contains(got.Message, "Nothing was overwritten") || strings.Contains(got.Message, "Bellagio") {
+			if got := u.bannerSurface(); got.Kind != bannerError || !strings.Contains(got.Message, "No changes from this sync were written") || strings.Contains(got.Message, "Bellagio") {
 				t.Errorf("bannerSurface() on open = %+v, want persistent plain-language conflict without private input", got)
 			}
 			if got := u.canDiagnoseSync(); got {
@@ -46,6 +51,9 @@ func TestGroupSyncErrorOffersResolutionForSavedTarget(t *testing.T) {
 			if got, _ := u.bannerActionLabels(u.bannerSurface()); got != resolveSyncConflictLabel {
 				t.Errorf("bannerActionLabels() after Sync = %q, want %q", got, resolveSyncConflictLabel)
 			}
+			if !folderConflictActionReachable(u) {
+				t.Errorf("%s rendered conflict banner: %q has no reachable hit target at 320 dp", mode, resolveSyncConflictLabel)
+			}
 			if err := manager.Lock(); err != nil {
 				t.Fatalf("Lock(Bellagio) = %v, want success", err)
 			}
@@ -54,6 +62,34 @@ func TestGroupSyncErrorOffersResolutionForSavedTarget(t *testing.T) {
 			}
 		})
 	}
+}
+
+func folderConflictActionReachable(u *ui) bool {
+	var router input.Router
+	gtx := entrySwitchContext(u, image.Pt(320, 640))
+	gtx.Source = router.Source()
+	viewport := clip.Rect{Max: gtx.Constraints.Max}.Push(gtx.Ops)
+	semantic.DescriptionOp("Bellagio sync conflict").Add(gtx.Ops)
+	u.layout(gtx)
+	viewport.Pop()
+	router.Frame(gtx.Ops)
+	for _, node := range router.AppendSemantics(nil) {
+		if node.Desc.Class != semantic.Button {
+			continue
+		}
+		for _, child := range node.Children {
+			if child.Desc.Label != resolveSyncConflictLabel {
+				continue
+			}
+			center := node.Desc.Bounds.Min.Add(node.Desc.Bounds.Size().Div(2))
+			if !center.In(image.Rectangle{Max: gtx.Constraints.Max}) {
+				continue
+			}
+			hit, ok := router.SemanticAt(f32.Pt(float32(center.X), float32(center.Y)))
+			return ok && (hit == node.ID || hit == child.ID)
+		}
+	}
+	return false
 }
 
 func TestRemoteSyncOnOpenStillReportsOtherFailures(t *testing.T) {

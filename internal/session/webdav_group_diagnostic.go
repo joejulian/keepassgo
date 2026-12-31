@@ -128,11 +128,11 @@ func (m *Manager) diagnoseWebDAVGroups(client webdav.Client, path string, includ
 	}, pushDisplay)
 	result.addGroupOutcome(&report, push, err, pushDisplay)
 	result.Report = report.String()
-	if includeDisplay && len(result.LocalOnly) != 0 {
+	if includeDisplay && len(result.LocalOnly) != 0 && result.ResolutionBlocked == "" {
 		result.Resolution, result.ResolutionBlocked = m.previewWebDAVGroupResolution(local, peer, result)
-		if result.ResolutionBlocked != "" {
-			result.Report += "Repair unavailable: " + result.ResolutionBlocked + "\n"
-		}
+	}
+	if result.ResolutionBlocked != "" {
+		result.Report += "Repair unavailable: " + result.ResolutionBlocked + "\n"
 	}
 	return result
 }
@@ -210,6 +210,7 @@ func (d *WebDAVGroupDiagnostic) addGroupOutcome(report *strings.Builder, operati
 		}
 	case errors.Is(err, vault.ErrGroupIdentityConflict):
 		report.WriteString("a group identity conflict prevented reconciliation.\n")
+		d.ResolutionBlocked = "KeePassGO couldn't safely reconcile folder identities or changes. Leave both copies unchanged and select Copy redacted report below to ask for help."
 	default:
 		report.WriteString("could not complete group-tree reconciliation.\n")
 	}
