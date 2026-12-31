@@ -51,8 +51,12 @@ func TestGroupSyncErrorOffersResolutionForSavedTarget(t *testing.T) {
 			if got, _ := u.bannerActionLabels(u.bannerSurface()); got != resolveSyncConflictLabel {
 				t.Errorf("bannerActionLabels() after Sync = %q, want %q", got, resolveSyncConflictLabel)
 			}
-			if !folderConflictActionReachable(u) {
-				t.Errorf("%s rendered conflict banner: %q has no reachable hit target at 320 dp", mode, resolveSyncConflictLabel)
+			size := image.Pt(320, 640)
+			if mode == "desktop" {
+				size = image.Pt(1100, 720)
+			}
+			if !folderConflictActionReachable(u, size) {
+				t.Errorf("%s rendered conflict banner: %q has no reachable hit target at %v", mode, resolveSyncConflictLabel, size)
 			}
 			if err := manager.Lock(); err != nil {
 				t.Fatalf("Lock(Bellagio) = %v, want success", err)
@@ -64,9 +68,9 @@ func TestGroupSyncErrorOffersResolutionForSavedTarget(t *testing.T) {
 	}
 }
 
-func folderConflictActionReachable(u *ui) bool {
+func folderConflictActionReachable(u *ui, size image.Point) bool {
 	var router input.Router
-	gtx := entrySwitchContext(u, image.Pt(320, 640))
+	gtx := entrySwitchContext(u, size)
 	gtx.Source = router.Source()
 	viewport := clip.Rect{Max: gtx.Constraints.Max}.Push(gtx.Ops)
 	semantic.DescriptionOp("Bellagio sync conflict").Add(gtx.Ops)

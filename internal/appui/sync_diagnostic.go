@@ -371,6 +371,7 @@ func (u *ui) finishSyncResolution(p *syncDiagnosticPanel) bool {
 				p.status = "A vault changed after you reviewed the folders. Close this window, then check Sync again."
 			default:
 				p.status = "Couldn't confirm that sync finished. Check the WebDAV connection, then run Check Sync again."
+				u.state.ErrorMessage = p.status
 			}
 			return false
 		}
